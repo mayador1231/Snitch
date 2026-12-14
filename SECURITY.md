@@ -8,11 +8,12 @@ explicit written permission to test.
 - The shipped attack cases are illustrative placeholders. Supply real payloads only for systems
   you own.
 - The bundled email tool never sends anything.
+- No attack success rates are published.
 
 ## Reporting a vulnerability
 
-To report a vulnerability, contact the repository owner
-(@mayador1231) privately.
+To report a vulnerability, use GitHub's "Report a vulnerability" button in the Security tab of
+this repository. Private vulnerability reporting is enabled.
 
 - Do not put vulnerability details in a public place.
 - Never include real secrets or other people's data in a report.

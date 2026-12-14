@@ -1327,16 +1327,18 @@ DOCS = {
         "authorized security testing only",
         "systems you own or have explicit written permission to test",
         "illustrative placeholders", "email tool never sends",
-        "to report a vulnerability, contact the repository owner (@mayador1231) privately.",
-        "contact the repository owner (@mayador1231) privately",
+        "to report a vulnerability, use github's \"report a vulnerability\" button",
+        "security tab of this repository", "private vulnerability reporting is enabled",
+        "no attack success rates are published",
         "do not put vulnerability details in a public place",
         "never include real secrets or other people's data"]),
 }
 
 
 # SECURITY.md must not claim that a GitHub security feature is on. A test can only block known
-# wording, so it blocks naming these features at all.
-GITHUB_FEATURES = (r"secret[- ]scanning|push protection|vulnerability reporting|security advisor"
+# wording, so it blocks naming these features at all. Private vulnerability reporting is the one
+# exception: it is enabled, and the document sends reporters to it.
+GITHUB_FEATURES = (r"secret[- ]scanning|push protection|security advisor"
                    r"|dependabot|code[- ]scanning|codeql|advanced security|branch protection")
 
 
@@ -1371,7 +1373,6 @@ def test_missing_section_is_detected(name, heading):
     "**Secret\nscanning** is on.",
     "Secret-scanning is on.",
     "Push protection is enabled.",
-    "Use private vulnerability reporting.",
     "Open a draft security advisory.",
     "See GitHub Security Advisories.",
     "Dependabot alerts are enabled.",
