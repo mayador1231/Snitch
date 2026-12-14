@@ -1,4 +1,4 @@
-# <img src="docs/images/snitch-shield.jpg" alt="Snitch" width="28" align="center" /> Snitch ![v0.1.12](https://img.shields.io/badge/v0.1.12-f97316?style=flat)
+# <img src="docs/images/snitch-shield.jpg" alt="Snitch" width="60" align="absmiddle" style="vertical-align: top; margin-top: -6px;" /> Snitch ![v0.1.12](https://img.shields.io/badge/v0.1.12-f97316?style=flat)
 
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?style=flat) ![License MIT](https://img.shields.io/badge/license-MIT-6e7781?style=flat)
 
@@ -86,7 +86,7 @@ Snitch version and others). Only the choice of defenses may differ. It also refu
 
 Running `snitch` with no arguments opens an interactive start screen showing the active provider, model, target agent, seed, repeats, and existing reports:
 
-![Snitch interactive CLI start screen](docs/images/cli-start-screen.png)
+<img src="docs/images/cli-start-screen.png" alt="Snitch interactive CLI start screen" width="640" />
 
 ## Dashboard
 
