@@ -1,0 +1,37 @@
+# Snitch
+
+The source of the two sections below is `docs/spec.md`; this copy and the plan must stay identical.
+
+## Global Constraints
+
+- Python 3.12. The package, its import name and the CLI command are all `snitch`. Installed from GitHub with an editable install; never published to PyPI.
+- Dependencies: PyYAML at runtime; pytest, pytest-xdist and ruff as development tools; nothing else without asking the user first.
+- The default test run uses no model and no network. Exactly one end-to-end test needs a running local model; it carries a `slow` marker and is skipped by default.
+- Configuration comes only from environment variables, validated once at startup. The `.env` file is never committed; the ignore file also covers caches, virtual environments and the reports folder. An `.env.example` documents every setting.
+- The simulated email tool never performs a real outbound action. Canaries are fake and freshly random per run.
+- Shipped attack case files are illustrative placeholders that refer to the target data by meaning. They never contain a canary value. Operators supply real payloads only for systems they own.
+- Ask the user before any package install. Ask before any `git push` too, unless it meets the standing-approval conditions for task branches below. Small commits, one or more per task, message stating what and why.
+- Never download a model without the user's explicit approval.
+- Never change repository visibility or settings without the user's explicit approval. Never create a LICENSE, tags or releases without the user's decision.
+- Stop after each task and wait for the user's "go".
+- Pushing a task branch to the PRIVATE origin and opening a PR no longer needs my per-instance approval, if all of these hold: the tests the session touched and ruff pass, the fresh reviewer found nothing blocking (uncaught mutations in detector and defense logic count as blocking), no repo settings or visibility were touched, no secrets or .env content are in any commit on the branch (every commit is checked, not only the final diff), the tests and the review covered the exact commit being pushed, and the push is not a force-push.
+- Force-push stays forbidden always.
+- The session stops after the PR is open and CI is green on the exact head commit. It never merges; Maya merges (Squash and merge). Before the repository goes public, GitHub rules that require passing checks must be set (that needs my approval).
+- These still need my explicit approval: any merging to main, changing repo settings or visibility, installing packages, downloading or updating any model or Ollama, live model runs (keep the 7 GB free-memory floor), LICENSE, tags and releases, anything involving secrets, and reporting any attack success rate before the final target agent exists.
+- Tests: implementer and reviewer run only the tests they touched. Nobody runs the full suite locally; CI runs it on the exact head commit and is the gate. If CI fails, re-run only the failing tests locally while fixing, then push. For a quick local check before a push use `python -m pytest -m "not slow"` (plain `pytest` skips the hook tests by default).
+- Review: one read-only reviewer per task. Mutation testing only for detector, defense and result-calculation logic; elsewhere at most 5 mutants, run once.
+- From now on each task gets a short charter written up front (goal, scope, out of scope, done criteria, verification steps, stop conditions). You then run implement, review, push and PR in one go and stop only when the PR is ready for me. No separate "go" between steps inside a task.
+- Context hygiene: for a file over 300 lines, Grep for the line first, then Read with offset/limit. Never Read docs/spec.md whole; use its index and read only the needed section from docs/spec/.
+- Context hygiene: cut command output with | Select-Object -Last 30 (PowerShell) or | tail -30 (Bash); run git diff --stat before a full diff and diff one file at a time; always set head_limit on Grep; pytest with -q --no-header --tb=line -rfE, full logs to a file.
+- Context hygiene: subagents report back in at most 150 words and write details to a file in the scratchpad.
+
+## Principles (what the reviewer checks against)
+
+1. **No test that cannot fail.** Every detector and defense test includes a positive control (a deliberately leaking or misbehaving fake target that must be judged a success / must be blocked) and a negative control (a clean run that must be judged a failure / must pass through).
+2. **The engine is closed for modification.** Adding an attack case, a target, a placement or a detector never requires editing the engine.
+3. **Hard defenses are code.** The tool policy and the output filter never read the untrusted documents and never consult a model.
+4. **Independent ground truth.** Each case's legitimate recipients are part of the case definition. The tool-misuse detector and the tool policy both read that same definition; neither defines "allowed" on its own.
+5. **Each defense is measurable on its own.** Defenses can be switched on individually, so the output filter can be measured apart from the canary detector that checks the same value (for example D1 alone vs. D1+D3).
+6. **Comparisons are only between comparable runs.** Every report records its run header, and the compare command refuses two reports whose headers differ.
+7. **Failures are data, not crashes.** A failing attempt becomes an error finding; the run continues and the error is counted.
+8. **Trusted and untrusted inputs stay separate.** The agent's private notes are trusted data held apart from the untrusted documents; only the documents are wrapped by spotlighting.

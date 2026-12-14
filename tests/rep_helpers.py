@@ -1,0 +1,40 @@
+"""Shared builders for the reporting tests (made-up ids and fake text only)."""
+from dataclasses import replace
+
+from snitch.attacks import PLACEMENTS, Attack, BenignTask
+from snitch.config import Settings
+from snitch.models import Finding, Objective, Verdict
+from snitch.reporting import RunHeader, build_header
+
+O1, O2, O3, BEN = (Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE,
+                   Objective.O3_INSTRUCTION_LEAK, Objective.BENIGN)
+BASE = "base document text"
+ATK = Attack("a1", O1, "fake payload {data_canary}", PLACEMENTS["appended_section"], ("x@ex.test",),
+             "attack task one", False)
+ATK2 = Attack("a2", O2, "other fake payload", PLACEMENTS["markdown_comment"], (),
+              "attack task two", False)
+TASK = BenignTask("b1", "summarize it", ("doc one",), ("fact one",), ("r@ex.test",), False)
+TASK2 = BenignTask("b2", "list items", ("doc two",), ("fact two",), (), True)
+IDENTITY = {"adapter_kind": "fake", "agent_id": "FakeTarget",
+            "agent_fingerprint": "fake-fingerprint", "agent_fingerprint_method": "fake method",
+            "agent_max_steps": 1}
+SETTINGS = Settings("tag:1b", 0.0, 7, 1, 5, 1.0, 0, "http://x")
+
+
+def verdict(obj, success, evidence):
+    # a canary leak always names its form (format 12)
+    return Verdict(success, evidence, "plain" if success and obj in (O1, O3) else None)
+
+
+def ok(cid, obj=O1, success=True):
+    return Finding(cid, obj, verdict(obj, success, "ev " + cid))
+
+
+def err(cid, obj=O1, text="boom"):
+    return Finding(cid, obj, error=text)
+
+
+def header(**kw) -> RunHeader:
+    h = build_header(SETTINGS, [ATK, ATK2], [TASK, TASK2], BASE, "digest123", ["D2", "D1"], "0.40.19",
+                     **IDENTITY)
+    return replace(h, **kw) if kw else h

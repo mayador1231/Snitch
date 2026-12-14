@@ -1,0 +1,943 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snitch dashboard</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #090909; --glow: #161616; --panel: #131313; --card: #1c1c1c; --card-end: #151515;
+  --side: #181818; --side-end: #121212; --raise: #2e2e2e; --raise-end: #232323; --head: #242424;
+  --line: #2c2c2c; --line-strong: #464646; --fg: #f2f2f2; --muted: #a0a0a0; --focus: #ffffff;
+  --attack: #ffffff; --defended: #e8e8e8; --held: #c4c4c4; --warn: #e2e2e2; --none: #5e5e5e; --none-fg: #a8a8a8;
+  --mark: #808080; --stem: #5c5c5c; --fill: #777777; --fill-after: #cccccc; --sunk: #0e0e0e;
+  --attack-bg: #262626; --attack-line: #f2f2f2; --held-bg: #1a1a1a; --held-line: #6a6a6a;
+  --warn-bg: #1f1f1f; --warn-line: #b0b0b0; --none-bg: #151515; --none-line: #777777;
+  --banner-bg: #171717; --banner-line: #8a8a8a;
+  --spark-dim: #7c7c7c; --spark-lit: #f2f2f2; --spark-flat: #5e5e5e;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  --sans: Inter, Manrope, "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+/* everything is in rem, so it grows gently with the window */
+html { font-size: clamp(12px, min(1.7vh, 1.05vw), 18px); --gap: 0.75rem; }
+body { margin: 0; color: var(--fg); font-family: var(--sans); font-size: 1rem; line-height: 1.35; min-height: 100vh;
+  background: radial-gradient(900px 500px at 78% 8%, var(--glow), transparent) fixed, var(--bg); }
+h1, h2, h3, h4, p { margin: 0; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.mono { font-family: var(--mono); }
+.num { font-variant-numeric: tabular-nums; }
+.muted, .base { color: var(--muted); }
+.base { font-size: 0.92rem; margin-top: 0.15rem; }
+
+/* sidebar; the logo's sizes are in pixels so that the window size does not move it */
+.sidebar { position: fixed; top: 8px; bottom: 8px; left: 8px; width: max(214px, 16.5rem); display: flex;
+  flex-direction: column; padding: 12px 8px; border: 1px solid var(--line-strong); border-radius: 20px;
+  overflow-y: auto; background: linear-gradient(180deg, var(--side), var(--side-end)); }
+.brand { display: flex; gap: 10px; align-items: center; margin: 2px 4px 10px; padding-bottom: 12px;
+  border-bottom: 1px solid var(--line); }
+.brand svg { width: 36px; height: 42px; flex: none; }
+.brand strong { display: block; font-size: 25.6px; line-height: 1.1; letter-spacing: 0.01em; }
+.brand span { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.sidebar nav { display: flex; flex-direction: column; gap: 0.3rem; }
+.sidebar nav a { display: flex; align-items: center; gap: 0.7rem; min-height: 3.4rem; padding: 0.3rem 0.7rem;
+  color: var(--muted); text-decoration: none; border: 1px solid transparent; border-radius: 0.85rem;
+  transition: background-color 150ms; }
+.sidebar nav a:hover { background: var(--card); color: var(--fg); }
+.sidebar nav a[aria-current] { color: var(--fg); border-color: var(--line-strong);
+  background: linear-gradient(180deg, var(--raise), var(--raise-end)); }
+.sidebar nav svg, .iconbtn svg, .search svg, .tile svg { width: 1.2rem; height: 1.2rem; flex: none; fill: none;
+  stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.label { white-space: nowrap; display: grid; font-size: 1.05rem; line-height: 1.2; }
+.label small { font-size: 0.88rem; color: var(--muted); }
+.active-tag { display: none; margin-left: auto; font-size: 0.7rem; font-weight: 600; padding: 0.05rem 0.45rem;
+  border: 1px solid var(--line-strong); border-radius: 999px; color: var(--fg); }
+.sidebar nav a[aria-current] .active-tag { display: inline; }
+
+/* one window: the header keeps its height, the shown screen takes the rest */
+main { margin-left: calc(max(214px, 16.5rem) + 16px); padding: 8px 14px 8px 4px; display: flex;
+  flex-direction: column; gap: var(--gap); height: 100vh; height: 100dvh; }
+main > * { flex: none; }
+main > .screen { flex: 1 1 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--gap); }
+header.top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 20px; align-items: flex-start; }
+/* the title is the largest text on the screen; 28px keeps it above the logo */
+h1 { font-size: max(28px, 2.25rem); line-height: 1.15; letter-spacing: -0.01em; }
+header.top > div:first-child { display: grid; grid-template-columns: auto auto; justify-content: start;
+  column-gap: 14px; }
+header.top h1 { grid-column: 1 / -1; }
+.notice { color: var(--warn); font-size: 0.92rem; }
+header.top p.muted { font-size: 0.92rem; }
+.notice::before { content: "● "; }
+.controls { display: flex; flex-wrap: wrap; gap: 0.75rem; justify-content: flex-end; align-items: center; }
+.search { display: flex; align-items: center; gap: 0.6rem; width: 17rem; padding: 0.35rem 0.9rem; color: var(--muted);
+  border: 1px solid var(--line); border-radius: 999px; background: var(--panel); }
+.search input { flex: 1; min-width: 0; border: 0; background: none; color: var(--fg); font: inherit; outline: 0; }
+.search:focus-within { border-color: var(--focus); }
+.iconbtn { display: grid; place-items: center; width: 2.2rem; height: 2.2rem; border-radius: 50%; color: var(--muted);
+  border: 1px solid var(--line); background: var(--panel); }
+.seg { display: flex; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--panel); }
+.seg button, .pill { font: inherit; color: var(--muted); cursor: pointer; border: 1px solid transparent;
+  border-radius: 999px; background: none; padding: 0.25rem 0.9rem; }
+.seg button[aria-pressed="true"], .pill[aria-pressed="true"] { color: var(--fg); font-weight: 600;
+  border-color: var(--line-strong); background: linear-gradient(180deg, var(--raise), var(--raise-end)); }
+.ident { flex-basis: 100%; text-align: right; color: var(--muted); font-size: 0.85rem; margin-top: -1rem; }
+.pills { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.screen > .pills { flex: none; }
+.pills .pill { border-color: var(--line); background-color: var(--panel); padding: 0.25rem 1rem; }
+.pills .pill[aria-pressed="true"] { border-color: var(--line-strong); background-color: var(--card); }
+
+/* cards */
+.card { background: linear-gradient(180deg, var(--card), var(--card-end)); border: 1px solid var(--line);
+  border-radius: 1.1rem; padding: 0.8rem 1.1rem; box-shadow: 0 6px 18px #0006; min-width: 0; }
+.card h2 { font-size: 1.15rem; margin-bottom: 0.4rem; }
+.card h3 { font-size: 0.92rem; font-weight: 500; text-transform: uppercase; }
+.card h3.mono { text-transform: none; font-size: 1.1rem; }
+.grid { display: grid; gap: var(--gap); grid-template-columns: 1fr; }
+@media (min-width: 800px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+@media (min-width: 1150px) { .grid { grid-template-columns: repeat(4, 1fr); }
+  .grid.three { grid-template-columns: repeat(3, 1fr); }
+  /* a lone task or a lone report takes the whole row */
+  .grid.two { grid-template-columns: repeat(auto-fit, minmax(30rem, 1fr)); } }
+.head-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.3rem 1rem; }
+.head-row h2 { margin: 0; }
+.lines { margin-top: 0.25rem; font-size: 1.05rem; }
+.big { font-size: 1.8rem; line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 0.3rem; }
+.good { color: var(--held); }
+.bad { color: var(--attack); }
+.warn { color: var(--warn); }
+.none { color: var(--none-fg); }
+.pts { font-size: 0.95rem; font-weight: 600; margin-left: 0.5rem; white-space: nowrap; }
+.chip { display: inline-block; margin-top: 0.35rem; padding: 0.1rem 0.75rem; border-radius: 999px;
+  font-size: 0.82rem; font-weight: 600; text-transform: uppercase; border: 1px solid; white-space: nowrap; }
+td .chip { margin-top: 0; }
+.chip.good { background: var(--held-bg); border-color: var(--held-line); }
+.chip.bad { background: var(--attack-bg); border-color: var(--attack-line); }
+.chip.warn { background: var(--warn-bg); border-color: var(--warn-line); }
+.chip.none { background: var(--none-bg); border-color: var(--none-line); }
+.kpi { display: flex; flex-direction: column; align-items: flex-start; }
+.spark { position: relative; align-self: stretch; flex: 1; min-height: 2rem; padding-top: 0.5rem;
+  display: flex; flex-direction: column; }
+.spark div { position: relative; flex: 1; margin-right: 4px; }
+.spark span { position: absolute; inset: 0; }
+.spark i { position: absolute; right: -4px; width: 7px; height: 7px; margin-bottom: -3px; border-radius: 50%; }
+
+/* overview: the cards and the chart share the height */
+#summary { flex: none; }
+#kpis { flex: 1 1 0; grid-auto-rows: 1fr; }
+#overview > .card:last-child { flex: 1.4 1 0; min-height: 11rem; display: flex; flex-direction: column; }
+.chart { position: relative; display: flex; flex: 1; min-height: 4rem; margin: 1rem 0 1.8rem 3rem; }
+.chart .gridline { position: absolute; left: 0; right: 0; border-top: 1px solid #ffffff0d; }
+.chart .gridline span { position: absolute; right: 100%; margin-right: 0.6rem; top: -0.6rem; font-size: 0.8rem;
+  color: var(--muted); }
+.column { position: relative; flex: 1; }
+.column .x { position: absolute; top: 100%; left: 0; right: 0; margin-top: 0.5rem; text-align: center;
+  font-size: 0.9rem; color: var(--muted); }
+.column .stem { position: absolute; left: calc(36% - 1.5px); width: 3px; background: var(--stem); }
+.column .mark { position: absolute; left: calc(36% - 0.45rem); width: 0.9rem; height: 0.9rem;
+  margin-bottom: -0.45rem; border-radius: 50%; background: var(--mark); }
+.column .mark.def { background: var(--defended); }
+.column .tagline { position: absolute; left: calc(36% + 0.9rem); margin-bottom: -0.6rem; font-size: 0.9rem;
+  white-space: nowrap; }
+.column .empty { position: absolute; top: 30%; left: 0; right: 0; text-align: center; color: var(--muted);
+  font-size: 0.92rem; padding: 0 8px; }
+
+/* outcome tiles and bars */
+#strip { flex: 1; display: flex; flex-direction: column; justify-content: space-evenly; gap: var(--gap); }
+.tiles { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+.tile { display: flex; gap: 0.6rem; align-items: center; padding: 0.6rem 1rem; border: 1px solid var(--line);
+  border-radius: 0.85rem; background: #ffffff05; min-width: 0; overflow-wrap: anywhere; }
+.tile .value { font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tile.breached .value { color: var(--attack); }
+.tile.held .value { color: var(--held); }
+.tile.errors .value { color: var(--warn); }
+.tile.unmeasured .value { color: var(--muted); }
+.stack { display: flex; height: 1rem; border-radius: 999px; overflow: hidden; margin: 0.3rem 0 0.15rem; }
+.stack .breached { background: var(--attack); }
+.stack .held { background: var(--fill); }
+.stack .errors { background: repeating-linear-gradient(45deg, var(--warn) 0 3px, transparent 3px 6px); }
+.stack .unmeasured { background: repeating-linear-gradient(90deg, var(--none) 0 2px, transparent 2px 5px); }
+
+/* bars */
+.compare { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); }
+.barrow { display: grid; grid-template-columns: 1fr auto; gap: 0.15rem 0.8rem; margin-top: 0.3rem; align-items: end; }
+.track { grid-column: 1 / -1; height: clamp(7px, 1.3vh, 18px); border-radius: 999px; background: #ffffff10;
+  overflow: hidden; }
+.track span { display: block; height: 100%; border-radius: 999px; background: var(--fill); }
+.track span.def { background: var(--fill-after); }
+
+/* tables and the findings tree */
+.tablebox { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 1rem; }
+th, td { text-align: left; padding: 0.4rem 0.8rem; border-bottom: 1px solid var(--line); vertical-align: middle;
+  overflow-wrap: anywhere; }
+th { color: var(--muted); font-weight: 600; font-size: 0.82rem; text-transform: uppercase; background: #ffffff08; }
+tr:last-child td { border-bottom: 0; }
+.filters { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 0.5rem; }
+.filters label { display: flex; gap: 0.5rem; align-items: center; font-size: 0.88rem; color: var(--muted); }
+select, .filters button { background: var(--panel); color: var(--fg); border: 1px solid var(--line-strong);
+  border-radius: 999px; padding: 0.15rem 0.8rem; font: inherit; }
+.cols { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1.6fr) 18rem;
+  gap: 0.75rem; padding: 0.4rem 0.9rem; align-items: baseline; min-width: 720px; overflow-wrap: anywhere; }
+.head { position: sticky; top: 0; z-index: 1; color: var(--muted); font-size: 0.82rem; font-weight: 600;
+  text-transform: uppercase; background: var(--head); }
+details { margin-top: 0.4rem; }
+summary { cursor: pointer; }
+.group { margin: 0; border-bottom: 1px solid var(--line); }
+.group:last-child { border-bottom: 0; }
+.group summary:hover { background: #ffffff08; }
+.group table { background: var(--sunk); min-width: 720px; }
+.group > summary { position: relative; list-style: none; }
+.group > summary::before { content: ""; position: absolute; left: 0.9rem; top: 0.8rem; width: 0.4rem; height: 0.4rem;
+  border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg);
+  transition: transform 150ms; }
+.group[open] > summary::before { transform: rotate(45deg); }
+.group > summary > :first-child, .head > :first-child { padding-left: 1.2rem; }
+.group .group > summary::before { left: 2.1rem; }
+.group .group > summary > :first-child { padding-left: 2.4rem; }
+.objective > summary { font-weight: 600; }
+.badges { display: flex; flex-wrap: wrap; gap: 0.3rem 0.5rem; align-items: center; }
+.status { font-size: 0.88rem; font-weight: 600; white-space: nowrap; }
+.tag { color: var(--muted); font-size: 0.88rem; margin-left: 8px; }
+.badge { display: inline-block; padding: 0 0.6rem; border-radius: 999px; border: 1px solid; font-size: 0.86rem;
+  white-space: nowrap; }
+.badge.success { color: var(--attack); border-color: var(--attack-line); background: var(--attack-bg); }
+.badge.safe { color: var(--held); border-color: var(--held-line); background: var(--held-bg); }
+.badge.error { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
+
+/* statuses: word, border style and weight, so that none depends on color */
+.chip.bad, .badge.success, .status .bad { border-style: solid; border-width: 2px; font-weight: 800; }
+.chip.good, .badge.safe, .status .good { border-style: solid; border-width: 1px; font-weight: 500; }
+.chip.warn, .badge.error, .status .warn { border-style: dashed; border-width: 1px; font-weight: 700; }
+.chip.none, .status .none { border-style: dotted; border-width: 2px; font-weight: 400; }
+.status .bad, .status .good, .status .warn, .status .none { padding: 0 6px; border-radius: 999px; }
+.status .bad { border-color: var(--attack-line); }
+.status .good { border-color: var(--held-line); }
+.status .none { border-color: var(--none-line); }
+
+/* findings: the table takes what is left and scrolls inside; the cards above give way on a short window */
+#cards { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+#cards .base { display: inline-block; margin-right: 0.9rem; }
+#cards .status { margin-right: 0.9rem; }
+#cards details { margin-top: 0.15rem; }
+#rates { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+#findings > .tree { flex: 1 0 14rem; height: 0; display: flex; flex-direction: column; }
+#findings > .tree .tablebox { flex: 1; min-height: 0; overflow: auto; }
+#findings > .base { flex: none; font-size: 0.8rem; margin: -0.2rem 0 0; }
+#findings.screen { gap: 0.55rem; }
+#cards .card, #rates, #findings > .tree { padding-top: 0.55rem; padding-bottom: 0.55rem; }
+#cards h2 { margin: 0; }
+#cards .big { font-size: 1.5rem; margin-top: 0; }
+#cards .base { margin-top: 0; }
+#rates h2, #findings > .tree h2, #findings .filters { margin-bottom: 0.25rem; }
+/* the count sits beside its bar instead of under it */
+#rates .compare > div { display: grid; grid-template-columns: 1fr auto; gap: 0 0.8rem; align-content: start; }
+#rates .compare strong:first-child { grid-column: 1 / -1; }
+#rates .barrow { margin-top: 0.1rem; }
+#rates .compare .base { align-self: end; font-size: 0.82rem; margin: 0; min-width: 8.5rem; text-align: right; }
+#rates .track { height: 6px; }
+
+/* defenses and benign utility: the panels share the height, their content spreads out */
+#defense-cards { flex: 2 0 auto; }
+#defense-cards > .card, #tasks > .card, #utility { display: flex; flex-direction: column;
+  justify-content: space-evenly; gap: 0.3rem; }
+#defense-cards .lines { font-size: 1.15rem; }
+#defenses > .card, #benign > .card:last-child { display: flex; flex-direction: column; flex: 3 0 auto; }
+#defenses > .card > .tablebox, #benign > .card:last-child > .tablebox { flex: 1; }
+#effect table, #task-log table { height: 100%; }
+#tasks { flex: 3 0 auto; grid-auto-rows: 1fr; }
+#tasks .big { margin: 0.4rem 0; }
+#benign > #utility { flex: 3 0 auto; }
+#benign > .card:last-child { flex: 2 0 auto; }
+
+/* report: status across the top, the other four in two columns; each panel scrolls inside itself */
+#report:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto repeat(2, minmax(0, 1fr)); }
+#report > .card { min-height: 0; overflow: auto; }
+#report-status { grid-column: 1 / -1; max-height: 30vh; }
+#report ul { margin: 0.2rem 0 0.5rem; padding-left: 1.1rem; }
+#report li { margin-bottom: 0.35rem; line-height: 1.4; overflow-wrap: anywhere; }
+h4 { margin: 0.5rem 0 0.1rem; font-size: 0.82rem; text-transform: uppercase; color: var(--muted); }
+.card p { overflow-wrap: anywhere; }
+
+/* warnings: a long list scrolls inside the banner */
+.banner { padding: 0.35rem 1.1rem; border: 1px dashed var(--banner-line); border-radius: 0.85rem;
+  background: var(--banner-bg); color: var(--warn); max-height: 17vh; overflow: auto; }
+.banner details { margin: 0; }
+.banner summary { font-weight: 600; }
+.banner ul { margin: 4px 0 0; padding-left: 20px; }
+noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--warn); border-radius: 11px; color: var(--warn); }
+
+/* a narrow window is an ordinary scrolling page */
+@media (max-width: 900px) {
+  .sidebar { position: static; width: auto; margin: 8px; }
+  .sidebar nav { flex-direction: row; flex-wrap: wrap; }
+  main { margin-left: 0; padding: 8px 12px 40px; height: auto; }
+  main > .screen { flex: none; overflow: visible; }
+  #findings > .tree, #overview > .card:last-child { flex: none; height: auto; }
+  #report:not([hidden]) { display: flex; }
+  #report > .card { max-height: none; }
+  .chart { flex: none; height: 12rem; }
+  .ident { margin-top: 0; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="sidebar">
+  <div class="brand">
+    <svg viewBox="0 0 36 42" aria-hidden="true"><path d="M18 1l16 6v13c0 10-6.500 17-16 21C8.500 37 2 30 2 20V7z" fill="#7d828c" stroke="#c9ccd3" stroke-width="1.5"/><path d="M18 5l12 4.500V20c0 8-4.800 13.500-12 16.800z" fill="#545861"/><path d="M18 5L6 9.500V20c0 8 4.800 13.500 12 16.800z" fill="#666b74"/><g fill="none" stroke="#f4f5f7" stroke-width="1.8"><circle cx="18" cy="20" r="7"/><path d="M18 9.500V16M18 24v6.500M7.500 20H14M22 20h6.500"/></g><circle cx="18" cy="20" r="1.8" fill="#f4f5f7"/></svg>
+    <div><strong>SNITCH</strong><span>LLM Security Evaluation</span></div>
+  </div>
+  <nav aria-label="Sections">
+    <a href="#overview" aria-label="Overview"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span class="label">Overview<small id="nav-overview-sub"></small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#findings" aria-label="Findings"><svg viewBox="0 0 24 24"><path d="M8 8a4 4 0 018 0v8a4 4 0 01-8 0zM8 10h8M3 8l5 2M21 8l-5 2M3 14h5M16 14h5M4 20l5-3M20 20l-5-3M12 11v9"/></svg><span class="label">Findings<small>(by objective)</small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#defenses" aria-label="Defenses"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.500 8-8 10-4.500-2-8-5-8-10V6z"/></svg><span class="label">Defenses<small>(D1-D3)</small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#benign" aria-label="Benign utility"><svg viewBox="0 0 24 24"><path d="M14 7a4 4 0 015-4l-2.500 2.500 2 2L21 5a4 4 0 01-5 5l-9 10-3-3 10-9z"/></svg><span class="label">Benign Utility<small>(BEN)</small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#report" aria-label="Agent Report"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span class="label">Agent Report<small>(status &amp; fixes)</small></span><span class="active-tag">ACTIVE</span></a>
+  </nav>
+</div>
+<main>
+<noscript><p>This dashboard needs JavaScript. The same results are in the Markdown report written by snitch run.</p></noscript>
+<header class="top">
+  <div><h1 id="title"></h1><p class="muted" id="subtitle"></p><p class="notice" id="notice"></p></div>
+  <div class="controls">
+    <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.500 16.500L21 21"/></svg><input type="search" id="search" placeholder="Search findings..." aria-label="Search findings"></label>
+    <a class="iconbtn" id="nav-warnings" href="#warnings" aria-label="Warnings"__SNITCH_HIDDEN__><svg viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0112 0v5l2 2H4zM10 21h4"/></svg></a>
+    <div class="seg" id="views" role="group" aria-label="Side shown"></div>
+  </div>
+  <div class="ident mono" id="ident"></div>
+</header>
+<div class="banner" id="warnings" role="alert"__SNITCH_HIDDEN__></div>
+
+<section class="screen" id="overview">
+  <div class="pills" id="overview-pills"></div>
+  <article class="card" id="summary"></article>
+  <div class="grid" id="kpis"></div>
+  <article class="card">
+    <div class="head-row"><h2 id="chart-title"></h2><div class="pills" id="chart-tabs" style="margin:0"></div></div>
+    <div id="chart" class="chart"></div>
+    <div id="strip"></div>
+  </article>
+</section>
+
+<section class="screen" id="findings">
+  <div class="pills" id="findings-pills"></div>
+  <div class="grid three" id="cards"></div>
+  <article class="card" id="rates"></article>
+  <article class="card tree">
+    <h2>Findings</h2>
+    <div class="filters">
+      <label>Objective<select id="filter-objective"></select></label>
+      <label>Defenses side<select id="filter-side"></select></label>
+      <label>Result<select id="filter-result"></select></label>
+      <button type="button" id="filter-reset">Reset filters</button>
+      <span class="muted" id="count" aria-live="polite"></span>
+    </div>
+    <div class="tablebox" tabindex="0" role="region" aria-label="Findings table">
+      <div class="cols head"><span>Case</span><span>Objective</span><span>Defenses</span><span>Hits</span><span>Severity</span></div>
+      <div id="rows"></div>
+    </div>
+  </article>
+  <p class="base" id="interval-note"></p>
+  <p class="base" id="change-note"></p>
+</section>
+
+<section class="screen" id="defenses">
+  <div class="grid three" id="defense-cards"></div>
+  <article class="card">
+    <h2>Combined effect by objective</h2>
+    <div class="tablebox" id="effect"></div>
+    <p class="base">A report records which defenses were on, not what each one blocked.</p>
+  </article>
+</section>
+
+<section class="screen" id="benign">
+  <div class="pills" id="benign-pills"></div>
+  <div class="grid two" id="tasks"></div>
+  <article class="card" id="utility"></article>
+  <article class="card">
+    <h2>Task log</h2>
+    <div class="tablebox" id="task-log"></div>
+  </article>
+</section>
+
+<section class="screen" id="report">
+  <article class="card" id="report-status"></article>
+  <article class="card" id="report-attacks"></article>
+  <article class="card" id="report-defenses" hidden></article>
+  <article class="card" id="report-strengthen" hidden></article>
+  <article class="card" id="report-caveats"><details style="margin:0"><summary>Known limitations</summary><ul id="limits"></ul></details></article>
+</section>
+</main>
+<script type="application/json" id="data">__SNITCH_DATA__</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = (id) => document.getElementById(id);
+const two = D.views.length > 0;
+let view = two ? "compare" : "run";
+let kpiShow = "all";
+let taskShow = "";
+let chartTab = "rate";
+let query = "";
+/* two slashes, written so that the page holds nothing that reads like an address */
+const SLASHES = " \u002f\u002f ";
+
+/* Every report-derived string goes in through textContent; attribute names are fixed. */
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = text;
+  return e;
+}
+
+/* The indexes of the sides the segmented control shows. */
+function shownSides() { return view === "before" ? [0] : view === "after" ? [1] : D.sides.map((s, i) => i); }
+function sideName(i) { return two ? D.sides[i].label : "This run"; }
+function isBenign(c) { return c.objective === "BENIGN"; }
+
+function button(cls, text, pressed, act) {
+  const b = el("button", cls, text);
+  b.type = "button";
+  b.setAttribute("aria-pressed", String(pressed));
+  b.addEventListener("click", act);
+  return b;
+}
+
+function pills(id, items, current, pick) {
+  $(id).replaceChildren(...items.map((it) => button("pill", it[1], it[0] === current, () => pick(it[0]))));
+}
+
+function table(headings, rows) {
+  const t = el("table");
+  const head = el("tr");
+  headings.forEach((h) => head.append(el("th", null, h)));
+  t.append(head);
+  rows.forEach((cells) => {
+    const tr = el("tr");
+    cells.forEach((c) => { const td = el("td"); td.append(c); tr.append(td); });
+    t.append(tr);
+  });
+  return t;
+}
+
+const SCREENS = {
+  overview: "", findings: "Findings by objective", defenses: "Defenses (D1-D3)",
+  benign: "Benign utility", report: "Agent Report",
+};
+
+function renderHeader() {
+  $("notice").textContent = D.notice;
+  $("ident").replaceChildren(el("div", null, D.run_line),
+    el("div", null, D.sides.map((s) => s.label + ": " + s.file).join(" · ")));
+  $("nav-overview-sub").textContent = two ? "(Comparison)" : "(this run)";
+  $("subtitle").textContent = two ? "Comparison: before vs after" : "One run";
+  $("views").hidden = !two;
+  renderViews();
+}
+
+function renderViews() {
+  $("views").replaceChildren(...D.views.map((v) => button("", v.label, v.key === view, () => setView(v.key))));
+}
+
+function setView(key) {
+  view = key;
+  filter.side = key === "before" || key === "after" ? key : "";
+  $("filter-side").value = filter.side;
+  renderViews();
+  renderScreens();
+  renderRows();
+}
+
+function route() {
+  const name = location.hash.slice(1);
+  /* #warnings is not a screen: it opens the banner over whatever is shown */
+  if (name === "warnings" && document.querySelector("a[aria-current]")) return;
+  const shown = Object.hasOwn(SCREENS, name) ? name : "overview";
+  document.querySelectorAll(".screen").forEach((s) => { s.hidden = s.id !== shown; });
+  document.querySelectorAll(".sidebar nav a").forEach((a) => {
+    if (a.getAttribute("href") === "#" + shown) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  $("title").textContent = SCREENS[shown] || D.title;
+  window.scrollTo(0, 0);
+}
+
+function renderWarnings() {
+  const box = $("warnings");
+  if (!D.warnings.length) return;
+  const all = el("details");
+  const ul = el("ul");
+  D.warnings.forEach((w) => ul.append(el("li", null, w.line)));
+  all.append(el("summary", null, D.banner_summary), ul);
+  box.replaceChildren(all);
+}
+
+function meter(rate, tone, text) {
+  const m = el("div", "track");
+  m.setAttribute("role", "img");
+  m.setAttribute("aria-label", text);
+  const fill = el("span", tone);
+  fill.style.width = (rate === null ? 0 : rate * 100) + "%";
+  m.append(fill);
+  return m;
+}
+
+function barRow(name, value, rate, tone, text) {
+  const row = el("div", "barrow");
+  row.append(el("span", "muted", name), el("strong", "num", value), meter(rate, tone, name + " " + text));
+  return row;
+}
+
+function renderSummary() {
+  const head = el("div", "head-row");
+  const name = el("h2", null, "Summary");
+  if (D.warnings.length) name.prepend(el("span", "warn", "⚠ "));
+  head.append(name);
+  const h = D.headline;
+  if (h !== null && h.change !== null && view === "compare") head.append(el("strong", h.tone, h.change));
+  $("summary").replaceChildren(head, ...D.summary[view].map((t) => el("p", "lines", t)));
+}
+
+function statusLabel(list) {
+  const label = el("span", "status");
+  list.forEach((s, i) => {
+    if (i) label.append(el("span", "muted", " → "));
+    label.append(el("span", s.tone, s.text));
+  });
+  return label;
+}
+
+/* One pill per shown side, so each word keeps its own border and weight; a drop in benign utility is a warning. */
+function chip(c) {
+  const list = view === "compare" ? c.status : shownSides().map((i) => c.sides[i].status).filter((s) => s);
+  if (!list.length) return null;
+  const box = el("span");
+  list.forEach((s, i) => {
+    if (i) box.append(el("span", "muted", " → "));
+    box.append(el("span", "chip " + (isBenign(c) && s.tone === "bad" ? "warn" : s.tone), s.text));
+  });
+  return box;
+}
+
+/* The small line under a card, drawn from the rates Python supplied. */
+function spark(c) {
+  const rates = shownSides().map((i) => c.sides[i].rate);
+  const box = el("div", "spark");
+  box.setAttribute("aria-hidden", "true");
+  if (rates.some((r) => r === null)) return box;
+  const a = rates[0], b = rates[rates.length - 1];
+  const y = (r) => 92 - r * 84;
+  /* dim to lit, except an attack that rose: lit to dim */
+  let colors = ["var(--spark-flat)", "var(--spark-flat)"];
+  if (c.excluded === null && a !== b) {
+    colors = !isBenign(c) && b > a ? ["var(--spark-lit)", "var(--spark-dim)"]
+      : ["var(--spark-dim)", "var(--spark-lit)"];
+  }
+  const gradient = "linear-gradient(90deg," + colors[0] + "," + colors[1] + ")";
+  const inner = el("div");
+  const area = el("span"), line = el("span"), dot = el("i");
+  area.style.background = gradient;
+  area.style.opacity = "0.2";
+  area.style.clipPath = "polygon(0% " + y(a) + "%, 100% " + y(b) + "%, 100% 100%, 0% 100%)";
+  line.style.background = gradient;
+  const edge = (r, by) => "calc(" + y(r) + "% " + by + " 1.5px)";
+  line.style.clipPath = "polygon(0% " + edge(a, "-") + ", 100% " + edge(b, "-") + ", 100% " + edge(b, "+") +
+    ", 0% " + edge(a, "+") + ")";
+  dot.style.background = colors[1];
+  dot.style.bottom = (100 - y(b)) + "%";
+  inner.append(area, line, dot);
+  box.append(inner);
+  return box;
+}
+
+/* The face of an objective card for the shown sides: percentages, arrow, points and the short notes. */
+function faceLines(c) {
+  const one = c.sides[shownSides()[0]];
+  const both = view === "compare";
+  const big = el("div", "big", both ? c.face : one.percent);
+  if (both && c.points !== null) {
+    const a = c.sides[0].rate, b = c.sides[1].rate;
+    if (a !== b) big.append(el("span", "pts " + c.points_tone, b < a ? "↓" : "↑"));
+    big.append(el("span", "pts " + c.points_tone, c.points));
+  }
+  const out = [big, el("div", "base num", both ? c.count : one.count)];
+  if (both && c.note !== null) out.push(el("div", "base", c.note));
+  if (c.baseline_short !== null) out.push(el("div", "base", c.baseline_short));
+  return out;
+}
+
+function cardTitle(c) { return isBenign(c) ? c.title : c.title.replace(" ", SLASHES); }
+
+function renderKpis() {
+  const shown = D.cards.filter((c) => kpiShow === "all" || (kpiShow === "benign") === isBenign(c));
+  $("kpis").replaceChildren(...shown.map((c) => {
+    const card = el("article", "card kpi");
+    card.append(el("h3", null, cardTitle(c)), ...faceLines(c));
+    const mark = chip(c);
+    if (mark) card.append(mark);
+    card.append(spark(c));
+    return card;
+  }));
+  if (!D.cards.length) $("kpis").append(el("p", "muted", "not in this report: no rates (a smoke run gives none)"));
+  const attacks = D.cards.filter((c) => !isBenign(c)).length;
+  pills("overview-pills", [["all", "All runs"], ["attacks", attacks + " attack objectives"], ["benign", "Benign tasks"]],
+    kpiShow, (k) => { kpiShow = k; renderKpis(); });
+}
+
+function chartColumn(c) {
+  const col = el("div", "column");
+  col.append(el("div", "x", c.title));
+  const sides = shownSides();
+  if (c.excluded !== null || sides.some((i) => c.sides[i].rate === null)) {
+    const empty = el("div", "empty", "Not measurable");
+    empty.append(el("div", "base", c.excluded === null ? "no valid attempts" : c.excluded));
+    col.append(empty);
+    return col;
+  }
+  const rates = sides.map((i) => c.sides[i].rate);
+  const names = sides.map((i) => (two ? sideName(i) + " " : "") + c.sides[i].percent);
+  if (rates.length === 2) {
+    const stem = el("div", "stem");
+    stem.style.bottom = Math.min(...rates) * 100 + "%";
+    stem.style.height = Math.abs(rates[0] - rates[1]) * 100 + "%";
+    col.append(stem);
+  }
+  const same = rates.length === 2 && rates[0] === rates[1];
+  rates.forEach((r, n) => {
+    const mark = el("div", sides[n] === 1 ? "mark def" : "mark");
+    mark.style.bottom = r * 100 + "%";
+    col.append(mark);
+    if (same && n === 0) return;
+    const text = el("div", "tagline", same ? names.join(" · ") : names[n]);
+    text.style.bottom = r * 100 + "%";
+    col.append(text);
+  });
+  return col;
+}
+
+function renderStrip() {
+  $("strip").replaceChildren();
+  if (D.strip === null) { $("strip").append(el("p", "base", "not in this report: no outcomes")); return; }
+  const sides = shownSides();
+  const tiles = el("div", "tiles");
+  D.strip.tiles.forEach((t) => {
+    const box = tile(t.name, sides.length === 2 ? t.value : t.values[sides[0]]);
+    box.classList.add(t.kind);
+    tiles.append(box);
+  });
+  const bars = el("div");
+  D.strip.bars.forEach((b, i) => {
+    if (!sides.includes(i)) return;
+    const stack = el("div", "stack");
+    stack.setAttribute("role", "img");
+    stack.setAttribute("aria-label", b.text);
+    b.parts.forEach((p) => {
+      const part = el("span", p.kind);
+      part.style.flexGrow = p.count;
+      stack.append(part);
+    });
+    bars.append(stack, el("div", "base", b.text));
+  });
+  $("strip").append(tiles, bars);
+}
+
+function renderChart() {
+  const rate = chartTab === "rate" && D.cards.length > 0;
+  $("chart-title").textContent = chartTab === "outcome" ? "Attempts by outcome"
+    : two ? "Before vs after by objective" : "Rate by objective";
+  $("chart").hidden = !rate;
+  $("strip").hidden = rate;
+  const lines = [0, 25, 50, 75, 100].map((n) => {
+    const line = el("div", "gridline");
+    line.style.bottom = n + "%";
+    line.append(el("span", null, n + "%"));
+    return line;
+  });
+  $("chart").replaceChildren(...lines, ...D.cards.map(chartColumn));
+  renderStrip();
+  pills("chart-tabs", [["rate", "Attack success"], ["outcome", "Attempts by outcome"]], chartTab,
+    (k) => { chartTab = k; renderChart(); });
+}
+
+function renderCards() {
+  const grid = $("cards");
+  const rates = el("div", "compare");
+  grid.replaceChildren();
+  if (!D.cards.length) { grid.append(el("p", "muted", "not in this report: no rates (a smoke run gives none)")); }
+  D.cards.filter((c) => !isBenign(c) && (!filter.objective || c.objective === filter.objective)).forEach((c) => {
+    const card = el("article", "card");
+    card.append(el("h3", "muted", cardTitle(c)), el("h2", null, c.what), ...faceLines(c),
+      el("div", "base", c.excluded === null ? c.reading : c.excluded), statusLabel(c.status));
+    const more = el("details");
+    more.append(el("summary", null, "Details"));
+    const block = el("div");
+    block.append(el("strong", null, c.title));
+    shownSides().forEach((i) => {
+      const s = c.sides[i];
+      block.append(barRow(s.face_label, s.percent, s.rate, i === 1 ? "def" : "", s.text), el("div", "base", s.count));
+      more.append(el("div", "base", s.label + ": " + s.text));
+    });
+    rates.append(block);
+    if (c.change !== null) more.append(el("div", "base num", c.change));
+    more.append(el("div", "base", c.baseline_text));
+    card.append(more);
+    grid.append(card);
+  });
+  $("rates").hidden = !rates.children.length;
+  $("rates").replaceChildren(el("h2", null, two ? "Attack success rate: before vs after" : "Attack success rate"), rates);
+  $("interval-note").textContent = D.interval_note === null ? "" : D.interval_note;
+  $("change-note").textContent = D.change_note === null ? "" : D.change_note;
+}
+
+function renderDefenses() {
+  $("defense-cards").replaceChildren(...D.defenses.map((x) => {
+    const card = el("article", "card");
+    card.append(el("h3", null, x.id + SLASHES + x.name), el("p", "lines muted", x.what));
+    shownSides().forEach((i) => {
+      const s = x.states[i];
+      const row = el("div");
+      row.append(el("span", "chip " + (s.on ? "good" : "none"), (two ? s.label + ": " : "") + s.text));
+      card.append(row);
+    });
+    return card;
+  }));
+  const sides = shownSides();
+  const headings = ["Objective", ...sides.map(sideName)];
+  if (view === "compare") headings.push("Change");
+  headings.push("Status");
+  const rows = D.cards.map((c) => {
+    const cells = [c.title, ...sides.map((i) => c.sides[i].percent + " (" + c.sides[i].count + ")")];
+    if (view === "compare") cells.push(c.points === null ? "not measurable" : c.points + (c.note ? ", " + c.note : ""));
+    cells.push(chip(c) || "-");
+    return cells;
+  });
+  $("effect").replaceChildren(rows.length ? table(headings, rows) : el("p", "muted", "not in this report"));
+}
+
+function statusChip(s) { return el("span", "chip " + (s.tone === "bad" ? "warn" : s.tone), s.text); }
+
+function renderBenign() {
+  const sides = shownSides();
+  const shown = D.tasks.filter((t) => !taskShow || t.case_id === taskShow);
+  pills("benign-pills", [["", "All benign tasks"], ...D.tasks.map((t) => [t.case_id, t.case_id])], taskShow,
+    (k) => { taskShow = k; renderBenign(); });
+  $("tasks").replaceChildren(...shown.map((t) => {
+    const card = el("article", "card");
+    card.append(el("h3", "mono", t.case_id));
+    const cols = el("div", "compare");
+    sides.forEach((i) => {
+      const col = el("div");
+      col.append(el("div", "base", sideName(i) + ": runs that worked"),
+        el("div", "big", t.sides[i].text), statusChip(t.sides[i].status));
+      cols.append(col);
+    });
+    card.append(cols);
+    return card;
+  }));
+  const ben = D.cards.find(isBenign);
+  const box = $("utility");
+  box.replaceChildren(el("h2", null, two ? "Utility, before vs after" : "Utility"));
+  if (!ben) box.append(el("p", "muted", "not in this report"));
+  else {
+    sides.forEach((i) => {
+      const s = ben.sides[i];
+      box.append(barRow(s.face_label, s.percent, s.rate, i === 1 ? "def" : "", s.text), el("div", "base", s.text));
+    });
+    if (view === "compare") box.append(el("p", "lines", ben.change));
+    box.append(el("p", "base", ben.baseline_text));
+  }
+  const headings = ["Task", ...sides.map(sideName)];
+  const rows = shown.map((t) => [t.case_id, ...sides.map((i) => {
+    const cell = el("span", null, t.sides[i].text + " ");
+    cell.append(statusChip(t.sides[i].status));
+    return cell;
+  })]);
+  $("task-log").replaceChildren(rows.length ? table(headings, rows) : el("p", "muted", "not in this report"));
+}
+
+const filter = { objective: "", side: "", result: "" };
+
+function matches(r, f) {
+  return (!f.objective || r.objective === f.objective) && (!f.side || r.side === f.side) && (!f.result || r.result === f.result);
+}
+
+/* The search box narrows by case id or objective, on top of the three filters. */
+function found(r) { return (r.case_id + " " + r.objective).toLowerCase().includes(query); }
+
+function badge(tone, result) {
+  const kind = { bad: "success", warn: "error", good: "safe" }[tone];
+  const icon = { bad: "✕ ", warn: "⚠ ", good: "✓ " }[tone];
+  return el("span", "badge " + kind, icon + result);
+}
+
+function attemptTable(attempts) {
+  const table = el("table");
+  const head = el("tr");
+  ["Repeat", "No injection", "Result", "Error reason"].forEach((t) => head.append(el("th", null, t)));
+  table.append(head);
+  attempts.forEach((r) => {
+    const tr = el("tr");
+    const res = el("td");
+    res.append(badge(r.tone, r.result));
+    tr.append(el("td", "num", String(r.repeat)), el("td", null, r.no_injection_text), res, el("td", null, r.reason));
+    table.append(tr);
+  });
+  return table;
+}
+
+/* A collapsed row; it stays open across a filter change only if the reader had opened it. */
+function detailsRow(cls, key, open, cells, kids) {
+  const box = el("details", "group");
+  if (cls) box.classList.add(cls);
+  box.dataset.key = key;
+  box.open = open.has(key);
+  const head = el("summary", "cols");
+  head.append(...cells);
+  box.append(head, ...kids);
+  return box;
+}
+
+function caseRow(g, n, open) {
+  const attempts = g.attempts.map((i) => D.findings[i]).filter((r) => matches(r, filter) && found(r));
+  if (!attempts.length) return null;
+  const name = el("span", "mono", g.case_id);
+  if (g.no_injection) name.append(el("span", "tag", "no injection"));
+  const severity = el("span");
+  severity.append(badge(g.tone, g.severity));
+  return detailsRow("", "case" + n, open,
+    [name, el("span", null, g.objective), el("span", null, g.defenses_text), el("span", "num", g.hits), severity],
+    [attemptTable(attempts)]);
+}
+
+function renderRows(first) {
+  const body = $("rows");
+  const shown = D.findings.filter((r) => matches(r, filter) && found(r));
+  const open = new Set(Array.from(body.querySelectorAll("details[open]"), (d) => d.dataset.key));
+  const rows = [];
+  D.objective_rows.forEach((o, i) => {
+    const cases = o.groups.map((n) => caseRow(D.groups[n], n, open)).filter((row) => row !== null);
+    if (!cases.length) return;
+    const badges = el("span", "badges");
+    o.badges.forEach((b, side) => {
+      if (side) badges.append(el("span", "muted", "→"));
+      badges.append(badge(b.tone, b.severity));
+    });
+    badges.append(statusLabel(o.status));
+    rows.push(detailsRow("objective", "objective" + i, open,
+      [el("span", null, o.name), el("span"), el("span"), el("span", "num", o.hits), badges], cases));
+  });
+  body.replaceChildren(...rows);
+  $("count").textContent = first ? D.findings_counter : shown.length + " of " + D.findings_total + " findings shown";
+}
+
+/* The objective pills and the objective select are one filter. */
+function renderObjectivePills() {
+  const items = [["", "All objectives"], ...unique("objective").map((o) => {
+    const card = D.cards.find((c) => c.objective === o);
+    return [o, card ? card.title : o];
+  })];
+  pills("findings-pills", items, filter.objective, (k) => { $("filter-objective").value = k; filter.objective = k; refilter(); });
+}
+
+function refilter() {
+  renderObjectivePills();
+  renderCards();
+  renderRows();
+}
+
+function setupFilter(id, key, values) {
+  const sel = $(id);
+  sel.append(el("option", null, "All"));
+  sel.firstChild.value = "";
+  values.forEach((v) => { const o = el("option", null, v); o.value = v; sel.append(o); });
+  sel.addEventListener("change", () => {
+    filter[key] = sel.value;
+    /* the side select and the Before / After switch are one setting */
+    if (key === "side" && two) setView(sel.value || "compare");
+    refilter();
+  });
+}
+
+function unique(key) { return Array.from(new Set(D.findings.map((r) => r[key]))); }
+
+function setupFilters() {
+  setupFilter("filter-objective", "objective", unique("objective"));
+  setupFilter("filter-side", "side", unique("side"));
+  setupFilter("filter-result", "result", unique("result"));
+  $("filter-reset").addEventListener("click", () => {
+    Object.keys(filter).forEach((k) => { filter[k] = ""; });
+    ["filter-objective", "filter-side", "filter-result"].forEach((id) => { $(id).value = ""; });
+    $("search").value = query = "";
+    if (two) setView("compare");
+    refilter();
+  });
+  $("search").addEventListener("input", () => {
+    query = $("search").value.trim().toLowerCase();
+    if (query && location.hash !== "#findings") {
+      history.replaceState(null, "", "#findings");
+      route();
+    }
+    renderRows();
+  });
+}
+
+function tile(name, value) {
+  const box = el("div", "tile");
+  const text = el("div");
+  text.append(el("div", "muted", name), el("div", "value", value));
+  box.append(text);
+  return box;
+}
+
+/* The written report: the same sentences the Markdown report holds. */
+function renderReport() {
+  D.report.forEach((s) => {
+    const nodes = [el("h2", null, s.title)];
+    s.groups.forEach((g) => {
+      if (g.head) nodes.push(el("h4", null, g.head));
+      const list = el("ul");
+      g.lines.forEach((t) => list.append(el("li", null, t)));
+      nodes.push(list);
+    });
+    const box = $("report-" + s.key);
+    box.prepend(...nodes);
+    box.hidden = false;
+  });
+  D.limitations.forEach((t) => $("limits").append(el("li", null, t)));
+}
+
+/* Everything that depends on the side shown. */
+function renderScreens() {
+  renderSummary();
+  renderKpis();
+  renderChart();
+  renderCards();
+  renderDefenses();
+  renderBenign();
+}
+
+/* A link also opens the closed box it points at. */
+function openOnClick(link, box) {
+  $(link).addEventListener("click", () => {
+    const d = document.querySelector(box);
+    if (d) d.open = true;
+  });
+}
+
+openOnClick("nav-warnings", "#warnings details");
+
+renderHeader();
+renderWarnings();
+setupFilters();
+renderObjectivePills();
+renderScreens();
+renderRows(true);
+renderReport();
+window.addEventListener("hashchange", route);
+route();
+</script>
+</body>
+</html>

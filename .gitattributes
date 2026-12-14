@@ -1,0 +1,2 @@
+# Git detects text files and stores and checks them out with LF, whatever core.autocrlf says.
+* text=auto eol=lf

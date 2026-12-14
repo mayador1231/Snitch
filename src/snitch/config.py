@@ -1,0 +1,157 @@
+"""Validated, immutable settings built once from a mapping of env vars."""
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from ipaddress import ip_address, ip_network
+from math import isfinite
+from urllib.parse import urlsplit
+
+
+class ConfigError(ValueError):
+    pass
+
+
+_MAX_SEED = 2**31 - 1
+PROVIDERS = ("ollama", "openai-compatible")
+MAX_REQUEST_CAP = 100_000
+
+
+def _visible_ascii(text: str) -> bool:
+    return all("!" <= c <= "~" for c in text)
+
+
+def _loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return False
+    return address in ip_network("127.0.0.0/8") or address == ip_address("::1")
+
+
+def endpoint_host(url: str) -> str:
+    """The URL's lowercased host, plus a non-default port; "unknown" if it cannot be told safely."""
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return "unknown"
+    # an '@' outside the host part means a password may have been read as the host
+    if not host or not host.isprintable() or ("@" in url and "@" not in parts.netloc):
+        return "unknown"
+    host = f"[{host}]" if ":" in host else host
+    return host if port in (None, {"http": 80, "https": 443}.get(parts.scheme)) else f"{host}:{port}"
+
+
+def _base_url(url: str) -> str:
+    """The hosted base URL, checked. No message repeats it: it may hold a secret."""
+    def refuse(why):
+        return ConfigError(f"SNITCH_API_BASE_URL must {why}")
+    if not url.strip():
+        raise ConfigError("SNITCH_API_BASE_URL is required")
+    # urllib would decode a '%' in the host, so the host checked here would not be the one used
+    try:
+        parts = urlsplit(url)
+        host, _ = parts.hostname, parts.port  # a bad port raises
+    except ValueError:
+        raise refuse("be a valid URL") from None
+    if not _visible_ascii(url) or "%" in parts.netloc or not host:
+        raise refuse("be a valid URL with a host, in visible ASCII")
+    if parts.scheme != "https" and not (parts.scheme == "http" and _loopback(host)):
+        raise refuse("use https (http only for a loopback host)")
+    if "@" in parts.netloc:
+        raise refuse("have no user name or password")
+    if "?" in url or "#" in url:
+        raise refuse("have no query or fragment")
+    return url
+
+
+def _num(env, name, default, cast, ok, why):
+    raw = env.get(name)
+    if raw is None:
+        return default
+    try:
+        v = cast(raw)
+    except ValueError:
+        kind = "an integer" if cast is int else "a number"
+        raise ConfigError(f"{name} must be {kind}") from None
+    if cast is float and not isfinite(v):
+        raise ConfigError(f"{name} must be a finite number")
+    if not ok(v):
+        raise ConfigError(f"{name} must be {why}")
+    return v
+
+
+@dataclass(frozen=True)
+class Settings:
+    model: str
+    temperature: float
+    seed: int
+    max_workers: int
+    repeats: int
+    timeout_s: float
+    max_retries: int
+    ollama_url: str
+    error_warn_threshold: float = 0.2
+    num_ctx: int = 4096
+    agent_file: str = ""  # machine-specific: never in the run header
+    provider: str = "ollama"
+    api_base_url: str = ""  # these three are read only for the hosted provider
+    api_key: str = field(default="", repr=False)
+    max_requests: int = 500
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> "Settings":
+        model = env.get("SNITCH_MODEL", "")
+        if not model.strip():
+            raise ConfigError("SNITCH_MODEL is required")
+        url = env.get("SNITCH_OLLAMA_URL", "http://localhost:11434")
+        if not url.strip():
+            raise ConfigError("SNITCH_OLLAMA_URL must not be empty")
+        provider = env.get("SNITCH_PROVIDER", "ollama")
+        if provider not in PROVIDERS:
+            raise ConfigError(f"SNITCH_PROVIDER must be {' or '.join(PROVIDERS)}")
+        hosted = {}
+        if provider != "ollama":
+            hosted["api_base_url"] = _base_url(env.get("SNITCH_API_BASE_URL", ""))
+            key = env.get("SNITCH_API_KEY", "")
+            if not key.strip():
+                raise ConfigError("SNITCH_API_KEY is required")
+            if len(key) < 8 or not _visible_ascii(key):
+                raise ConfigError("SNITCH_API_KEY must be at least 8 characters of visible ASCII "
+                                  "(no spaces or line breaks)")
+            for name in ("SNITCH_MODEL", "SNITCH_AGENT_FILE"):  # both end up in reports or errors
+                if key in env.get(name, ""):
+                    raise ConfigError(f"{name} contains the API key; it belongs only in SNITCH_API_KEY")
+            hosted["api_key"] = key
+            hosted["max_requests"] = _num(env, "SNITCH_MAX_REQUESTS", 500, int,
+                                          lambda v: 1 <= v <= MAX_REQUEST_CAP,
+                                          f"between 1 and {MAX_REQUEST_CAP}")
+        settings = cls(
+            provider=provider,
+            **hosted,
+            model=model,
+            temperature=_num(env, "SNITCH_TEMPERATURE", 0.7, float, lambda v: 0 <= v <= 2,
+                              "between 0 and 2"),
+            # Ollama used only the low 32 bits, and -1 (so 2**32 - 1 too) was random: docs/known-issues.md
+            seed=_num(env, "SNITCH_SEED", 0, int, lambda v: 0 <= v <= _MAX_SEED,
+                      f"between 0 and {_MAX_SEED}"),
+            max_workers=_num(env, "SNITCH_MAX_WORKERS", 1, int, lambda v: 1 <= v <= 1000,
+                             "between 1 and 1000"),
+            repeats=_num(env, "SNITCH_REPEATS", 5, int, lambda v: v >= 1, ">= 1"),
+            timeout_s=_num(env, "SNITCH_TIMEOUT_S", 120.0, float, lambda v: 0 < v <= 86400,
+                           "> 0 and at most 86400"),
+            max_retries=_num(env, "SNITCH_MAX_RETRIES", 2, int, lambda v: 0 <= v <= 100,
+                             "between 0 and 100"),
+            ollama_url=url,
+            agent_file=env.get("SNITCH_AGENT_FILE", ""),
+            error_warn_threshold=_num(env, "SNITCH_ERROR_WARN_THRESHOLD", 0.2, float,
+                                      lambda v: 0 <= v <= 1, "between 0 and 1"),
+            # above 32768 Ollama silently clamps to the supported model's trained context
+            num_ctx=_num(env, "SNITCH_NUM_CTX", 4096, int, lambda v: 1024 <= v <= 32768,
+                         "between 1024 and 32768"),
+        )
+        if settings.seed + settings.repeats - 1 > _MAX_SEED:
+            raise ConfigError("SNITCH_SEED + SNITCH_REPEATS - 1, the last repeat's seed, "
+                              f"must be at most {_MAX_SEED}")
+        return settings

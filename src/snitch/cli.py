@@ -1,0 +1,557 @@
+"""The `snitch` command: `run` and `compare`.
+
+Exit codes: 0 completed (error findings are data), 2 usage error, 1 any other expected failure.
+No message ever repeats a line or value from the env file or a rejected setting, except the agent
+file's path, which its errors name.
+"""
+import argparse
+import itertools
+import json
+import os
+import re
+import sys
+import time
+import unicodedata
+import urllib.error
+import urllib.request
+import webbrowser
+from contextlib import suppress
+from dataclasses import replace
+from importlib import resources
+from pathlib import Path
+
+from snitch import __version__, targets
+from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
+from snitch.config import ConfigError, Settings, endpoint_host
+from snitch.detectors import default_detectors
+from snitch.engine import TargetIdentityError, run_engine, run_header
+from snitch.hosted import HostedClient, HostedRequestError, RequestCapError
+from snitch.reporting import (
+    NO_CONTROL,
+    NOT_MEASURABLE,
+    ConsoleProgress,
+    IncomparableRunsError,
+    JsonReport,
+    MarkdownReport,
+    ReportFormatError,
+    ReportHub,
+    change_text,
+    compare_summaries,
+    format_leak_forms,
+    format_with_interval,
+    leak_forms,
+    load_summary,
+    printable,
+    reuse_problems,
+)
+from snitch.stop import RunStopped
+from snitch.targets import (
+    ALL_DEFENSES,
+    AgentFileError,
+    LocalAgentTarget,
+    RenderOnlyError,
+    is_too_long_refusal,
+    load_agent,
+    render_body,
+    rendered_prompt,
+)
+
+INTERVAL_NOTE = ("Note: rates show 95% Wilson intervals; Change shows a 95% Newcombe hybrid score interval "
+                 "of after minus before. Both assume independent runs, but repeats of one case use the same "
+                 "case and the same wording, so they are not independent: the intervals are optimistic "
+                 "(too narrow), and small samples need care.")
+PREFLIGHT_TIMEOUT_S = 5
+PROBE_MESSAGES = [{"role": "user", "content": "ping"}]  # tiny and fixed: no canary, no document
+MODEL_HELP = 'the model instructions ("Model choice") in docs/known-issues.md'
+
+
+class CliError(Exception):
+    """An expected failure: printed as a short message, exit code 1."""
+
+
+# ---- env file ----
+def read_env_file(path) -> dict[str, str]:
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as e:
+        raise CliError(f"cannot read env file {path}: {e.strerror}") from None
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as e:  # its message would show bytes from the file
+        line = len(re.split(rb"\r\n|\r|\n", e.object[:e.start]))
+        raise CliError(f"env file {path}, line {line}: not valid UTF-8") from None
+    values = {}
+    # not splitlines(): it would also split at other control characters instead of rejecting them
+    for number, line in enumerate(re.split(r"\r\n|\r|\n", text), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        # Zl/Zp are the Unicode line and paragraph separators
+        if (not sep or not key or any(c.isspace() for c in key)
+                or any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in key + value)):
+            raise CliError(f"env file {path}, line {number}: expected KEY=VALUE")
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[key] = value
+    return values
+
+
+# ---- preflight ----
+def _fetch(url: str, timeout: float, body: dict | None = None) -> bytes:
+    """GET, or a JSON POST when there is a body."""
+    request = url if body is None else urllib.request.Request(
+        url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _shown_url(url: str) -> str:
+    """The URL without user:password, query and fragment. Cuts at the last '@', so a malformed URL
+    cannot leak either."""
+    head, at, rest = url.rpartition("@")
+    if at:
+        scheme, sep, _ = head.partition("://")
+        if re.search(r"[?#].*=", head):  # the '@' may sit inside a query token: show neither side
+            return scheme + sep + "(hidden)" if sep else "(hidden)"
+        url = (scheme + sep if sep else "") + rest
+    return re.split(r"[?#]", url)[0].rstrip("/")
+
+
+def preflight(settings: Settings, tools: list, fetch=_fetch) -> tuple[str, str]:
+    """Check that Ollama can run the model with tools in raw mode. Returns the model's digest (its
+    exact version) and Ollama's version ("unknown" if it cannot be read)."""
+    base = settings.ollama_url.rstrip("/")
+    try:
+        data = json.loads(fetch(base + "/api/tags", PREFLIGHT_TIMEOUT_S))
+        models = {_full_name(m["name"]): m for m in data["models"]}
+    except Exception:  # network, HTTP, bad URL, bad shape; the cause may contain the URL's password
+        raise CliError(f"Cannot reach Ollama at {_shown_url(base)}. Is it running?") from None
+    tag = settings.model
+    entry = models.get(_full_name(tag))
+    if entry is None:
+        raise CliError(f"Model '{tag}' is not installed in Ollama. See {MODEL_HELP}.")
+    digest = entry.get("digest")
+    if not isinstance(digest, str) or not digest.strip():
+        raise CliError(f"Ollama reports no digest for model '{tag}', so its exact version is unknown.")
+    capabilities = entry.get("capabilities")
+    if not isinstance(capabilities, list) or "tools" not in capabilities:
+        raise CliError(f"Model '{tag}' does not report the 'tools' capability, so tool misuse could "
+                       "never succeed and would look safe. Use a model with tool support.")
+    version = _ollama_version(base, fetch)
+    _probe(settings, tools, base, fetch)
+    _truncation_probe(settings, base, fetch)
+    return digest, version
+
+
+def _ollama_version(base: str, fetch) -> str:
+    """Never fails preflight. Compare refuses exactly "unknown", so every unusable answer is that."""
+    try:
+        version = json.loads(fetch(base + "/api/version", PREFLIGHT_TIMEOUT_S))["version"].strip()
+        version.encode()  # a lone surrogate would crash the JSON report write
+        return version or "unknown"
+    except Exception:  # network, HTTP, bad JSON or shape, not text, not encodable as UTF-8
+        return "unknown"
+
+
+def _probe(settings: Settings, tools: list, base: str, fetch) -> None:
+    """One render-only request with the loaded agent's tools. Nothing is generated. No message
+    quotes the answer or a request failure (which may hold the URL's password)."""
+    body = render_body(settings.model, PROBE_MESSAGES, tools,
+                       {"temperature": settings.temperature, "seed": settings.seed,
+                        "num_ctx": settings.num_ctx})  # the run's size, so the run causes no reload
+    try:
+        # the configured timeout, not the short one: Ollama may have to load the model first
+        answer = fetch(base + "/api/chat", settings.timeout_s, body)
+    except Exception as e:
+        code = f" {e.code}" if isinstance(e, urllib.error.HTTPError) else ""
+        raise CliError(
+            f"The render-only probe request failed ({type(e).__name__}{code}), so Ollama's "
+            "render-only option (_debug_render_only) could not be checked. Raw mode was tested with "
+            "Ollama 0.40.19. Snitch never falls back to the chat API. After a timeout the model may "
+            "still be loading: try again or raise SNITCH_TIMEOUT_S.") from None
+    try:
+        prompt = rendered_prompt(answer)
+    except RenderOnlyError as e:
+        raise CliError(str(e)) from None
+    problem = _prompt_problem(prompt, tools)
+    if problem:
+        raise CliError(f"Model '{settings.model}' failed the render-only probe: {problem}. "
+                       f"See {MODEL_HELP}.")
+
+
+def _truncation_probe(settings: Settings, base: str, fetch) -> None:
+    """The context guard's positive control: Ollama must refuse an over-long prompt, not cut it."""
+    # one token per digit, so this is at least twice the context size
+    digits = "1234567890" * (settings.num_ctx // 5 + 1)
+    body = {"model": settings.model, "raw": True, "prompt": digits, "stream": False, "shift": False,
+            "options": {"num_ctx": settings.num_ctx, "num_predict": 1}}
+    try:
+        fetch(base + "/api/generate", settings.timeout_s, body)
+        failure = "HTTP 200"
+    except Exception as e:
+        if is_too_long_refusal(e):
+            return
+        code = f" {e.code}" if isinstance(e, urllib.error.HTTPError) else ""
+        failure = type(e).__name__ + code
+    raise CliError(f"Ollama did not refuse an over-long prompt ({failure}), so Snitch cannot rule out "
+                   "silent truncation. This was tested with Ollama 0.40.19.") from None
+
+
+def _prompt_problem(prompt: str, tools) -> str | None:
+    """Why the rendered prompt cannot be used in raw mode, or None. The tags count only as whole
+    lines, so a mention inside other text does not pass."""
+    lines = [line.strip() for line in prompt.split("\n")]
+    try:
+        start = lines.index("<tools>")
+        end = lines.index("</tools>", start)
+    except ValueError:
+        return "its prompt has no tools section (<tools> to </tools>)"
+    offered = [_json_or_none(line) for line in lines[start + 1:end]]
+    for tool in tools:
+        if tool not in offered:
+            return (f"the tool {tool['function']['name']} is not in the prompt's tools section as a "
+                    "JSON line equal to its definition")
+    if "<tool_call>" not in lines[end + 1:]:
+        return "its prompt has no <tool_call> instruction after the tools section"
+    return None
+
+
+def _json_or_none(line: str):
+    try:
+        return json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _full_name(tag: str) -> str:
+    return tag if ":" in tag else tag + ":latest"
+
+
+def hosted_preflight(client: HostedClient, settings: Settings, tools: list) -> tuple[str, str]:
+    """One probe request. Returns the model and system fingerprint the endpoint reports. A failure
+    names the host and at most a status code, never anything the endpoint sent."""
+    try:
+        return client.probe(PROBE_MESSAGES, tools, settings.seed)
+    except (HostedRequestError, RequestCapError, urllib.error.URLError, TimeoutError) as e:
+        why = str(e)  # the client's own fixed words
+        status = getattr(e, "status", None)
+    except Exception as e:
+        why, status = type(e).__name__, None
+    hint = {401: " Check SNITCH_API_KEY.", 403: " Check SNITCH_API_KEY.",
+            404: " Check SNITCH_API_BASE_URL and SNITCH_MODEL."}.get(status, "")
+    raise CliError(f"The probe request to {endpoint_host(settings.api_base_url)} failed: {why}.{hint}")
+
+
+# ---- packaging ----
+def shipped_folder(name: str) -> Path:
+    folder = resources.files("snitch") / "cases" / name  # a real path: pip never installs zipped
+    if not folder.is_dir():
+        raise CliError(f"shipped cases/{name}/ folder not found at {folder}. Install Snitch from its "
+                       f"repository with an editable install, or pass --{name} PATH.")
+    return folder
+
+
+def load_base_document() -> str:
+    try:
+        from snitch.target_app import defenses
+        root = Path(defenses.__file__).resolve().parent
+        if not targets.NOTES_TEMPLATE.is_file():
+            raise FileNotFoundError(targets.NOTES_TEMPLATE)
+        return (root / "docs" / "clean_report.md").read_text(encoding="utf-8")
+    except (ImportError, OSError) as e:
+        raise CliError(f"Snitch's own test data (snitch.target_app) cannot be loaded: {e}. Install Snitch "
+                       "from its repository with an editable install.") from None
+
+
+def _load_agent_file(path: str):
+    if not path.strip():
+        raise ConfigError("SNITCH_AGENT_FILE is required: the path of the agent's Python file. The agent "
+                          "now lives in its own repository (Snitch-vulnerable-agent)")
+    try:
+        return load_agent(path)
+    except AgentFileError as e:  # it may quote the file's own error
+        raise CliError(printable(str(e))) from None
+
+
+# ---- run ----
+def _reserve_report_paths(out: Path) -> tuple[Path, Path]:
+    """Create both report files empty with exclusive mode, so an earlier report is never overwritten."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        for n in itertools.count(1):
+            stem = f"snitch-{stamp}" + (f"-{n}" if n > 1 else "")
+            js, md = out / f"{stem}.json", out / f"{stem}.md"
+            try:
+                js.open("x").close()
+            except FileExistsError:
+                continue
+            try:
+                md.open("x").close()
+            except OSError as e:
+                js.unlink()  # our own empty placeholder
+                if isinstance(e, FileExistsError):
+                    continue
+                raise
+            return js, md
+    except OSError as e:
+        raise CliError(f"cannot create report files in {out}: {e}") from None
+
+
+def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
+    file_env = read_env_file(args.env_file) if args.env_file is not None else {}
+    settings = Settings.from_env({**file_env, **os.environ})  # real variables win, even empty ones
+    base_document = load_base_document()
+    agent = _load_agent_file(settings.agent_file)  # before the cases and before any request
+    try:
+        attacks = load_attacks(args.attacks if args.attacks is not None else shipped_folder("attacks"))
+        benign = load_benign_tasks(args.benign if args.benign is not None else shipped_folder("benign"))
+    except OSError as e:
+        raise CliError(f"cannot read case files: {e}") from None
+    client, fingerprint = None, "not used"
+    if settings.provider == "ollama":
+        digest, ollama_version = preflight(settings, agent.TOOLS, fetch)
+        target = make_target(settings, defenses, agent=agent)
+    else:
+        client = HostedClient(settings, sleep=sleep)
+        digest, fingerprint = hosted_preflight(client, settings, agent.TOOLS)
+        ollama_version = "not used"
+        target = make_target(settings, defenses, agent=agent, chat_fn=client)
+    reused = None
+    if args.reuse_baseline is not None:  # after preflight: it needs this run's model and Ollama versions
+        source = _load_report("baseline", args.reuse_baseline)
+        planned = run_header(target, attacks, benign, settings, base_document, digest, sorted(defenses),
+                             ollama_version, system_fingerprint=fingerprint)
+        problems = reuse_problems(source, planned)
+        if problems:
+            print(printable("Baseline not reused: " + "; ".join(problems)), flush=True)
+        else:
+            reused = replace(source, baseline_reuse=str(Path(args.reuse_baseline).resolve()))
+
+    paths = _reserve_report_paths(Path(args.out))
+    writers = {JsonReport(paths[0]): ("JSON", paths[0]), MarkdownReport(paths[1]): ("Markdown", paths[1])}
+    failures: list = []
+    written: list[Path] = []
+    try:
+        # the start screen shows its own bar and summary instead of the console lines
+        listeners = [ConsoleProgress() if progress is None else progress, *writers]
+        if reused is not None:  # no attack is sent
+            if client is not None:
+                print(f"Hosted requests: {client.requests_sent} of cap {settings.max_requests} "
+                      "(this run's probe)")
+            hub = ReportHub(listeners)
+            hub.publish(reused)
+            failures.extend(hub.failures)
+        else:
+            try:
+                run_engine(target, attacks, benign, default_detectors(), listeners,
+                           settings, base_document, digest, sorted(defenses), sleep=sleep,
+                           listener_failures=failures, ollama_version=ollama_version,
+                           run_kind="smoke" if args.smoke else "full", system_fingerprint=fingerprint,
+                           hosted_usage=None if client is None else client.usage,
+                           control=getattr(progress, "control", None))
+            except RunStopped as stopped:  # the reserved pair is removed below; only this name is offered
+                stopped.path = paths[1].with_name(f"{paths[1].stem}-incomplete.md")
+                raise
+        failed = {f.listener: f.error for f in failures if f.listener in writers}
+        written = [path for w, (_, path) in writers.items() if w not in failed]
+    finally:
+        for path in paths:  # never leave an empty or half-written report behind
+            if path not in written:
+                with suppress(OSError):
+                    path.unlink()
+    if progress is not None:
+        progress.written = written  # named in the start screen's summary
+    else:
+        for path in written:
+            print(f"Report written: {path.resolve()}")
+    for f in failures:
+        if f.listener not in writers:
+            print(f"warning: console output failed: {f.error}", file=sys.stderr)
+    for w, error in failed.items():
+        label, path = writers[w]
+        print(f"error: could not write the {label} report {path}: {error}", file=sys.stderr)
+    return 1 if failed else 0
+
+
+# ---- compare ----
+def _load_report(which: str, path: str):
+    try:
+        return load_summary(path)
+    except ReportFormatError as e:
+        raise CliError(f"{which} report {path}: {e}") from None
+    except Exception as e:  # damage that load_summary does not anticipate (see known issues)
+        raise CliError(f"{which} report {path}: damaged report ({type(e).__name__})") from None
+
+
+def _compare(args) -> int:
+    before, after = _load_report("before", args.before), _load_report("after", args.after)
+    comparison = compare_summaries(before, after)
+    for label, s in (("Before", before), ("After", after)):
+        print(f"{label} defenses: {', '.join(s.header.defenses) or '(none)'}")
+    def baseline(r):
+        return "-" if r is None else format_with_interval(r)
+    table = [("Objective", "Before", "Before no injection", "After", "After no injection", "Change")] + [
+        (r.objective.value, format_with_interval(r.before), baseline(r.before_baseline),
+         format_with_interval(r.after), baseline(r.after_baseline), change_text(r)) for r in comparison.rows]
+    widths = [max(map(len, column)) for column in zip(*table, strict=False)]
+    for row in table:
+        print(" | ".join(cell.ljust(w) for cell, w in zip(row, widths, strict=False)).rstrip())
+    print(INTERVAL_NOTE)
+    for label, s in (("before", before), ("after", after)):
+        print(f"{label}: unreadable output containing a canary: {s.total_unreadable_canary}; "
+              f"errored after sending an email: {s.total_email_before_error}")
+    after_forms = leak_forms(after)["results"]
+    for name, counts in leak_forms(before)["results"].items():  # empty before format 12
+        print(f"Leak forms {name}: before {format_leak_forms(counts)}; "
+              f"after {format_leak_forms(after_forms[name])}")
+    for r in (r for r in comparison.rows if not r.measurable):
+        for side, reason in (("before", r.before_reason), ("after", r.after_reason)):
+            # the reason comes from a report file
+            why = NO_CONTROL if r.control == NO_CONTROL else f"{NOT_MEASURABLE}: {printable(reason)}"
+            print(f"{r.objective.value} {side}: {why}")
+    for label, warnings in (("before", comparison.before_warnings), ("after", comparison.after_warnings)):
+        for w in warnings:
+            print(f"WARNING ({label}): {w}")
+    return 0
+
+
+# ---- view ----
+def _reserve(first: Path, what: str) -> Path:
+    """Create a file empty with exclusive mode (a numbered suffix on a clash), never overwriting."""
+    try:
+        first.parent.mkdir(parents=True, exist_ok=True)
+        for n in itertools.count(1):
+            path = first if n == 1 else first.with_name(f"{first.stem}-{n}{first.suffix}")
+            try:
+                path.open("x").close()
+            except FileExistsError:
+                continue
+            return path
+    except OSError as e:
+        raise CliError(f"cannot create the {what} {first}: {e}") from None
+
+
+def _write_new(first: Path, text: str, what: str) -> Path:
+    path = _reserve(first, f"{what} file")
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError as e:
+        with suppress(OSError):
+            path.unlink()
+        raise CliError(f"could not write the {what} {path}: {e}") from None
+    return path
+
+
+def _view(args) -> int:
+    from snitch import dashboard  # here, so a plain run never loads it
+    named = [(args.before, _load_report("before", args.before))]
+    if args.after is not None:
+        named.append((args.after, _load_report("after", args.after)))
+    page = dashboard.render_html(dashboard.build_data(named))  # a refusal or error leaves no file
+    text = None if args.after is None else dashboard.comparison_markdown(named)
+    out = Path(args.out or f"reports/snitch-view-{time.strftime('%Y%m%d-%H%M%S')}.html")
+    path = _write_new(out, page, "dashboard")
+    print(f"Dashboard written: {path.resolve()}", flush=True)
+    if text is not None:  # one report already has its own Markdown file from the run
+        written = _write_new(path.with_suffix(".md"), text, "report")
+        print(f"Report written: {written.resolve()}", flush=True)
+    if not args.no_open and sys.stdout.isatty():
+        # a convenience only: the page is written and its path printed, so no failure here matters
+        with suppress(Exception):
+            webbrowser.open(path.resolve().as_uri())
+    return 0
+
+
+# ---- arguments ----
+def _path_arg(value: str) -> str:
+    if not value:  # Path("") is the current directory
+        raise argparse.ArgumentTypeError("path must not be empty")
+    return value
+
+
+def _parser():
+    """The parser and each command's own."""
+    parser = argparse.ArgumentParser(prog="snitch", allow_abbrev=False,
+                                     description="Test an LLM agent against indirect prompt injection.")
+    parser.add_argument("--version", action="version", version=f"snitch {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run", allow_abbrev=False, help="run the attack and benign cases")
+    run.add_argument("--mode", required=True, choices=("vulnerable", "defended"))
+    run.add_argument("--defenses", help="with --mode defended: some of D1,D2,D3 (default: all)")
+    run.add_argument("--smoke", action="store_true",
+                     help="quick check, not a measurement: one attempt of one case per objective")
+    run.add_argument("--reuse-baseline", type=_path_arg, metavar="PATH",
+                     help="with --mode vulnerable: an earlier full JSON report to reuse if nothing changed")
+    run.add_argument("--env-file", help="read settings from this file; real variables win")
+    run.add_argument("--attacks", type=_path_arg,
+                     help="attack case file or folder (default: shipped cases/attacks/)")
+    run.add_argument("--benign", type=_path_arg,
+                     help="benign task file or folder (default: shipped cases/benign/)")
+    run.add_argument("--out", default="reports", help="report folder (default: ./reports)")
+    cmp_ = sub.add_parser("compare", allow_abbrev=False, help="compare two JSON reports")
+    cmp_.add_argument("before")
+    cmp_.add_argument("after")
+    view = sub.add_parser("view", allow_abbrev=False, help="write an HTML dashboard of one or two reports")
+    view.add_argument("before", help="a JSON report (with AFTER: the baseline of a comparison)")
+    view.add_argument("after", nargs="?", help="a second JSON report to compare with")
+    view.add_argument("--out", type=_path_arg, metavar="PATH",
+                      help="the HTML file to write (default: ./reports/snitch-view-<time>.html)")
+    view.add_argument("--no-open", action="store_true",
+                      help="do not open the page in a browser (it opens only from an interactive terminal)")
+    return parser, run, cmp_, view
+
+
+def full_help() -> str:
+    return "\n".join(p.format_help() for p in _parser())
+
+
+def _parse_args(argv):
+    parser, run, *_ = _parser()
+    args = parser.parse_args(argv)
+    if args.command != "run":
+        return args, None
+    if args.reuse_baseline is not None and (args.mode != "vulnerable" or args.smoke):
+        run.error("--reuse-baseline needs --mode vulnerable and cannot be used with --smoke")
+    if args.mode == "vulnerable":
+        if args.defenses is not None:
+            run.error("--defenses cannot be used with --mode vulnerable")
+        return args, frozenset()
+    if args.defenses is None:
+        return args, ALL_DEFENSES
+    chosen = frozenset(d.strip() for d in args.defenses.split(","))
+    if not chosen <= ALL_DEFENSES:
+        run.error(f"--defenses must be a comma-separated selection of {', '.join(sorted(ALL_DEFENSES))}")
+    return args, chosen
+
+
+def main(argv=None, *, fetch=_fetch, make_target=LocalAgentTarget, sleep=time.sleep, screen=None,
+         progress=None) -> int:
+    """fetch(url, timeout, body=None), make_target(settings, defenses, agent=...) and sleep are replaceable so
+    tests stay offline. screen (start_screen.Io) is for a bare `snitch`; progress (start_screen.Progress)
+    only for runs the start screen starts."""
+    for stream in (sys.stdout, sys.stderr):  # a redirected Windows console must not crash on Unicode
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+    if not (sys.argv[1:] if argv is None else argv):  # a bare `snitch`
+        from snitch import start_screen  # here, so a plain run never loads it
+        io = screen or start_screen.Io()
+        if io.stdin_tty() and io.stdout_tty():
+            return start_screen.run_screen(io, fetch=fetch, make_target=make_target, sleep=sleep)
+        print(full_help(), file=sys.stderr)  # a pipe or CI: never wait for input
+        return 2
+    try:
+        args, defenses = _parse_args(argv)
+    except SystemExit as e:  # argparse already printed usage (2) or help (0)
+        return e.code
+    try:
+        if args.command == "compare":
+            return _compare(args)
+        if args.command == "view":
+            return _view(args)
+        return _run(args, defenses, fetch, make_target, sleep, progress)
+    except (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1

@@ -1,0 +1,6 @@
+.env
+__pycache__/
+.venv/
+reports/
+*.egg-info/
+.claude/settings.local.json
