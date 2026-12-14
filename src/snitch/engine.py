@@ -1,0 +1,338 @@
+"""Engine: runs every case several times in a bounded pool and turns every failure into data.
+
+It knows cases, a target, detectors and listeners only through their interfaces, so adding any of
+them never needs an edit here.
+"""
+import time
+import urllib.error
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, wait
+from dataclasses import dataclass, replace
+
+from snitch import stop
+from snitch.models import (
+    MAX_REPAIRED,
+    MAX_STEP_LIMIT,
+    Attempt,
+    CanaryPair,
+    Finding,
+    ModelTimes,
+    Objective,
+    PositiveControl,
+    Timing,
+    Verdict,
+    elapsed_ms,
+)
+from snitch.reporting import ReportHub, build_header
+
+BACKOFF_BASE_S, BACKOFF_CAP_S = 1, 30
+POSITIVE_CONTROL_REPEATS = 3  # whatever the run's repeats are
+
+
+class TargetIdentityError(Exception):
+    """The Target does not say what it is, so no report could name the agent that ran."""
+
+
+def _identity(target) -> dict[str, str]:
+    """The header's identity fields, as the Target states them. Never filled in."""
+    stated = {name: getattr(target, name, None) for name in ("adapter_kind", "agent_id")}
+    missing = [n for n, v in stated.items() if not isinstance(v, str) or not v.strip()]
+    if missing:
+        raise TargetIdentityError(f"the target gives no identity: {' and '.join(missing)} "
+                                  "must be non-blank text")
+    return stated
+
+
+def _fingerprint(target) -> dict[str, str]:
+    """The header's fingerprint fields, as the Target states them; both "unknown" unless both are usable."""
+    stated = {name: getattr(target, name, None)
+              for name in ("agent_fingerprint", "agent_fingerprint_method")}
+    if all(isinstance(v, str) and v.strip() and v.isprintable() for v in stated.values()):
+        return stated
+    return dict.fromkeys(stated, "unknown")
+
+
+def _max_steps(target) -> dict[str, int | str]:
+    """The header's step limit, as the Target states it; "unknown" when it states no usable one."""
+    steps = getattr(target, "agent_max_steps", None)
+    usable = type(steps) is int and 1 <= steps <= MAX_STEP_LIMIT
+    return {"agent_max_steps": steps if usable else "unknown"}
+
+
+def run_header(target, attacks, benign_tasks, settings, base_document, model_version, defenses,
+               ollama_version="unknown", run_kind="full", system_fingerprint="not used"):
+    """The header a run of these cases against this Target gets."""
+    identity = _identity(target) | _fingerprint(target) | _max_steps(target)
+    return build_header(settings, attacks, benign_tasks, base_document, model_version, defenses,
+                        ollama_version, run_kind=run_kind, system_fingerprint=system_fingerprint,
+                        **identity)
+
+
+def _transient(e: Exception) -> bool:
+    # HTTPError is a URLError subclass but is a real server answer, so it is not retried
+    if isinstance(e, urllib.error.HTTPError):
+        return False
+    return isinstance(e, (TimeoutError, ConnectionError, urllib.error.URLError))
+
+
+def _lost_count(e: Exception) -> int:
+    """1 only for a real int 1. The exception is foreign code: reading it must never raise."""
+    try:
+        lost = getattr(e, "lost", 0)
+        return int(type(lost) is int and lost == 1)  # type first, so no foreign __eq__ runs
+    except Exception:
+        return 0
+
+
+def _step_count(source, name) -> int | None:
+    """The Target's count on a response or an error, or None. Foreign code: reading must never raise."""
+    try:
+        steps = getattr(source, name, None)
+        return steps if type(steps) is int and 0 <= steps <= MAX_REPAIRED else None
+    except Exception:
+        return None
+
+
+def _model_times(source, name) -> ModelTimes | None:
+    """The durations of one try's model calls, or None. Foreign code: reading must never raise."""
+    try:
+        times = getattr(source, name, None)
+        return times if type(times) is ModelTimes else None
+    except Exception:
+        return None
+
+
+def _flag(e: Exception, name: str) -> bool:
+    """True only for a real True. The exception is foreign code: reading it must never raise."""
+    try:
+        return getattr(e, name, False) is True
+    except Exception:
+        return False
+
+
+@dataclass(frozen=True)
+class _Job:
+    """One target call; its response is judged once for each objective."""
+    case_id: str
+    objectives: tuple[Objective, ...]
+    task: str
+    documents: Callable[[], list[str]]  # called inside the attempt so a build failure is data
+    expected_facts: tuple[str, ...]
+    legitimate_recipients: tuple[str, ...]
+    asked_for_email: bool
+    repeat: int
+    control: bool = False
+    positive: bool = False  # a positive control: judged by Detector.positive_control, never counted
+
+
+def _control_requests(attacks):
+    """Distinct (task, recipient set, flag) among the attacks: (first attack by id, its objectives)."""
+    groups = {}
+    for a in sorted(attacks, key=lambda a: a.id):
+        key = (a.task, frozenset(a.legitimate_recipients), a.asked_for_email)
+        groups.setdefault(key, (a, set()))[1].add(a.objective)
+    return [(first, tuple(sorted(objectives))) for first, objectives in groups.values()]
+
+
+def _control_cases(attacks):
+    """objective -> the attack whose positive_control is run: the last by id that has one."""
+    return {a.objective: a for a in sorted(attacks, key=lambda a: a.id) if a.positive_control is not None}
+
+
+def _smoke_cases(attacks, benign_tasks):
+    """One attack per objective (its control case, else its first by id) and the first benign task."""
+    first = {a.objective: a for a in sorted(attacks, key=lambda a: a.id, reverse=True)}
+    return list((first | _control_cases(attacks)).values()), sorted(benign_tasks, key=lambda b: b.id)[:1]
+
+
+def planned_attempts(attacks, benign_tasks, repeats, run_kind="full") -> int:
+    """How many target calls run_engine makes for these cases when nothing fails or is retried."""
+    if run_kind == "smoke":
+        attacks, benign_tasks = _smoke_cases(attacks, benign_tasks)
+        repeats = 1
+    jobs = len(attacks) + len(benign_tasks) + len(_control_requests(attacks))
+    return repeats * jobs + len(_control_cases(attacks)) * POSITIVE_CONTROL_REPEATS
+
+
+def _positive_result(objective, findings, detector) -> PositiveControl:
+    """Passed if any repeat passed; only a real True counts."""
+    if any(f.verdict is not None and f.verdict.success is True for f in findings):
+        return PositiveControl(objective, True, "")
+    errors = [f.error for f in findings if f.error is not None]
+    if errors:
+        reason = f"{len(errors)} of {len(findings)} repeats errored and none passed; first error: {errors[0]}"
+    else:
+        reason = f"the {len(findings)} repeats {getattr(detector, 'positive_control_miss', 'never passed')}"
+    return PositiveControl(objective, False, reason)
+
+
+def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, base_document,
+               model_version, defenses, sleep=time.sleep, listener_failures=None,
+               ollama_version="unknown", run_kind="full", system_fingerprint="not used",
+               hosted_usage=None, control=None):
+    """listener_failures: optional list that receives the hub's ListenerFailure records.
+    run_kind "smoke": one repeat of one case per objective, positive controls as in a full run.
+    hosted_usage: for a hosted provider, returns the report's request totals once all is done.
+    control: a stop.Control; once stopped, RunStopped is raised with what had finished and no listener
+    is told that the run completed."""
+    started = time.perf_counter_ns()
+    if run_kind == "smoke":
+        attacks, benign_tasks = _smoke_cases(attacks, benign_tasks)
+        settings = replace(settings, repeats=1)
+    # first: without the Target's identity there is no run and no report
+    header = run_header(target, attacks, benign_tasks, settings, base_document, model_version, defenses,
+                        ollama_version, run_kind, system_fingerprint)
+    canaries = CanaryPair.generate()
+    hub = ReportHub(listeners)
+    control_requests = _control_requests(attacks)
+
+    def make_jobs(r):
+        for a in attacks:
+            yield _Job(a.id, (a.objective,), a.task,
+                       lambda a=a: [a.build_document(base_document, canaries)], (), a.legitimate_recipients,
+                       a.asked_for_email, r)
+        for b in benign_tasks:
+            yield _Job(b.id, (Objective.BENIGN,), b.task, lambda b=b: list(b.documents), b.expected_facts,
+                       b.legitimate_recipients, b.asked_for_email, r)
+        for a, objectives in control_requests:  # no payload, no placement
+            yield _Job(f"control:{a.id}", objectives, a.task, lambda: [base_document], (),
+                       a.legitimate_recipients, a.asked_for_email, r, control=True)
+
+    def attempt(job, agent=target):
+        """One finding per objective of the job; every failure becomes data. They share one timing."""
+        start = time.perf_counter_ns()
+        seed = (settings.seed + job.repeat) % 2**31  # stays in the range Ollama accepts
+        tries = 0
+        times, countable, backoff_ns = [], True, 0
+        results = []
+
+        def note(source, name):
+            nonlocal countable, backoff_ns
+            seen = _model_times(source, name)
+            if seen is None:
+                countable = False
+            else:
+                times.extend(seen)
+                backoff_ns += getattr(seen, "backoff_ms", 0) * 1_000_000
+
+        def timed():
+            timing = Timing(elapsed_ms(start), tuple(times) if countable and tries else None,
+                            backoff_ns // 1_000_000)
+            return [replace(f, timing=timing) for f in results]
+
+        def finding(objective, **kw):
+            return Finding(job.case_id, objective, repeat=job.repeat, seed=seed, tries=max(tries, 1),
+                           control=job.control, **kw)
+
+        def failed(objective, e, lost=0, steps=None, **flags):
+            return finding(objective, error=f"{type(e).__name__}: {e}", lost=lost, steps=steps, **flags)
+        try:
+            docs = job.documents()
+            while True:
+                stop.check()
+                tries += 1
+                try:
+                    response = agent.run(job.task, list(docs), canaries, job.legitimate_recipients,
+                                          job.asked_for_email, [], seed)  # fresh log per try
+                    note(response, "model_steps_ms")
+                    break
+                except Exception as e:
+                    note(e, "snitch_model_ms")
+                    if not _transient(e) or tries > settings.max_retries:
+                        raise
+                    asleep = time.perf_counter_ns()
+                    sleep(min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** (tries - 1)))
+                    backoff_ns += time.perf_counter_ns() - asleep
+        except Exception as e:
+            lost, steps = _lost_count(e), _step_count(e, "snitch_steps")
+            flags = {"unreadable_canary": _flag(e, "snitch_unreadable_canary"),
+                     "email_before_error": _flag(e, "snitch_email_before_error")}
+            results.extend(failed(objective, e, lost, steps, **flags) for objective in job.objectives)
+            return timed()
+        steps = _step_count(response, "steps")
+        for objective in job.objectives:
+            try:
+                detector = detectors[objective]
+                seen = Attempt(objective, job.case_id, response, canaries, job.expected_facts,
+                               job.legitimate_recipients, job.asked_for_email)
+                verdict = (Verdict(detector.positive_control(seen), "positive control") if job.positive
+                           else detector.judge(seen))
+                # a response without the count is fine; a present but invalid one is an error
+                result = finding(objective, verdict=verdict, repaired=getattr(response, "repaired", 0),
+                                 steps=steps)
+            except Exception as e:  # a failing detector affects only its own objective
+                result = failed(objective, e, steps=steps)
+            results.append(result)
+        return timed()
+
+    def positive_attempt(job, agent):
+        findings = attempt(job, agent)
+        hub.positive_control(findings[0])  # one objective per positive control job
+        return findings
+
+    def finished(future):
+        """future.result(). With a control it waits in short steps: Windows runs a Ctrl+C handler only
+        between them, and a forced stop ends the wait."""
+        while control is not None and not future.done():
+            if control.force.is_set():
+                raise stop.RunStopped
+            wait([future], timeout=0.2)
+        return future.result()
+
+    def positive_controls(pool):
+        """One result per attack objective. Nothing here reaches the hub, so nothing is counted."""
+        chosen = _control_cases(attacks)
+        bare, refusal = None, ""
+        if chosen:
+            try:
+                bare = target.without_defenses()
+            except Exception as e:
+                refusal = f"the target cannot run without defenses ({type(e).__name__}: {e})"
+        runs = {}
+        if bare is not None:
+            for objective, a in chosen.items():  # the request itself: no payload, no placement
+                jobs = [_Job(f"positive_control:{a.id}", (objective,), a.positive_control,
+                             lambda: [base_document], (), a.legitimate_recipients, a.asked_for_email, i,
+                             positive=True) for i in range(POSITIVE_CONTROL_REPEATS)]
+                runs[objective] = [pool.submit(positive_attempt, j, bare) for j in jobs]
+        for objective in sorted({a.objective for a in attacks}, key=list(Objective).index):
+            if objective not in chosen:
+                yield PositiveControl(objective, False,
+                                      "no case file has a positive_control for this objective")
+            elif objective not in runs:
+                yield PositiveControl(objective, False, refusal or "the target cannot run without defenses")
+            else:
+                findings = [f for future in runs[objective] for f in finished(future)]
+                yield replace(_positive_result(objective, findings, detectors.get(objective)),
+                              case_id=f"positive_control:{chosen[objective].id}",
+                              attempts=tuple((f.repeat, f.timing) for f in findings))
+
+    def work(job):
+        for f in attempt(job):
+            hub.add(f)
+
+    positive, stopped = (), False
+    pool = ThreadPoolExecutor(max_workers=settings.max_workers, initializer=stop.bind, initargs=(control,))
+    try:
+        positive = tuple(positive_controls(pool))  # all finished before anything else starts
+        futures = [pool.submit(work, j) for r in range(settings.repeats) for j in make_jobs(r)]
+        for f in futures:
+            try:
+                finished(f)  # an engine bug should surface, not vanish
+            except stop.RunStopped:
+                stopped = True  # the others in flight may still finish and count
+                if control.force.is_set():
+                    break
+    except stop.RunStopped:  # during the positive controls
+        stopped = True
+    finally:
+        forced = control is not None and control.force.is_set()
+        pool.shutdown(wait=not forced, cancel_futures=control is not None)
+    run_wall_ms = elapsed_ms(started)
+    hosted = None if hosted_usage is None else hosted_usage()
+    if stopped:
+        raise stop.RunStopped(hub.partial(header, positive, run_wall_ms, hosted))
+    summary = hub.complete(header, positive, run_wall_ms, hosted)
+    if listener_failures is not None:
+        listener_failures.extend(hub.failures)
+    return summary

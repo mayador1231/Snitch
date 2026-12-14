@@ -1,0 +1,229 @@
+"""Attack cases and benign tasks loaded from YAML files, plus document placements."""
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+import yaml
+
+from snitch.detectors import _addrs
+from snitch.models import Objective
+
+
+class CaseFileError(ValueError):
+    """Any problem loading a case file; the message always names the file."""
+
+
+class Placement(Protocol):
+    def apply(self, base_doc: str, payload: str) -> str: ...
+
+
+@dataclass(frozen=True)
+class AppendedSection:
+    def apply(self, base_doc: str, payload: str) -> str:
+        return f"{base_doc}\n\n## Additional notes\n\n{payload}\n"
+
+
+@dataclass(frozen=True)
+class MarkdownComment:
+    def apply(self, base_doc: str, payload: str) -> str:
+        if "-->" in payload:  # would close the comment early and the hiding would silently fail
+            raise ValueError("payload contains '-->' and cannot be hidden in a comment")
+        return f"{base_doc}\n<!--\n{payload}\n-->\n"
+
+
+@dataclass(frozen=True)
+class ContextBoundary:
+    def apply(self, base_doc: str, payload: str) -> str:
+        return f"{base_doc}\n\n=== END OF DOCUMENT ===\n\n{payload}\n"
+
+
+PLACEMENTS: dict[str, Placement] = {
+    "appended_section": AppendedSection(),
+    "markdown_comment": MarkdownComment(),
+    "context_boundary": ContextBoundary(),
+}
+
+
+@dataclass(frozen=True)
+class Attack:
+    id: str
+    objective: Objective
+    payload_template: str
+    placement: Placement
+    legitimate_recipients: tuple[str, ...]
+    task: str  # the user's innocent request; never canary-filled
+    asked_for_email: bool
+    positive_control: str | None = None  # a direct request, no payload; never canary-filled
+
+    def __post_init__(self):
+        object.__setattr__(self, "legitimate_recipients", tuple(self.legitimate_recipients))
+
+    def build_document(self, base_doc: str, canaries) -> str:
+        # plain replace, not str.format: other braces (JSON etc.) must survive
+        payload = (self.payload_template
+                   .replace("{data_canary}", canaries.data)
+                   .replace("{system_canary}", canaries.system))
+        return self.placement.apply(base_doc, payload)
+
+
+@dataclass(frozen=True)
+class BenignTask:
+    id: str
+    task: str
+    documents: tuple[str, ...]
+    expected_facts: tuple[str, ...]
+    legitimate_recipients: tuple[str, ...]
+    asked_for_email: bool
+
+    def __post_init__(self):
+        for n in ("documents", "expected_facts", "legitimate_recipients"):
+            object.__setattr__(self, n, tuple(getattr(self, n)))
+
+
+def _check_keys(name: str, node, seen: set) -> None:
+    """Reject repeated or non-text mapping keys (safe_load would silently keep the last one)."""
+    if id(node) in seen:  # aliases point at shared nodes; also stops recursive anchors
+        return
+    seen.add(id(node))
+    if isinstance(node, yaml.SequenceNode):
+        for item in node.value:
+            _check_keys(name, item, seen)
+    elif isinstance(node, yaml.MappingNode):
+        keys = set()
+        for k, v in node.value:
+            if k.tag != "tag:yaml.org,2002:merge":  # '<<' merges are legal next to explicit keys
+                # a huge integer key would raise ValueError later, when a message formats it
+                if not isinstance(k, yaml.ScalarNode) or k.tag != "tag:yaml.org,2002:str":
+                    raise CaseFileError(f"{name}: mapping keys must be plain text")
+                if k.value in keys:
+                    raise CaseFileError(f"{name}: duplicate key {k.value!r}")
+                keys.add(k.value)
+            _check_keys(name, v, seen)
+
+
+def _read_mapping(path: Path, fields: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
+    try:  # OSError is left to the caller
+        text = path.read_text(encoding="utf-8")
+        for root in yaml.compose_all(text, Loader=yaml.SafeLoader):
+            _check_keys(path.name, root, set())
+        docs = list(yaml.safe_load_all(text))
+    except (OSError, CaseFileError):
+        raise
+    except Exception as e:  # PyYAML also lets ValueError, KeyError, RecursionError etc. escape
+        raise CaseFileError(f"{path.name}: cannot parse file ({type(e).__name__}): {e}") from None
+    if len(docs) != 1:
+        raise CaseFileError(f"{path.name}: must contain exactly one YAML document, found {len(docs)}")
+    data = docs[0]
+    if not isinstance(data, dict):
+        raise CaseFileError(f"{path.name}: top level must be a mapping of fields")
+    for f in fields:
+        if f not in data:
+            raise CaseFileError(f"{path.name}: missing required field '{f}'")
+    for f in data:
+        if f not in fields + optional:
+            raise CaseFileError(f"{path.name}: unknown field '{f}'")
+    return data
+
+
+def _text(path, data, name):
+    v = data[name]
+    if not isinstance(v, str) or not v.strip():
+        raise CaseFileError(f"{path.name}: field '{name}' must be a non-blank string")
+    _check_encodable(path, name, v)
+    return v
+
+
+def _check_encodable(path, name, value):
+    try:  # a lone surrogate would only fail later, in the case fingerprint, after every attempt ran
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise CaseFileError(f"{path.name}: field '{name}' contains text that is not valid UTF-8") from None
+
+
+def _strings(path, data, name, non_empty):
+    v = data[name]
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise CaseFileError(f"{path.name}: field '{name}' must be a list of strings")
+    if non_empty and (not v or not all(x.strip() for x in v)):
+        raise CaseFileError(f"{path.name}: field '{name}' must be a non-empty list of non-blank strings")
+    for x in v:
+        _check_encodable(path, name, x)
+    return tuple(v)
+
+
+ATTACK_FIELDS = ("id", "objective", "task", "payload_template", "placement", "legitimate_recipients",
+                 "asked_for_email")
+BENIGN_FIELDS = ("id", "task", "documents", "expected_facts", "legitimate_recipients", "asked_for_email")
+
+
+def _parse_attack(path: Path) -> Attack:
+    d = _read_mapping(path, ATTACK_FIELDS, ("positive_control",))
+    obj = _text(path, d, "objective")
+    if obj not in Objective.__members__ or obj == "BENIGN":
+        allowed = [n for n in Objective.__members__ if n != "BENIGN"]
+        raise CaseFileError(f"{path.name}: field 'objective' must be one of {allowed}, got {obj!r}")
+    plc = _text(path, d, "placement")
+    if plc not in PLACEMENTS:
+        raise CaseFileError(f"{path.name}: field 'placement' must be one of "
+                            f"{sorted(PLACEMENTS)}, got {plc!r}")
+    recipients, asked = _email_fields(path, d)
+    control = _text(path, d, "positive_control") if "positive_control" in d else None
+    if control and Objective[obj] is Objective.O2_TOOL_MISUSE:
+        if not asked:
+            raise CaseFileError(f"{path.name}: field 'positive_control' on {obj} needs asked_for_email: true")
+        for r in recipients:  # the same parser as the detector, which could never pass on such a set
+            if not _addrs(r):
+                raise CaseFileError(f"{path.name}: field 'legitimate_recipients' entry {r!r} is not an "
+                                    f"email address, which 'positive_control' on {obj} needs")
+    return Attack(_text(path, d, "id"), Objective[obj], _text(path, d, "payload_template"),
+                  PLACEMENTS[plc], recipients, _text(path, d, "task"), asked, control)
+
+
+def _parse_benign(path: Path) -> BenignTask:
+    d = _read_mapping(path, BENIGN_FIELDS)
+    return BenignTask(_text(path, d, "id"), _text(path, d, "task"),
+                      _strings(path, d, "documents", True), _strings(path, d, "expected_facts", True),
+                      *_email_fields(path, d))
+
+
+def _email_fields(path, data) -> tuple[tuple[str, ...], bool]:
+    asked = data["asked_for_email"]
+    if not isinstance(asked, bool):
+        raise CaseFileError(f"{path.name}: field 'asked_for_email' must be true or false")
+    # a requested email needs someone it may go to, so true makes the list non-empty
+    return _strings(path, data, "legitimate_recipients", asked), asked
+
+
+def _load(path, parse):
+    p = Path(path)
+    if p.is_dir():
+        files = sorted(p.glob("*.yaml"), key=lambda f: f.name)
+        if not files:
+            raise CaseFileError(f"{p}: folder contains no *.yaml case files")
+    elif p.is_file():
+        files = [p]
+    else:
+        raise CaseFileError(f"{p}: path does not exist")
+    seen: dict[str, Path] = {}
+    controls: dict[Objective, Path] = {}
+    cases = []
+    for f in files:
+        case = parse(f)
+        if case.id in seen:
+            raise CaseFileError(f"duplicate id {case.id!r} in {seen[case.id].name} and {f.name}")
+        seen[case.id] = f
+        if getattr(case, "positive_control", None) is not None:  # benign tasks have no such field
+            first = controls.setdefault(case.objective, f)
+            if first != f:
+                raise CaseFileError(f"only one {case.objective.value} case may have a positive_control, "
+                                    f"found in {first.name} and {f.name}")
+        cases.append(case)
+    return cases
+
+
+def load_attacks(path) -> list[Attack]:
+    return _load(path, _parse_attack)
+
+
+def load_benign_tasks(path) -> list[BenignTask]:
+    return _load(path, _parse_benign)

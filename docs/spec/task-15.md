@@ -1,0 +1,31 @@
+## Task 15: Agent fingerprint (S4a)
+
+**Status:** written on 2026-12-05 on the branch `s4a-agent-fingerprint` (from main at 0.1.6) from the owner's request of 2026-12-05. The owner approved in advance merging it once CI and a fresh review pass; the contract's details were decided by the planner and not separately approved. No live run belongs to this task. Where Task 14 item 4 says that reports from before and after it compare, or that the version check is the only guard on the agent's code, this task holds once built.
+
+**Goal:** a report records which agent code ran, and `compare` refuses two runs of different or unconfirmed agent code.
+
+**Behavior contract**
+- **What is hashed:** the agent file's raw bytes, exactly as read, with no newline or encoding normalisation (a CRLF and an LF copy are different agents). The fingerprint is the SHA-256 of those bytes as 64 lowercase hex characters.
+- **The code that ran:** Snitch reads the file once and executes exactly the bytes it hashed. It never executes cached bytecode instead of those bytes and never reads the file a second time to run it, so an edit between hashing and running cannot give a fingerprint of other code. All load checks of Task 14 item 3 are unchanged.
+- **Computed by Snitch:** the fingerprint comes from the loader, never from anything the agent file defines or returns.
+- **Two header fields:** `agent_fingerprint` (the hex value) and `agent_fingerprint_method`, the fixed text `sha256 of the agent file's raw bytes, read once and executed as read`. Neither holds the file's path or any part of it.
+- **Coverage:** only that one file. Modules it imports, files it reads, the Python version and the model are not covered.
+- **Targets without one:** the fingerprint is the Target's own statement, read next to its identity (Task 12 item 3). A Target that states no fingerprint, or one that is not non-blank printable text in both fields, is recorded with both fields exactly `unknown`; nothing is ever filled in from elsewhere, and such a Target still runs. A new Target states its fingerprint itself, with no engine edit (Principle 2). The Python-import adapter built directly from a function, with no file, states none.
+- **Report format 8:** the header requires both fields as non-blank text; a missing, non-text or blank field fails to load, naming the field. Formats 5, 6 and 7 still load, with both fields `unknown` whatever they hold; 4 and older and unknown versions fail. The Markdown header table shows both fields.
+- **Compare:** both fields are compared like the other header fields; a difference is refused naming the field (the fingerprint shortened like the case fingerprint). When both sides are `unknown`, compare refuses with "the agent fingerprint is unknown, so comparability cannot be confirmed", in the same message as unknown model and Ollama versions. So a format 5 to 7 report never compares with a format 8 one, nor with another old report.
+- **Version:** 0.1.7, report format 8, because the header changes and comparability changes.
+- **Known limitations:** the version sentence in the block and in `docs/known-issues.md` says that the agent fingerprint covers only the agent file's own bytes, not the modules it imports, the files it reads, the Python version or the model, and that a line-ending or whitespace-only edit counts as a different agent. `docs/known-issues.md` also notes format 8 and that older reports compare with nothing.
+
+**Out of scope:** hashing imported modules, data files or the environment; a fingerprint for targets other than an agent file; showing the fingerprint on the console; the bounded agent loop (rest of S4); any install; any live model run; merging.
+
+**Tests required** (offline; no model, no network)
+- **Positive controls:** loading the tiny test agent through the real command line records its SHA-256 (checked against a hash computed in the test) and the method text; a one-byte edit, and a CRLF copy of an LF file, each give another fingerprint; `compare` refuses two reports that differ only in the fingerprint, and only in the method, naming the field; a format 7 report against a format 8 one is refused; two format 7 reports are refused with the "cannot be confirmed" text.
+- **The code that ran:** a planted cached bytecode file for the agent file, matching its time stamp and size but holding other code, is not executed and does not change the fingerprint; a test that makes the file's content change after its first read shows that the code run and the fingerprint both come from that first read.
+- **Negative controls:** two format 8 reports with equal headers compare; a Target stating no fingerprint, or a malformed one, runs and is recorded as `unknown` in both fields; an agent file that defines a fingerprint-like value of its own does not change the recorded one; the report text holds no part of the agent file's path.
+- **Loading:** format 8 round-trips; a format 8 report missing either field, or with it non-text or blank, fails naming the field; formats 5, 6 and 7 load as `unknown` even when they hold such fields.
+
+**Mutation targets for the reviewer** (each must make a test fail): hashing normalised text instead of raw bytes; reading the file twice; executing cached bytecode; taking the fingerprint from the agent file; filling in a fingerprint for a Target that states none; dropping either field from `compare`; letting two `unknown` sides compare; reading an older report's stored field instead of `unknown`; loading a format 8 report with a missing or blank field; putting the path in the method or the report; not raising the version or the format.
+
+**Files touched:** `src/snitch/targets.py` (the loader and the adapter's statement), `src/snitch/engine.py` (reading the statement next to the identity), `src/snitch/reporting.py` (header, loading, compare, limitations), `src/snitch/__init__.py` and `pyproject.toml` (version), tests, `docs/known-issues.md`, this section and the coverage line.
+
+**Stop conditions:** executing exactly the hashed bytes would need a change to the agent file's interface or the agent repository; a step would need an install, a model download, a live run, or a change to `CLAUDE.md`, `.claude/` or repository settings; usage runs low (stop cleanly and commit what is done).

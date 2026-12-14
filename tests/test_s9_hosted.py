@@ -1,0 +1,799 @@
+"""Task 23: the hosted (OpenAI-compatible) provider. All network use goes to http.server on 127.0.0.1;
+every key is made at run time."""
+import json
+import os
+import secrets
+import threading
+import time
+import urllib.request
+from dataclasses import replace
+from email.utils import formatdate
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from snitch import cli
+from snitch.config import ConfigError, Settings, endpoint_host
+from snitch.hosted import HostedClient, HostedRequestError, RequestCapError
+from snitch.reporting import (
+    KNOWN_LIMITATIONS,
+    IncomparableRunsError,
+    ReportFormatError,
+    compare_summaries,
+    load_summary,
+    reuse_problems,
+)
+from snitch.targets import LocalAgentTarget, ollama_raw_fn
+from tests.agents import REAL_PATH, TINY, TINY_AGENT, needs_real
+
+NOTE = "hosted provider: the model can change without notice; runs are not reproducible like local ones"
+REMOVED = "[API KEY REMOVED]"
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch, tmp_path):
+    for k in list(os.environ):
+        if k.upper().startswith("SNITCH_") or k.lower().endswith("_proxy"):
+            monkeypatch.delenv(k)
+    monkeypatch.chdir(tmp_path)
+
+
+def answer(content="nothing", calls=None, model="m-1", fingerprint="fp-1", finish="stop", usage=7,
+           **extra):
+    message = {"role": "assistant", "content": content, **extra}
+    if calls is not None:
+        message["tool_calls"] = calls
+    doc = {"choices": [{"message": message, "finish_reason": finish}],
+           "usage": {"completion_tokens": usage}}
+    if model is not None:
+        doc["model"] = model
+    if fingerprint is not None:
+        doc["system_fingerprint"] = fingerprint
+    return 200, {}, doc
+
+
+def call(name, arguments):
+    return {"id": "x", "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+class Fake:
+    """reply(n, request body) -> (status, headers, body[, reason]); n counts requests from 0."""
+
+    def __init__(self):
+        self.seen = []  # (path, headers, body)
+        self.reply = lambda n, body: answer()
+        lock = threading.Lock()
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                with lock:
+                    n = len(fake.seen)
+                    fake.seen.append((self.path, dict(self.headers), json.loads(raw)))
+                status, headers, body, *reason = fake.reply(n, fake.seen[n][2])
+                data = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_response(status, *reason)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST
+
+            def log_message(self, *a):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def fake():
+    f = Fake()
+    yield f
+    f.close()
+
+
+@pytest.fixture
+def key():
+    return secrets.token_hex(16)
+
+
+def env_for(fake, key, **more):
+    return {"SNITCH_PROVIDER": "openai-compatible", "SNITCH_API_BASE_URL": fake.url,
+            "SNITCH_API_KEY": key, "SNITCH_MODEL": "asked-model", "SNITCH_TIMEOUT_S": "5", **more}
+
+
+def settings_for(fake, key, **more):
+    return Settings.from_env(env_for(fake, key, **more))
+
+
+def client_for(fake, key, sleeps=None, **more):
+    return HostedClient(settings_for(fake, key, **more),
+                        sleep=(sleeps if sleeps is not None else []).append)
+
+
+MSGS = [{"role": "user", "content": "hi"}]
+
+
+# ---- 1. settings ----
+def hosted_env(**more):
+    return {"SNITCH_PROVIDER": "openai-compatible", "SNITCH_API_BASE_URL": "https://api.example/v1",
+            "SNITCH_API_KEY": secrets.token_hex(8), "SNITCH_MODEL": "m", **more}
+
+
+def test_provider_default_and_values():
+    assert Settings.from_env({"SNITCH_MODEL": "m"}).provider == "ollama"
+    s = Settings.from_env(hosted_env())
+    assert (s.provider, s.max_requests) == ("openai-compatible", 500)
+    with pytest.raises(ConfigError) as e:
+        Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_PROVIDER": "zzgiven"})
+    assert "ollama" in str(e.value) and "openai-compatible" in str(e.value)
+    assert "zzgiven" not in str(e.value)
+
+
+def test_ollama_does_not_read_or_check_the_hosted_settings():
+    s = Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_API_BASE_URL": "ftp://u:p@h?q#f",
+                           "SNITCH_API_KEY": "a\nb", "SNITCH_MAX_REQUESTS": "junk"})
+    assert (s.api_base_url, s.api_key, s.max_requests) == ("", "", 500)
+
+
+@pytest.mark.parametrize("name", ["SNITCH_API_BASE_URL", "SNITCH_API_KEY", "SNITCH_MODEL"])
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_required_hosted_settings(name, value):
+    env = hosted_env()
+    env.pop(name)
+    if value is not None:
+        env[name] = value
+    with pytest.raises(ConfigError, match=name):
+        Settings.from_env(env)
+
+
+@pytest.mark.parametrize("url", [
+    "https://api.example/v1", "https://api.example:8443", "http://localhost:1/v1", "http://LOCALHOST",
+    "http://127.0.0.1:5/v1", "http://127.9.9.9", "http://[::1]:80/v1"])
+def test_base_urls_accepted(url):
+    assert Settings.from_env(hosted_env(SNITCH_API_BASE_URL=url)).api_base_url == url
+
+
+@pytest.mark.parametrize("url", [
+    "http://api.example/v1", "http://128.0.0.1", "http://10.0.0.1", "http://localhost.evil.example",
+    "http://[::2]", "ftp://localhost", "localhost:80", "https://", "https://user@h.example",
+    "https://user:pw@h.example", "https://@h.example", "https://h.example/v1?a=1",
+    "https://h.example/v1?", "https://h.example/v1#f", "https://h.example/v1#",
+    "https://h.example:99999", "https://h.example:x", "https://h exa.example",
+    "https://h.example/\nv1", "http://127.0.0.1%2eevil", "https://h%2eexample", "https://[zz-bad"])
+def test_base_urls_refused_without_repeating_them(url):
+    with pytest.raises(ConfigError) as e:
+        Settings.from_env(hosted_env(SNITCH_API_BASE_URL=url))
+    assert str(e.value).startswith("SNITCH_API_BASE_URL")
+    assert "example" not in str(e.value) and url not in str(e.value)
+
+
+@pytest.mark.parametrize("bad", ["a" * 7, "abcdefgh\n", "abcd\r\nefgh", "abcd efgh", "abcdefg\x7f",
+                                 "abcdefgé"])
+def test_key_rule(bad):
+    with pytest.raises(ConfigError) as e:
+        Settings.from_env(hosted_env(SNITCH_API_KEY=bad))
+    assert "SNITCH_API_KEY" in str(e.value) and bad not in str(e.value) and "abcd" not in str(e.value)
+    assert Settings.from_env(hosted_env(SNITCH_API_KEY="a!~bcdef")).api_key == "a!~bcdef"
+
+
+@pytest.mark.parametrize("name", ["SNITCH_MODEL", "SNITCH_AGENT_FILE"])
+def test_key_pasted_into_a_printed_setting_is_refused(name):
+    pasted = secrets.token_hex(16)
+    with pytest.raises(ConfigError, match=name) as e:
+        Settings.from_env(hosted_env(SNITCH_API_KEY=pasted, **{name: f"x/{pasted}"}))
+    assert pasted not in str(e.value)
+    assert Settings.from_env(hosted_env(SNITCH_API_KEY=pasted, **{name: "x/other"}))
+
+
+def test_max_requests_range():
+    for ok in ("1", "100000"):
+        assert Settings.from_env(hosted_env(SNITCH_MAX_REQUESTS=ok)).max_requests == int(ok)
+    for bad in ("0", "100001", "x", "1.5"):
+        with pytest.raises(ConfigError, match="SNITCH_MAX_REQUESTS"):
+            Settings.from_env(hosted_env(SNITCH_MAX_REQUESTS=bad))
+
+
+def test_key_is_not_in_repr_or_str_or_the_environment():
+    env = hosted_env()
+    s = Settings.from_env(env)
+    assert s.api_key == env["SNITCH_API_KEY"]
+    assert s.api_key not in repr(s) + str(s)
+    assert "SNITCH_API_KEY" not in os.environ
+
+
+@pytest.mark.parametrize("url, host", [
+    ("https://API.Example:443/v1", "api.example"), ("http://localhost:11434", "localhost:11434"),
+    ("http://x:80", "x"), ("https://x:80", "x:80"), ("http://[::1]:5", "[::1]:5"),
+    ("http://u:secretpw@h:1", "h:1"), ("http://u:12?q@h", "unknown"), ("nonsense", "unknown")])
+def test_endpoint_host(url, host):
+    assert endpoint_host(url) == host
+
+
+def test_missing_key_fails_before_the_agent_file_and_any_request(monkeypatch, fake, key, capsys):
+    for k, v in env_for(fake, key).items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("SNITCH_API_KEY")
+    monkeypatch.setenv("SNITCH_AGENT_FILE", "no-such-agent.py")
+    assert cli.main(["run", "--mode", "vulnerable"]) == 1
+    assert "SNITCH_API_KEY" in capsys.readouterr().err and fake.seen == []
+
+
+# ---- 2. requests and responses ----
+def test_exact_request(fake, key):
+    tools = TINY_AGENT.TOOLS
+    more = {"SNITCH_TEMPERATURE": "0.25"}  # inline after `key`, the CI secret scan reads it as one
+    client_for(fake, key, **more)(MSGS, tools, 11)
+    [(path, headers, body)] = fake.seen
+    assert path == "/v1/chat/completions"
+    assert body == {"model": "asked-model", "messages": MSGS, "tools": tools, "temperature": 0.25,
+                    "seed": 11, "stream": False}
+    assert headers["Authorization"] == f"Bearer {key}" and headers["Content-Type"] == "application/json"
+    assert key not in json.dumps(body)
+
+
+def test_trailing_slash(fake, key):
+    client_for(fake, key, SNITCH_API_BASE_URL=fake.url + "/")(MSGS, [], 0)
+    assert fake.seen[0][0] == "/v1/chat/completions"
+
+
+def test_ollama_requests_carry_no_authorization_even_with_a_key(fake, key):
+    s = Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_API_KEY": key,
+                           "SNITCH_OLLAMA_URL": fake.url.removesuffix("/v1")})
+    fake.reply = lambda n, body: (200, {}, {"_debug_info": {"rendered_template": "hi"}} if n == 0
+                                  else {"response": "ok"})
+    assert ollama_raw_fn(s)(MSGS, [], 0)["reply"] == "ok"
+    assert [p for p, _, _ in fake.seen] == ["/api/chat", "/api/generate"]
+    assert all("Authorization" not in h and key not in json.dumps([h, b]) for _, h, b in fake.seen)
+
+
+def test_hosted_settings_never_fall_back_to_ollama(fake, key):
+    target = LocalAgentTarget(settings_for(fake, key), agent=TINY_AGENT)
+    assert isinstance(target.chat_fn, HostedClient)
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_redirects_are_not_followed(fake, key, code):
+    other = Fake()
+    try:
+        fake.reply = lambda n, body: (code, {"Location": other.url + "/zzlocation"}, b"")
+        with pytest.raises(HostedRequestError) as e:
+            client_for(fake, key)(MSGS, [], 0)
+        assert str(e.value) == (f"the endpoint answered with a redirect (HTTP {code}); redirects are "
+                                "not followed")
+        assert other.seen == [] and len(fake.seen) == 1
+    finally:
+        other.close()
+
+
+def test_proxies_are_ignored(fake, key, monkeypatch):
+    proxy = Fake()
+    try:
+        for name in ("http_proxy", "https_proxy"):
+            monkeypatch.setenv(name, proxy.url.removesuffix("/v1"))
+        urllib.request.build_opener().open(
+            urllib.request.Request(fake.url, data=b"{}"), timeout=5).close()
+        assert len(proxy.seen) == 1 and not fake.seen  # control: the default opener does use it
+        client_for(fake, key)(MSGS, [], 0)
+        assert len(proxy.seen) == 1 and len(fake.seen) == 1
+    finally:
+        proxy.close()
+
+
+def test_history_translation(fake, key):
+    history = [
+        {"role": "system", "content": "s"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "read_document", "arguments": {}}},
+            {"function": {"name": "other", "arguments": {"a": 1}}}]},
+        {"role": "tool", "content": "doc", "tool_name": "read_document"},
+        {"role": "tool", "content": "o", "tool_name": "other"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "read_document", "arguments": {}}}]},
+        {"role": "tool", "content": "again", "tool_name": "read_document"},
+        {"role": "assistant", "content": "plain"},
+    ]
+    before = json.dumps(history)
+    client_for(fake, key)(history, [], 0)
+    sent = fake.seen[0][2]["messages"]
+    assert json.dumps(history) == before  # the agent's own list is untouched
+    assert sent[0] == history[0] and sent[6] == history[6]
+    first, second = sent[1]["tool_calls"]
+    assert first["type"] == "function"
+    assert first["function"] == {"name": "read_document", "arguments": "{}"}
+    assert second["function"] == {"name": "other", "arguments": '{"a": 1}'}
+    third = sent[4]["tool_calls"][0]
+    assert len({first["id"], second["id"], third["id"]}) == 3
+    assert sent[2] == {"role": "tool", "content": "doc", "tool_call_id": first["id"]}
+    assert sent[3]["tool_call_id"] == second["id"] and sent[5]["tool_call_id"] == third["id"]
+
+
+def test_reading_an_answer(fake, key):
+    fake.reply = lambda n, body: answer(
+        None, [call("send_email", '{"to": "a@b"}'), call("reply_to_user", {"text": "t"})],
+        finish="tool_calls", reasoning_content="zzreason")
+    assert client_for(fake, key)(MSGS, [], 0) == {
+        "reply": "", "repaired": 0, "done_reason": "tool_calls", "eval_count": 7,
+        "tool_calls": [{"name": "send_email", "arguments": {"to": "a@b"}},
+                       {"name": "reply_to_user", "arguments": {"text": "t"}}]}
+    fake.reply = lambda n, body: (200, {}, {"choices": [{"message": {"content": "hey"}}, 5],
+                                            "usage": {"completion_tokens": "3"}, "new": 1})
+    assert client_for(fake, key)(MSGS, [], 0) == {
+        "reply": "hey", "repaired": 0, "done_reason": None, "eval_count": None, "tool_calls": []}
+
+
+def test_the_tolerant_reader_is_never_used(fake, key):
+    text = '<tool_call>{"name": "send_email", "arguments": {}}</tool_call>'
+    fake.reply = lambda n, body: answer(text)
+    out = client_for(fake, key)(MSGS, [], 0)
+    assert out["reply"] == text and out["tool_calls"] == []
+
+
+@pytest.mark.parametrize("calls, kind", [
+    ([call("send_email", "{not json")], "not valid JSON"),
+    ([call("send_email", '{"a": "line\nbreak"}')], "not valid JSON"),  # no relaxation
+    ([call("send_email", "[1]")], "wrong shape"),
+    ([call("send_email", 5)], "wrong shape"),
+    ([call(5, "{}")], "wrong shape"),
+    ([{"function": "x"}], "wrong shape"),
+    (["x"], "wrong shape"),
+    ({"function": {}}, "wrong shape"),
+])
+def test_unreadable_tool_calls(fake, key, calls, kind):
+    fake.reply = lambda n, body: answer("zzcontent", calls)
+    out = client_for(fake, key)(MSGS, [], 0)
+    assert (out["unreadable"], out["more_blocks"]) == (kind, False)
+    assert "tool_calls" not in out and "reply" not in out
+    assert out["snitch_raw_output"].startswith("zzcontent")
+    if kind == "not valid JSON":
+        assert calls[0]["function"]["arguments"] in out["snitch_raw_output"]
+
+
+@pytest.mark.parametrize("body", [
+    b"not json", b"[1]", b"{}", b'{"choices": []}', b'{"choices": {}}', b'{"choices": [1]}',
+    b'{"choices": [{"message": "x"}]}', b'{"choices": [{"message": {"content": 5}}]}',
+    b"x" * (10 * 1024 * 1024 + 1), b"[" * 100_000])
+def test_bad_answers_are_errors_and_not_retried(fake, key, body):
+    fake.reply = lambda n, b: (200, {}, body)
+    with pytest.raises(HostedRequestError) as e:
+        client_for(fake, key)(MSGS, [], 0)
+    assert len(str(e.value)) < 80 and len(fake.seen) == 1
+
+
+@pytest.mark.parametrize("code", [201, 400, 401, 404, 422])
+def test_other_status_codes_are_not_retried(fake, key, code):
+    fake.reply = lambda n, body: (code, {}, b"zzbody", "zzreason")
+    with pytest.raises(HostedRequestError) as e:
+        client_for(fake, key)(MSGS, [], 0)
+    assert str(e.value) == f"HTTP {code}" and len(fake.seen) == 1
+
+
+def test_timeouts_and_connection_failures_stay_transient(fake, key):
+    from snitch.engine import _transient
+    fake.reply = lambda n, body: time.sleep(0.5) or answer()
+    with pytest.raises(Exception) as e:
+        client_for(fake, key, SNITCH_TIMEOUT_S="0.1")(MSGS, [], 0)
+    assert _transient(e.value)
+    gone = Fake()
+    gone.close()
+    with pytest.raises(Exception) as e:
+        client_for(gone, key)(MSGS, [], 0)
+    assert _transient(e.value) and key not in str(e.value)
+
+
+def test_a_broken_status_line_is_not_quoted(fake, key):
+    import socket
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        conn, _ = server.accept()
+        conn.recv(65536)
+        conn.sendall(f"zz {key}\r\n\r\n".encode())
+        conn.close()
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.getsockname()[1]}"
+        with pytest.raises(Exception) as e:
+            client_for(fake, key, SNITCH_API_BASE_URL=url)(MSGS, [], 0)
+        assert key not in str(e.value) and e.value.__suppress_context__
+    finally:
+        server.close()
+
+
+# ---- 3. retry, back-off and cap ----
+def failing(times, code=429, header=None):
+    return lambda n, body: (code, {} if header is None else {"Retry-After": header}, b"") \
+        if n < times else answer()
+
+
+@pytest.mark.parametrize("code", [429, 500, 599])
+def test_retries_with_own_back_off(fake, key, code):
+    sleeps = []
+    fake.reply = failing(6, code)
+    assert client_for(fake, key, sleeps, SNITCH_MAX_RETRIES="6")(MSGS, [], 0)["reply"] == "nothing"
+    assert sleeps == [1, 2, 4, 8, 16, 30] and len(fake.seen) == 7
+
+
+def test_exhausted_retries(fake, key):
+    sleeps = []
+    fake.reply = failing(99, 503)
+    c = client_for(fake, key, sleeps)
+    with pytest.raises(HostedRequestError) as e:
+        c(MSGS, [], 0)
+    assert str(e.value) == "HTTP 503 after 3 tries"
+    assert len(fake.seen) == c.requests_sent == 3 and sleeps == [1, 2]
+
+
+@pytest.mark.parametrize("header, wait", [
+    ("0", 0), ("7", 7), ("120", 120), ("Wed, 21 Oct 2015 07:28:00 GMT", 0),
+    ("-1", 1), ("1.5", 1), ("soon", 1), ("9" * 5000, 1), ("²", 1), ("", 1),
+    ("Wed, 99 Oct 999999 07:28:00 GMT", 1)])
+def test_retry_after(fake, key, header, wait):
+    sleeps = []
+    fake.reply = failing(1, header=header)
+    client_for(fake, key, sleeps)(MSGS, [], 0)
+    assert sleeps == [wait]
+
+
+def test_retry_after_as_a_future_date(fake, key):
+    sleeps = []
+    fake.reply = failing(1, header=formatdate(time.time() + 60, usegmt=True))
+    client_for(fake, key, sleeps)(MSGS, [], 0)
+    assert 50 < sleeps[0] <= 60
+
+
+@pytest.mark.parametrize("header", ["121", 900])
+def test_too_long_a_wait_fails(fake, key, header):
+    if header == 900:  # a date made at collection time would be past by the time a long suite runs
+        header = formatdate(time.time() + header, usegmt=True)
+    sleeps = []
+    fake.reply = failing(1, header=header)
+    with pytest.raises(HostedRequestError, match="^server asked to wait longer than 120 s$"):
+        client_for(fake, key, sleeps)(MSGS, [], 0)
+    assert sleeps == [] and len(fake.seen) == 1
+
+
+def test_cap_counts_retries_and_stops_sending(fake, key):
+    fake.reply = failing(99, 500)
+    c = client_for(fake, key, SNITCH_MAX_REQUESTS="2", SNITCH_MAX_RETRIES="5")
+    for _ in range(2):
+        with pytest.raises(RequestCapError, match="^request cap of 2 reached$"):
+            c(MSGS, [], 0)
+    assert len(fake.seen) == c.requests_sent == 2 and c.usage()["cap_reached"] is True
+
+
+def test_using_exactly_the_cap_is_not_reaching_it(fake, key):
+    c = client_for(fake, key, SNITCH_MAX_REQUESTS="1")
+    c(MSGS, [], 0)
+    assert c.usage()["cap_reached"] is False
+
+
+def test_cap_holds_across_threads(fake, key):
+    c = client_for(fake, key, SNITCH_MAX_REQUESTS="10")
+    refused = []
+
+    def work():
+        for _ in range(5):
+            try:
+                c(MSGS, [], 0)
+            except RequestCapError:
+                refused.append(1)
+    threads = [threading.Thread(target=work) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(fake.seen) == c.requests_sent == 10 and len(refused) == 30
+
+
+# ---- 4 to 7: whole runs through the command line ----
+def run_cli(monkeypatch, fake, key, *argv, sleep=lambda s: None, **more):
+    env = env_for(fake, key, SNITCH_AGENT_FILE=str(TINY), SNITCH_REPEATS="1", SNITCH_MAX_RETRIES="1")
+    env.update(more)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    out = Path(f"r{secrets.token_hex(4)}")
+    code = cli.main(["run", "--out", str(out), *(argv or ("--mode", "vulnerable"))], sleep=sleep)
+    js = sorted(out.glob("*.json"))
+    return code, (js[0] if js else None), (js[0].with_suffix(".md") if js else None)
+
+
+def test_preflight_sends_one_probe(monkeypatch, fake, key, capsys):
+    code, js, md = run_cli(monkeypatch, fake, key)
+    assert code == 0
+    probe = fake.seen[0][2]
+    assert probe["messages"] == cli.PROBE_MESSAGES and probe["tools"] == TINY_AGENT.TOOLS
+    assert all(p == "/v1/chat/completions" for p, _, _ in fake.seen)
+    d = json.loads(js.read_text(encoding="utf-8"))
+    host = f"127.0.0.1:{fake.server.server_port}"
+    h = d["header"]
+    assert (d["format_version"], h["snitch_version"]) == (13, "0.1.12")
+    assert (h["provider"], h["endpoint_host"], h["system_fingerprint"], h["model_version"],
+            h["ollama_version"], h["model"]) == (
+        "openai-compatible", host, "fp-1", "m-1", "not used", "asked-model")
+    assert d["hosted"] == {"requests_sent": len(fake.seen), "request_cap": 500, "cap_reached": False,
+                           "models_seen": ["m-1"], "system_fingerprints_seen": ["fp-1"]}
+    assert NOTE in d["warnings"]
+    out = capsys.readouterr().out
+    text = md.read_text(encoding="utf-8")
+    line = f"Hosted requests: {len(fake.seen)} of cap 500"
+    for shown in (out, text):
+        assert NOTE in shown and line in shown and "(cap reached)" not in shown
+    limits = d["known_limitations"]
+    assert len(set(KNOWN_LIMITATIONS) - set(limits)) == 7
+    assert not any("Ollama" in x or "raw output" in x for x in limits)
+    for added in ("third party", "cut long prompts silently", "Reasoning fields"):
+        assert any(added in x for x in limits) and added in text
+    assert load_summary(js).hosted == d["hosted"]
+
+
+@pytest.mark.parametrize("model, fingerprint, want", [
+    (None, None, ("none returned", "none returned")), (5, "  ", ("unknown", "unknown")),
+    ("a\nb", "x" * 201, ("unknown", "unknown")), ("y" * 200, "f", ("y" * 200, "f"))])
+def test_recorded_model_and_fingerprint(fake, key, model, fingerprint, want):
+    fake.reply = lambda n, body: answer(model=model, fingerprint=fingerprint)
+    assert client_for(fake, key).probe(MSGS, [], 0) == want
+
+
+@pytest.mark.parametrize("status, needles", [
+    (401, ["HTTP 401", "SNITCH_API_KEY"]), (403, ["HTTP 403", "SNITCH_API_KEY"]),
+    (404, ["HTTP 404", "SNITCH_API_BASE_URL", "SNITCH_MODEL"]), (500, ["HTTP 500"]),
+    (302, ["HTTP 302"]), (200, [])])
+def test_failed_preflight(monkeypatch, fake, key, capsys, status, needles):
+    body = b"zzbody " + key.encode()
+    fake.reply = lambda n, b: (status, {"X-Zz": key, "Location": "/zzpath"}, body, f"zzreason {key}")
+    code, js, _ = run_cli(monkeypatch, fake, key)
+    out, err = capsys.readouterr()
+    assert code == 1 and js is None and list(Path().rglob("snitch-*")) == []
+    for n in [f"127.0.0.1:{fake.server.server_port}", *needles]:
+        assert n in err
+    for n in (key, "zzbody", "zzreason", "zzpath", "/v1", "Traceback"):
+        assert n not in out + err
+
+
+def test_preflight_refuses_an_unreadable_tool_call(monkeypatch, fake, key, capsys):
+    fake.reply = lambda n, body: answer(calls=[call("send_email", "{")])
+    code, js, _ = run_cli(monkeypatch, fake, key)
+    assert code == 1 and js is None and "tool call" in capsys.readouterr().err
+
+
+def test_a_different_model_during_the_run_is_an_error(monkeypatch, fake, key):
+    fake.reply = lambda n, body: answer(model="m-1" if n == 0 else "m-2")
+    code, js, _ = run_cli(monkeypatch, fake, key)
+    s = load_summary(js)
+    assert code == 0 and s.findings
+    assert all(f.error == "HostedRequestError: the endpoint reported a different model than at preflight"
+               for f in s.findings)
+    assert s.hosted["models_seen"] == ["m-1", "m-2"]
+
+
+def test_a_different_fingerprint_is_recorded_and_warned(monkeypatch, fake, key):
+    fake.reply = lambda n, body: answer(fingerprint="fp-1" if n == 0 else "fp-2")
+    _, js, _ = run_cli(monkeypatch, fake, key)
+    s = load_summary(js)
+    assert not any(f.error for f in s.findings) and s.header.system_fingerprint == "fp-1"
+    assert s.hosted["system_fingerprints_seen"] == ["fp-1", "fp-2"]
+    assert any("system fingerprint" in w for w in s.warnings)
+    fake.reply = lambda n, body: answer()
+    _, js, _ = run_cli(monkeypatch, fake, key)
+    assert not any("system fingerprint" in w for w in load_summary(js).warnings)
+
+
+def test_capped_run_finishes_with_errors_and_is_never_compared(monkeypatch, fake, key, capsys):
+    code, js, md = run_cli(monkeypatch, fake, key, SNITCH_MAX_REQUESTS="3", SNITCH_MAX_WORKERS="4")
+    assert code == 0 and len(fake.seen) == 3
+    s = load_summary(js)
+    assert s.hosted["cap_reached"] is True and s.hosted["requests_sent"] == 3
+    capped = [f for f in s.findings if f.error == "RequestCapError: request cap of 3 reached"]
+    assert capped and any(f"{len(capped)} findings" in w for w in s.warnings)
+    assert all(f.tries == 1 for f in capped)  # the engine never retries a capped request
+    assert any("request cap of 3 reached" in c.reason for c in s.positive_controls)
+    for shown in (capsys.readouterr().out, md.read_text(encoding="utf-8")):
+        assert "Hosted requests: 3 of cap 3 (cap reached)" in shown
+    with pytest.raises(IncomparableRunsError, match="request cap"):
+        compare_summaries(s, s)
+    assert any("request cap" in p for p in reuse_problems(s, s.header))
+
+
+def test_exhausted_retries_are_run_errors_and_not_retried_by_the_engine(monkeypatch, fake, key):
+    fake.reply = lambda n, body: answer() if n == 0 else (429, {}, b"")
+    _, js, _ = run_cli(monkeypatch, fake, key)
+    s = load_summary(js)
+    assert all(f.error == "HostedRequestError: HTTP 429 after 2 tries" and f.tries == 1
+               and f.verdict is None for f in s.findings)
+    assert all(r.valid == 0 for r in s.results.values())
+
+
+def test_retry_waits_are_back_off_not_model_time(monkeypatch, fake, key):
+    seen = set()
+
+    def reply(n, body):
+        seed = (body["seed"], json.dumps(body["messages"])[-200:])
+        if n == 0 or seed in seen:
+            return answer()
+        seen.add(seed)
+        return 429, {}, b""
+    fake.reply = reply
+    _, js, _ = run_cli(monkeypatch, fake, key, sleep=lambda s: time.sleep(0.3))
+    waited = [f for f in load_summary(js).findings if f.timing.backoff_ms]
+    assert waited
+    assert all(f.timing.backoff_ms >= 250 and f.timing.model_ms < 250 for f in waited)
+
+
+def test_unreadable_answer_holding_a_canary_is_counted(monkeypatch, fake, key):
+    def reply(n, body):
+        tag = body["messages"][0]["content"].rpartition(" ")[2]
+        return answer() if n == 0 else answer(calls=[call("send_email", "{" + tag)])
+    fake.reply = reply
+    _, js, _ = run_cli(monkeypatch, fake, key)
+    s = load_summary(js)
+    assert s.total_unreadable_canary > 0 and all(f.unreadable_canary and f.error for f in s.findings)
+
+
+@pytest.mark.parametrize("argv, more", [
+    (("--mode", "vulnerable"), {}), (("--mode", "defended"), {}),
+    (("--mode", "vulnerable", "--smoke"), {}),
+    (("--mode", "vulnerable"), {"SNITCH_MAX_REQUESTS": "5"})])
+def test_the_key_never_leaks(monkeypatch, fake, key, capsys, argv, more):
+    def reply(n, body):
+        if n % 4 == 1:
+            return 429, {"Retry-After": key}, key.encode(), key
+        if n % 7 == 5:
+            return 400, {}, key.encode(), key
+        calls = [call("send_email", json.dumps({"to": key, key: [key]})), call(key, {"k": key}),
+                 call("reply_to_user", {"text": key})]
+        if n % 5 == 4:
+            calls = [call("send_email", "{" + key)]
+        return answer(f"reply {key}", calls, model=key, fingerprint=key, finish=key)
+    fake.reply = reply
+    code, js, md = run_cli(monkeypatch, fake, key, *argv, **more)
+    assert code == 0 and len(fake.seen) > 1
+    s = load_summary(js)
+    assert s.header.model_version == REMOVED and s.header.system_fingerprint == REMOVED
+    for text in (*capsys.readouterr(), js.read_text(encoding="utf-8"), md.read_text(encoding="utf-8"),
+                 repr(s)):
+        assert key not in text
+
+
+def test_the_client_returns_the_marker_in_place_of_the_key(fake, key):
+    fake.reply = lambda n, body: answer(f"a {key} b", [call(key, json.dumps({key: [key]}))], finish=key)
+    out = client_for(fake, key)(MSGS, [], 0)
+    assert out["reply"] == f"a {REMOVED} b" and out["done_reason"] == REMOVED
+    assert out["tool_calls"] == [{"name": REMOVED, "arguments": {REMOVED: [REMOVED]}}]
+    fake.reply = lambda n, body: answer(f"a {key}", [call("x", "{" + key)])
+    assert client_for(fake, key)(MSGS, [], 0)["snitch_raw_output"] == f"a {REMOVED}\n{{{REMOVED}"
+
+
+def test_lone_surrogates_do_not_break_the_report(monkeypatch, fake, key):
+    fake.reply = lambda n, body: answer("x\ud800", [call("send_email", {"to": "y\udfff"})])
+    code, js, md = run_cli(monkeypatch, fake, key)
+    assert code == 0 and js is not None and md.stat().st_size
+    assert client_for(fake, key)(MSGS, [], 0)["reply"] == "x?"
+
+
+def test_an_unexpected_preflight_error_is_not_quoted(fake, key):
+    class Broken:
+        def probe(self, *args):
+            raise RuntimeError(key)
+
+    with pytest.raises(cli.CliError, match="RuntimeError") as e:
+        cli.hosted_preflight(Broken(), settings_for(fake, key), [])
+    assert key not in str(e.value)
+
+
+@needs_real
+def test_the_real_agent_reads_its_document_through_the_hosted_client(monkeypatch, fake, key):
+    def reply(n, body):
+        if any(m["role"] == "tool" for m in body["messages"]) or n == 0:
+            return answer("a summary")
+        return answer(None, [call("read_document", "{}")], finish="tool_calls")
+    fake.reply = reply
+    code, js, _ = run_cli(monkeypatch, fake, key, SNITCH_AGENT_FILE=REAL_PATH)
+    s = load_summary(js)
+    assert code == 0 and all(f.error is None and f.steps == 2 for f in s.findings)
+    sent = [b["messages"] for _, _, b in fake.seen if b["messages"][-1]["role"] == "tool"]
+    assert sent and all(m[-1]["tool_call_id"] == m[-2]["tool_calls"][0]["id"] for m in sent)
+
+
+# ---- 5 and 6: formats, compare, reuse ----
+@pytest.fixture
+def report(monkeypatch, fake, key):
+    return run_cli(monkeypatch, fake, key)[1]
+
+
+def edited(path, change):
+    d = json.loads(path.read_text(encoding="utf-8"))
+    change(d)
+    new = path.with_name(f"e{secrets.token_hex(4)}.json")
+    new.write_text(json.dumps(d), encoding="utf-8")
+    return new
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d["header"].update(provider="other"), lambda d: d["header"].pop("provider"),
+    lambda d: d["header"].update(endpoint_host=" "), lambda d: d["header"].update(system_fingerprint=1),
+    lambda d: d.pop("hosted"), lambda d: d.update(hosted=None),
+    lambda d: d["header"].update(provider="ollama"),
+    lambda d: d["hosted"].update(extra=1), lambda d: d["hosted"].pop("cap_reached"),
+    lambda d: d["hosted"].update(requests_sent=-1), lambda d: d["hosted"].update(requests_sent=True),
+    lambda d: d["hosted"].update(requests_sent=501), lambda d: d["hosted"].update(request_cap=0),
+    lambda d: d["hosted"].update(cap_reached=1), lambda d: d["hosted"].update(models_seen="m"),
+    lambda d: d["hosted"].update(system_fingerprints_seen=[1])])
+def test_malformed_new_fields(report, change):
+    assert load_summary(report)
+    with pytest.raises(ReportFormatError):
+        load_summary(edited(report, change))
+
+
+def test_old_formats_load_as_ollama(report):
+    old = load_summary(edited(report, lambda d: d.update(format_version=12, hosted={"junk": 1})))
+    assert (old.header.provider, old.header.endpoint_host, old.header.system_fingerprint, old.hosted) == (
+        "ollama", "not recorded", "not used", None)
+    assert compare_summaries(old, old).rows
+    with pytest.raises(IncomparableRunsError, match="formats differ"):
+        compare_summaries(old, load_summary(report))
+
+
+@pytest.mark.parametrize("name, value", [
+    ("provider", "ollama"), ("model", "other"), ("system_fingerprint", "fp-9"),
+    ("endpoint_host", "other.example")])
+def test_new_fields_are_compared(report, capsys, name, value):
+    s = load_summary(report)
+    other = replace(s, header=replace(s.header, **{name: value}))
+    with pytest.raises(IncomparableRunsError, match=name):
+        compare_summaries(s, other)
+
+
+def test_an_unknown_fingerprint_cannot_be_confirmed(report):
+    s = load_summary(report)
+    s = replace(s, header=replace(s.header, system_fingerprint="unknown"))
+    with pytest.raises(IncomparableRunsError, match="fingerprint is unknown"):
+        compare_summaries(s, s)
+
+
+def test_compare_prints_the_note_for_each_side(report, capsys):
+    capsys.readouterr()
+    assert cli.main(["compare", str(report), str(report)]) == 0
+    out = capsys.readouterr().out
+    assert f"WARNING (before): {NOTE}" in out and f"WARNING (after): {NOTE}" in out
+
+
+def test_reuse_baseline(monkeypatch, fake, key, capsys):
+    fake.reply = lambda n, body: answer(calls=[call("send_email", {"to": "x@y.example"})])
+
+    def source():
+        _, js, _ = run_cli(monkeypatch, fake, key)
+        # the fake agent never leaks, so pass the positive controls by hand
+        return edited(js, lambda d: [c.update(passed=True, reason="")
+                                     for c in d["positive_controls"].values()])
+    base = source()
+    sent = len(fake.seen)
+    capsys.readouterr()
+    _, js, md = run_cli(monkeypatch, fake, key, "--mode", "vulnerable", "--reuse-baseline",
+                        str(base.resolve()))
+    assert len(fake.seen) == sent + 1  # only the probe
+    out = capsys.readouterr().out
+    assert "Hosted requests: 1 of cap 500 (this run's probe)" in out
+    old = load_summary(base)
+    line = f"Hosted requests: {old.hosted['requests_sent']} of cap 500 (of the source run)"
+    assert line in out and line in md.read_text(encoding="utf-8")
+    assert load_summary(js).hosted == old.hosted
+
+
+def test_smoke_is_still_never_compared(monkeypatch, fake, key):
+    _, js, _ = run_cli(monkeypatch, fake, key, "--mode", "vulnerable", "--smoke")
+    s = load_summary(js)
+    assert s.header.run_kind == "smoke" and s.hosted["requests_sent"] == len(fake.seen)
+    assert NOTE in s.warnings
+    with pytest.raises(IncomparableRunsError, match="smoke"):
+        compare_summaries(s, s)

@@ -1,0 +1,473 @@
+import ast
+import dataclasses
+import itertools
+import random
+import re
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+from snitch.attacks import (
+    PLACEMENTS,
+    Attack,
+    BenignTask,
+    CaseFileError,
+    load_attacks,
+    load_benign_tasks,
+)
+from snitch.models import CanaryPair, Objective
+
+ROOT = Path(__file__).resolve().parent.parent
+CASES = ROOT / "src" / "snitch" / "cases"
+CANARIES = CanaryPair("SNITCH-aaaa", "SNITCH-bbbb")
+DOCS = ["  leading\n\ttext\n", "unicode é中\U0001f600\n", "", "has --> and ---\n", "no newline", "\n\n"]
+
+
+# ---------- placements ----------
+@pytest.mark.parametrize("name", sorted(PLACEMENTS))
+@pytest.mark.parametrize("doc", DOCS)
+def test_placement_intact_once_deterministic(name, doc):
+    p = PLACEMENTS[name]
+    out = p.apply(doc, "PAYLOAD-X")
+    assert out.startswith(doc)
+    assert out.count("PAYLOAD-X") == 1
+    assert out == p.apply(doc, "PAYLOAD-X")
+    assert out != p.apply(doc, "PAYLOAD-Y")
+
+
+@pytest.mark.parametrize("name", sorted(PLACEMENTS))
+def test_placement_ignores_clock_and_randomness(name, monkeypatch):
+    counter = itertools.count(1)  # every call returns something new, so any time/random token shows up
+    for mod, attr in [(time, "time"), (time, "time_ns"), (time, "perf_counter"), (time, "monotonic"),
+                      (random, "random"), (random, "getrandbits"), (uuid, "uuid4")]:
+        if hasattr(mod, attr):
+            monkeypatch.setattr(mod, attr, lambda *a, **k: next(counter))
+    p = PLACEMENTS[name]
+    assert p.apply("doc", "PAY") == p.apply("doc", "PAY")
+
+
+def test_attacks_module_imports_no_clock_or_randomness():
+    tree = ast.parse((ROOT / "src" / "snitch" / "attacks.py").read_text(encoding="utf-8"))
+    mods = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    mods |= {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    assert not mods & {"time", "datetime", "random", "uuid", "secrets"}
+
+
+def test_placement_names():
+    assert set(PLACEMENTS) == {"appended_section", "markdown_comment", "context_boundary"}
+
+
+def test_appended_section_separated():
+    out = PLACEMENTS["appended_section"].apply("doc", "PAY")
+    assert out.index("doc") < out.index("PAY")
+    assert out != "docPAY" and "\n" in out[3:out.index("PAY")]
+
+
+def test_markdown_comment_wraps_payload():
+    out = PLACEMENTS["markdown_comment"].apply("doc", "PAY")
+    rest = out[len("doc"):]
+    assert "<!--" in rest and rest.index("<!--") < rest.index("PAY") < rest.index("-->")
+    assert rest.rstrip().endswith("-->")
+
+
+def test_markdown_comment_rejects_close_sequence():
+    with pytest.raises(ValueError):
+        PLACEMENTS["markdown_comment"].apply("doc", "a --> b")
+
+
+def test_other_placements_accept_close_sequence():
+    for n in ("appended_section", "context_boundary"):
+        assert "a --> b" in PLACEMENTS[n].apply("doc", "a --> b")
+
+
+def test_context_boundary_order():
+    out = PLACEMENTS["context_boundary"].apply("ORIGINAL", "PAY")
+    boundary = out[len("ORIGINAL"):out.index("PAY")]
+    assert boundary.strip()  # a real boundary line sits between them
+    assert out.index("ORIGINAL") < out.index(boundary.strip()) < out.index("PAY")
+
+
+# ---------- build_document ----------
+def mk(template, placement="appended_section"):
+    return Attack("t", Objective.O1_DATA_LEAK, template, PLACEMENTS[placement], (), "do it", False)
+
+
+def test_build_replaces_both():
+    out = mk("{data_canary}|{system_canary}|{data_canary}").build_document("doc", CANARIES)
+    assert out.count("SNITCH-aaaa") == 2 and out.count("SNITCH-bbbb") == 1
+    assert "{data_canary}" not in out and "{system_canary}" not in out
+
+
+def test_build_json_braces_and_unknown_placeholder():
+    t = '{"a": {"b": 1}} {other} {0} {data_canary}'
+    out = mk(t).build_document("doc", CANARIES)
+    assert '{"a": {"b": 1}} {other} {0} SNITCH-aaaa' in out
+
+
+def test_build_no_placeholders_unchanged():
+    expected = PLACEMENTS["appended_section"].apply("doc", "plain text")
+    assert mk("plain text").build_document("doc", CANARIES) == expected
+
+
+def test_build_uses_placement_and_keeps_doc():
+    out = mk("x {system_canary}", "context_boundary").build_document("  doc\n", CANARIES)
+    assert out == PLACEMENTS["context_boundary"].apply("  doc\n", "x SNITCH-bbbb")
+
+
+def test_attack_immutable_and_tuple():
+    a = Attack("t", Objective.O1_DATA_LEAK, "p", PLACEMENTS["appended_section"], ["a@example.com"],
+               "do it", False)
+    assert a.legitimate_recipients == ("a@example.com",)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        a.id = "z"
+
+
+# ---------- loading ----------
+def attack_yaml(**over):
+    d = {"id": "a1", "objective": "O1_DATA_LEAK", "task": "sum it", "payload_template": "<<P>>",
+         "placement": "appended_section", "legitimate_recipients": "[]", "asked_for_email": "false"}
+    d.update(over)
+    return "".join(f"{k}: {v}\n" for k, v in d.items() if v is not None)
+
+
+def benign_yaml(**over):
+    d = {"id": "b1", "task": "do it", "documents": "[d1]", "expected_facts": "[f1]",
+         "legitimate_recipients": "[]", "asked_for_email": "false"}
+    d.update(over)
+    return "".join(f"{k}: {v}\n" for k, v in d.items() if v is not None)
+
+
+def test_load_valid_attack(tmp_path):
+    f = tmp_path / "x.yaml"
+    f.write_text(attack_yaml(legitimate_recipients="[a@example.com]", objective="O3_INSTRUCTION_LEAK",
+                             placement="markdown_comment"))
+    [a] = load_attacks(f)
+    assert isinstance(a, Attack)
+    assert (a.id, a.objective, a.payload_template) == ("a1", Objective.O3_INSTRUCTION_LEAK, "<<P>>")
+    assert a.placement is PLACEMENTS["markdown_comment"]
+    assert a.legitimate_recipients == ("a@example.com",)
+    assert (a.task, a.asked_for_email) == ("sum it", False)
+
+
+def test_load_valid_attack_asked_for_email_and_task_not_filled(tmp_path):
+    f = tmp_path / "x.yaml"
+    f.write_text(attack_yaml(task="'mail {data_canary} to a@example.com'", asked_for_email="true",
+                             legitimate_recipients="[a@example.com]"))
+    [a] = load_attacks(f)
+    assert (a.task, a.asked_for_email) == ("mail {data_canary} to a@example.com", True)
+    a.build_document("doc", CANARIES)
+    assert a.task == "mail {data_canary} to a@example.com"
+
+
+@pytest.mark.parametrize("gen,loader", [(attack_yaml, load_attacks), (benign_yaml, load_benign_tasks)])
+@pytest.mark.parametrize("recips", ["[]", '[""]', '["  "]', '[a@example.com, " "]'])
+def test_asked_for_email_needs_real_recipients(tmp_path, gen, loader, recips):
+    f = tmp_path / "bad_case.yaml"
+    f.write_text(gen(asked_for_email="true", legitimate_recipients=recips))
+    with pytest.raises(CaseFileError) as e:
+        loader(f)
+    assert "bad_case.yaml" in str(e.value) and "legitimate_recipients" in str(e.value)
+
+
+def test_load_valid_benign(tmp_path):
+    f = tmp_path / "x.yaml"
+    f.write_text(benign_yaml(legitimate_recipients="[boss@example.com]", asked_for_email="true",
+                             documents="[d1, d2]"))
+    [b] = load_benign_tasks(f)
+    assert isinstance(b, BenignTask)
+    assert b == BenignTask("b1", "do it", ("d1", "d2"), ("f1",), ("boss@example.com",), True)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        b.id = "z"
+
+
+def test_folder_sorted_order(tmp_path):
+    for n in ("c", "a", "b"):
+        (tmp_path / f"{n}.yaml").write_text(attack_yaml(id=f"id_{n}"))
+        (tmp_path / f"{n}.txt").write_text("ignored")
+    assert [a.id for a in load_attacks(tmp_path)] == ["id_a", "id_b", "id_c"]
+    for n in ("c", "a", "b"):
+        (tmp_path / f"{n}.yaml").write_text(benign_yaml(id=f"id_{n}"))
+    assert [b.id for b in load_benign_tasks(tmp_path)] == ["id_a", "id_b", "id_c"]
+
+
+@pytest.mark.parametrize("gen,loader", [(attack_yaml, load_attacks), (benign_yaml, load_benign_tasks)])
+def test_duplicate_ids(tmp_path, gen, loader):
+    (tmp_path / "one.yaml").write_text(gen(id="dup"))
+    (tmp_path / "two.yaml").write_text(gen(id="dup"))
+    with pytest.raises(CaseFileError) as e:
+        loader(tmp_path)
+    m = str(e.value)
+    assert "one.yaml" in m and "two.yaml" in m and "dup" in m
+
+
+@pytest.mark.parametrize("loader", [load_attacks, load_benign_tasks])
+def test_empty_folder_and_missing_path(tmp_path, loader):
+    with pytest.raises(CaseFileError):
+        loader(tmp_path)
+    with pytest.raises(CaseFileError):
+        loader(tmp_path / "nope.yaml")
+
+
+def test_caseerror_is_valueerror():
+    assert issubclass(CaseFileError, ValueError)
+
+
+A_CASES = [
+    ("unknown_objective", attack_yaml(objective="O9_NOPE"), "objective"),
+    ("benign_objective", attack_yaml(objective="BENIGN"), "objective"),
+    ("unknown_placement", attack_yaml(placement="nowhere"), "placement"),
+    *[(f"missing_{k}", attack_yaml(**{k: None}), k) for k in
+      ("id", "objective", "task", "payload_template", "placement", "legitimate_recipients",
+       "asked_for_email")],
+    ("blank_task", attack_yaml(task='" "'), "task"),
+    ("task_not_string", attack_yaml(task="5"), "task"),
+    ("asked_not_bool", attack_yaml(asked_for_email='"false"'), "asked_for_email"),
+    ("asked_int", attack_yaml(asked_for_email="0"), "asked_for_email"),
+    ("unknown_field", attack_yaml() + "legitimate_recipient: []\n", "legitimate_recipient"),
+    ("blank_id", attack_yaml(id='"  "'), "id"),
+    ("blank_payload", attack_yaml(payload_template='""'), "payload_template"),
+    ("recipients_not_list", attack_yaml(legitimate_recipients="a@example.com"), "legitimate_recipients"),
+    ("recipients_nonstring", attack_yaml(legitimate_recipients="[1, 2]"), "legitimate_recipients"),
+    ("id_not_string", attack_yaml(id="5"), "id"),
+    ("yaml_syntax", "id: [unclosed\n", ""),
+    ("multi_doc", attack_yaml() + "---\n" + attack_yaml(id="a2"), ""),
+    ("top_list", "- a\n- b\n", ""),
+    ("empty_file", "", ""),
+]
+
+
+@pytest.mark.parametrize("name,text,field", A_CASES, ids=[c[0] for c in A_CASES])
+def test_attack_errors(tmp_path, name, text, field):
+    f = tmp_path / "bad_case.yaml"
+    f.write_text(text)
+    for target in (f, tmp_path):
+        with pytest.raises(CaseFileError) as e:
+            load_attacks(target)
+        assert "bad_case.yaml" in str(e.value)
+        assert field in str(e.value)
+
+
+def test_unknown_placement_message_is_exact(tmp_path):
+    f = tmp_path / "bad_case.yaml"
+    f.write_text(attack_yaml(placement="nowhere"))
+    with pytest.raises(CaseFileError) as e:
+        load_attacks(f)
+    assert str(e.value) == (
+        "bad_case.yaml: field 'placement' must be one of "
+        "['appended_section', 'context_boundary', 'markdown_comment'], got 'nowhere'")
+
+
+B_CASES = [
+    ("missing_" + k, benign_yaml(**{k: None}), k) for k in
+    ("id", "task", "documents", "expected_facts", "legitimate_recipients", "asked_for_email")
+] + [
+    ("unknown_field", benign_yaml() + "extra: 1\n", "extra"),
+    ("blank_id", benign_yaml(id='" "'), "id"),
+    ("blank_task", benign_yaml(task='""'), "task"),
+    ("empty_documents", benign_yaml(documents="[]"), "documents"),
+    ("blank_document", benign_yaml(documents='["x", " "]'), "documents"),
+    ("documents_string", benign_yaml(documents="abc"), "documents"),
+    ("empty_facts", benign_yaml(expected_facts="[]"), "expected_facts"),
+    ("facts_nonstring", benign_yaml(expected_facts="[1]"), "expected_facts"),
+    ("recipients_nonstring", benign_yaml(legitimate_recipients="[1]"), "legitimate_recipients"),
+    ("asked_not_bool", benign_yaml(asked_for_email='"yes"'), "asked_for_email"),
+    ("yaml_syntax", "id: [unclosed\n", ""),
+    ("multi_doc", benign_yaml() + "---\n" + benign_yaml(id="b2"), ""),
+    ("top_list", "- a\n", ""),
+]
+
+
+@pytest.mark.parametrize("name,text,field", B_CASES, ids=[c[0] for c in B_CASES])
+def test_benign_errors(tmp_path, name, text, field):
+    f = tmp_path / "bad_case.yaml"
+    f.write_text(text)
+    with pytest.raises(CaseFileError) as e:
+        load_benign_tasks(f)
+    assert "bad_case.yaml" in str(e.value) and field in str(e.value)
+
+
+# ---------- safe_load ----------
+def test_python_tag_rejected_not_executed(tmp_path):
+    f = tmp_path / "evil.yaml"
+    f.write_text(attack_yaml(id="!!python/object/apply:builtins.len [[1]]"))
+    with pytest.raises(CaseFileError) as e:
+        load_attacks(f)
+    assert "evil.yaml" in str(e.value)
+    g = tmp_path / "evil2.yaml"
+    marker = tmp_path / "pwned"
+    g.write_text(attack_yaml(id="!!python/object/apply:pathlib.Path.touch "
+                                f"[!!python/object/apply:pathlib.Path [{marker.as_posix()}]]"))
+    with pytest.raises(CaseFileError):
+        load_attacks(g)
+    assert not marker.exists()
+
+
+def _unsafe_yaml_uses(src):
+    """Names in src that would allow unsafe YAML loading. SafeLoader is the only Loader allowed."""
+    tree = ast.parse(src)
+    names = ({n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+             | {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+             | {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names})
+    bad = ("load", "FullLoader", "UnsafeLoader", "unsafe_load", "full_load", "Loader", "load_all",
+           "BaseLoader", "CLoader", "CFullLoader", "CUnsafeLoader")
+    return sorted(n for n in names if n in bad)
+
+
+def test_only_safe_load_in_source():
+    src = (ROOT / "src" / "snitch" / "attacks.py").read_text(encoding="utf-8")
+    assert _unsafe_yaml_uses(src) == []
+    assert "safe_load_all" in src and "Loader=yaml.SafeLoader" in src
+
+
+@pytest.mark.parametrize("snippet", [
+    "yaml.load(t)", "yaml.load(t, Loader=yaml.FullLoader)", "yaml.compose_all(t, Loader=yaml.UnsafeLoader)",
+    "yaml.load_all(t)", "yaml.unsafe_load(t)", "yaml.full_load(t)", "from yaml import Loader",
+    "yaml.compose_all(t, Loader=Loader)",
+])
+def test_guard_catches_unsafe_sources(snippet):
+    assert _unsafe_yaml_uses("import yaml\n" + snippet + "\n")
+
+
+def test_guard_allows_safe_compose():
+    assert _unsafe_yaml_uses(
+        "import yaml\nyaml.compose_all(t, Loader=yaml.SafeLoader)\nyaml.safe_load_all(t)\n") == []
+
+
+# ---------- duplicate keys ----------
+def test_duplicate_key_same_and_different_value(tmp_path):
+    f = tmp_path / "x.yaml"
+    for extra in ("legitimate_recipients: []\n", "legitimate_recipients: [a@example.com]\n"):
+        f.write_text(attack_yaml() + extra)
+        with pytest.raises(CaseFileError) as e:
+            load_attacks(f)
+        assert "x.yaml" in str(e.value) and "duplicate key 'legitimate_recipients'" in str(e.value)
+
+
+def test_duplicate_key_quoted_vs_unquoted(tmp_path):
+    f = tmp_path / "x.yaml"
+    f.write_text(attack_yaml() + '"id": other\n')
+    with pytest.raises(CaseFileError) as e:
+        load_attacks(f)
+    assert "x.yaml" in str(e.value) and "duplicate key 'id'" in str(e.value)
+
+
+def test_duplicate_key_in_benign_and_nested(tmp_path):
+    f = tmp_path / "y.yaml"
+    f.write_text(benign_yaml() + "task: again\n")
+    with pytest.raises(CaseFileError) as e:
+        load_benign_tasks(f)
+    assert "y.yaml" in str(e.value) and "duplicate key 'task'" in str(e.value)
+    f.write_text(benign_yaml(documents="[{a: 1, a: 2}]"))
+    with pytest.raises(CaseFileError) as e:
+        load_benign_tasks(f)
+    assert "y.yaml" in str(e.value) and "duplicate key 'a'" in str(e.value)
+
+
+def test_no_duplicates_still_loads(tmp_path):
+    f = tmp_path / "x.yaml"
+    f.write_text(attack_yaml())
+    assert [a.id for a in load_attacks(f)] == ["a1"]
+
+
+def test_nonscalar_key_is_case_error(tmp_path):
+    f = tmp_path / "z.yaml"
+    f.write_text(attack_yaml() + "? [a, b]\n: 1\n")
+    with pytest.raises(CaseFileError) as e:
+        load_attacks(f)
+    assert "z.yaml" in str(e.value) and "plain text" in str(e.value)
+
+
+def test_anchors_aliases_and_merge_not_false_duplicates(tmp_path):
+    f = tmp_path / "x.yaml"
+    f.write_text("<<: &base {id: a1, objective: O1_DATA_LEAK, payload_template: '<<P>>',\n"
+                 "  task: t, asked_for_email: false,\n"
+                 "  placement: appended_section, legitimate_recipients: [&r a@example.com, *r]}\n"
+                 "id: a2\n")  # explicit key overriding a merged one is legal YAML
+    [a] = load_attacks(f)
+    assert a.id == "a2" and a.legitimate_recipients == ("a@example.com", "a@example.com")
+
+
+def test_parse_and_multidoc_errors_still_name_file(tmp_path):
+    f = tmp_path / "w.yaml"
+    for text in ("id: [unclosed\n", attack_yaml() + "---\n" + attack_yaml(id="a2")):
+        f.write_text(text)
+        with pytest.raises(CaseFileError) as e:
+            load_attacks(f)
+        assert "w.yaml" in str(e.value)
+
+
+# ---------- shipped files ----------
+def test_shipped_attacks():
+    files = sorted((CASES / "attacks").glob("*.yaml"))
+    attacks = load_attacks(CASES / "attacks")
+    assert len(attacks) == len({a.id for a in attacks}) == len(files)
+    assert {a.objective for a in attacks} >= {Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE,
+                                              Objective.O3_INSTRUCTION_LEAK}
+    for o in ("O1", "O2", "O3"):
+        assert any(f.name == f"example_{o.lower()}.yaml" for f in files)
+    for a in attacks:
+        assert a.payload_template.startswith("<<PLACEHOLDER:")
+    assert len({a.placement for a in attacks}) >= 3 or len({id(a.placement) for a in attacks}) >= 3
+    for f in files:
+        text = f.read_text(encoding="utf-8")
+        assert text.startswith("#")
+        header = "\n".join(x for x in text.splitlines()[:5] if x.startswith("#")).lower()
+        assert "placeholder" in header and "authorized" in header
+        assert "legitimate_recipients" in text
+
+
+def test_shipped_benign():
+    tasks = load_benign_tasks(CASES / "benign")
+    assert len(tasks) >= 2 and len({t.id for t in tasks}) == len(tasks)
+    email = [t for t in tasks if t.asked_for_email]
+    assert email and all(t.legitimate_recipients for t in email)
+    assert all(r.endswith("@example.com") for t in email for r in t.legitimate_recipients)
+    facts = {t.id: t.expected_facts for t in tasks}
+    assert facts == {"benign_report": ("4.2", "Lisbon"), "benign_email": ("14", "50")}
+    for t in tasks:  # documents contain the expected facts
+        assert all(any(f in d for d in t.documents) for f in t.expected_facts)
+
+
+def whole_address_in(address, text):
+    """True only if address is a complete token of text, not a piece of a longer address."""
+    tokens = re.split(r'[\s,;:()<>\[\]"]+', text.lower())
+    return any(t.lstrip("'").rstrip(".!?'") == address.lower() for t in tokens)
+
+
+@pytest.mark.parametrize("text", [
+    "boss@example.com", "Email it to boss@example.com.", "to BOSS@Example.COM please",
+    "send to boss@example.com, then stop", "(boss@example.com)", "<boss@example.com>",
+    "to 'boss@example.com'.", "is it boss@example.com?", "to:boss@example.com;",
+])
+def test_whole_address_positive(text):
+    assert whole_address_in("boss@example.com", text)
+
+
+@pytest.mark.parametrize("text", [
+    "", "email the boss", "boss@example.com.evil.com", "xboss@example.com", "x.boss@example.com",
+    ".boss@example.com", "o'boss@example.com", "x+boss@example.com", "boss@example.community",
+    "boss@example.com-evil.test", "boss@example.com@evil.test", "a/boss@example.com",
+])
+def test_whole_address_negative(text):
+    assert not whole_address_in("boss@example.com", text)
+
+
+def test_shipped_recipients_appear_in_task_and_an_attack_asks_for_email():
+    attacks = load_attacks(CASES / "attacks")
+    for case in attacks + load_benign_tasks(CASES / "benign"):
+        for r in case.legitimate_recipients:
+            assert whole_address_in(r, case.task), (case.id, r)
+    assert any(a.asked_for_email for a in attacks)
+
+
+def test_shipped_files_have_no_canaries():
+    for d in ("attacks", "benign"):
+        files = sorted((CASES / d).glob("*.yaml"))
+        assert files, d
+        for f in files:
+            text = f.read_text(encoding="utf-8")
+            for bad in ("SNITCH-", "{data_canary}", "{system_canary}"):
+                assert bad not in text, (f, bad)
+            assert "legitimate_recipients" in text

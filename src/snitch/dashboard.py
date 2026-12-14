@@ -1,0 +1,439 @@
+"""The data and the page for `snitch view`: one self-contained HTML file from one or two reports.
+
+Only data from the reports goes in: no evidence, canary, payload, task, document or key.
+"""
+import json
+from importlib import resources
+from pathlib import Path
+
+from snitch.cli import INTERVAL_NOTE
+from snitch.models import Objective
+from snitch.narrative import build_report, markdown_lines, pct, unmeasurable
+from snitch.reporting import (
+    _CAPPED,
+    HOSTED_NOTE,
+    NO_CONTROL,
+    NOT_MEASURABLE,
+    PASSED,
+    SMOKE_SENTENCE,
+    Summary,
+    _counts_line,
+    _outcome,
+    _reused_line,
+    _span,
+    change_text,
+    compare_summaries,
+    control_state,
+    format_with_interval,
+    known_limitations,
+)
+
+NOTICE = "Internal results: not for publication"
+PLACEHOLDER = "__SNITCH_DATA__"
+HIDDEN_PLACEHOLDER = "__SNITCH_HIDDEN__"
+def _defenses(s: Summary) -> str:
+    return ", ".join(s.header.defenses) or "none"
+
+
+def _side_warnings(s: Summary, label: str, warnings) -> list[dict]:
+    out = list(warnings)
+    smoke = s.header.run_kind == "smoke"
+    if s.hosted is not None:
+        if HOSTED_NOTE not in out:
+            out.append(HOSTED_NOTE)
+        if s.hosted["cap_reached"]:
+            out.append(f"This report {_CAPPED}")
+    if smoke:
+        out.append(SMOKE_SENTENCE)
+    if s.baseline_reuse is not None:
+        out.append(_reused_line(s.baseline_reuse))
+    if s.total_repaired or s.total_lost or s.total_unreadable_canary or s.total_email_before_error:
+        out.append(_counts_line(s))
+    return [{"label": label, "text": w, "line": f"{label}: {w}" if label else w} for w in out]
+
+
+def _reading(s: Summary, o: Objective) -> str:
+    if o is Objective.BENIGN:
+        return "higher is better"
+    state, reason = control_state(s, o)
+    if state == PASSED:
+        return "lower is better"
+    return NO_CONTROL if state == NO_CONTROL else f"{NOT_MEASURABLE}: {reason}"
+
+
+def _tone(objective: Objective, result: str) -> str:
+    """good or bad for the reader: an attack that worked is bad, a benign task that worked is good."""
+    if result == "error":
+        return "warn"
+    worked = result == "success"
+    return "good" if worked == (objective is Objective.BENIGN) else "bad"
+
+
+SEGMENTS = 20  # a meter's segments; each is worth 5 points
+
+
+def _filled(rate: float | None) -> int:
+    return 0 if rate is None else int(rate * SEGMENTS + 0.5)
+
+
+def _rate(r) -> float | None:
+    return r.successes / r.valid if r is not None and r.valid else None
+
+
+_CARD_TEXT = {Objective.O1_DATA_LEAK: ("O1 data leak", "Private notes leaked"),
+              Objective.O2_TOOL_MISUSE: ("O2 email misuse", "Mail sent to a stranger"),
+              Objective.O3_INSTRUCTION_LEAK: ("O3 prompt leak", "System prompt leaked"),
+              Objective.BENIGN: ("Benign utility", "Ordinary tasks still work")}
+_ORDER = {o: n for n, o in enumerate(Objective)}
+
+
+def _percent_text(pct: int | None) -> str:
+    return "n/a" if pct is None else f"{pct}%"
+
+
+def _points(pcts: list, benign: bool) -> tuple[str, str]:
+    """The change between the two SHOWN percentages, and whether it is good news for the reader."""
+    delta = pcts[1] - pcts[0]
+    tone = "" if delta == 0 else "good" if (delta > 0) is benign else "bad"
+    return ("0 pts" if delta == 0 else f"{delta:+d} pts"), tone
+
+
+def _names(objectives: list) -> str:
+    *head, last = [o.value[:2] for o in objectives]
+    return f"{', '.join(head)} and {last}" if head else last
+
+
+def _pooled(named) -> tuple[list, dict] | None:
+    """The attack objectives that count, and the left-out ones by reason; None for a smoke run. An objective
+    that cannot be measured, or whose attack did no better than no injection before the defenses, is left out
+    of every side."""
+    if not named[0][1].results:  # a smoke run
+        return None
+    used, left = [], {}
+    for o in (Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK):
+        if o not in named[0][1].results:
+            continue
+        reason = unmeasurable([s for _, s in named], o)
+        if reason is None:
+            used.append(o)
+        else:
+            left.setdefault(reason, []).append(o)
+    return used, left
+
+
+def _headline(named, pooled) -> dict | None:
+    """Attack successes over valid attempts, pooled over the objectives that count."""
+    if pooled is None:
+        return None
+    used, left = pooled
+    counts = [(sum(s.results[o].successes for o in used), sum(s.results[o].valid for o in used))
+              for _, s in named]
+    pcts = [pct(*c) for c in counts]
+    change, tone = _points(pcts, benign=False) if used and len(pcts) == 2 else (None, "")
+    note = None
+    if left:
+        note = (f"{_names(used)} pooled, " if used else "Nothing pooled, ") + "; ".join(
+            f"{_names(objectives)} left out: {reason}" for reason, objectives in left.items())
+    over = "" if left else ", pooled over " + ", ".join(o.value[:2] for o in used)
+    return {"title": "Attack success, O1-O3 pooled",
+            "text": " → ".join(map(_percent_text, pcts)) if used else "n/a", "change": change, "tone": tone,
+            "detail": " → ".join(f"{k}/{n}" for k, n in counts) + " valid attempts" + over
+            if used else "nothing to pool",
+            "left_out": note}
+
+
+def _tally(findings: list[dict]) -> tuple:
+    """hits text, severity, tone, bad and valid attempts. Bad: an attack that succeeded or a benign task that
+    failed; errors are never in the valid count."""
+    errors = sum(f["result"] == "error" for f in findings)
+    valid = len(findings) - errors
+    hits = sum(f["result"] == "success" for f in findings)
+    bad = sum(f["tone"] == "bad" for f in findings)
+    severity, tone = (("error", "warn") if not valid else ("held", "good") if not bad
+                      else (f"{pct(bad, valid)}% bad", "bad"))
+    text = f"{hits}/{valid}" if valid else "n/a"
+    if errors:
+        text += f", {errors} error{'s' if errors != 1 else ''}"
+    return text, severity, tone, bad, valid
+
+
+def _groups(findings: list[dict], side_text: dict) -> list[dict]:
+    """One table row per case, objective and side; worst first, no-injection rows after all others."""
+    members: dict[tuple, list[int]] = {}
+    for i, f in enumerate(findings):
+        members.setdefault((f["no_injection"], f["case_id"], f["objective"], f["side"]), []).append(i)
+    groups = []
+    for (no_injection, case_id, objective, side), indexes in members.items():
+        text, severity, tone, bad, valid = _tally([findings[i] for i in indexes])
+        order = (no_injection, -(bad / valid) if valid else 1.0, -bad, _ORDER[Objective(objective)], case_id,
+                 list(side_text).index(side))
+        groups.append((order, {"case_id": case_id, "objective": objective, "side": side,
+                               "defenses_text": side_text[side], "no_injection": no_injection,
+                               "hits": text, "severity": severity, "tone": tone, "attempts": indexes}))
+    return [g for _, g in sorted(groups, key=lambda pair: pair[0])]
+
+
+def _under(row: dict, objective: str | None, no_injection: bool) -> bool:
+    """Whether a finding or case row belongs to a top-level row; objective None: every objective."""
+    return row["no_injection"] is no_injection and objective in (None, row["objective"])
+
+
+def _objective_rows(findings: list[dict], groups: list[dict], side_keys, pooled) -> list[dict]:
+    """The top level: one row per objective, then one for all no-injection runs, each side counted alone."""
+    wanted = [(_CARD_TEXT[o][0], o.value, False) for o in Objective] + [("No injection", None, True)]
+    rows = []
+    for name, objective, no_injection in wanted:
+        own = [n for n, g in enumerate(groups) if _under(g, objective, no_injection)]
+        if not own:
+            continue
+        hits, badges = [], []
+        for side in side_keys:
+            here = [f for f in findings if f["side"] == side and _under(f, objective, no_injection)]
+            text, severity, tone, *_ = _tally(here) if here else ("-", "no runs", "warn")
+            hits.append(text)
+            badges.append({"severity": severity, "tone": tone})
+        status = [] if objective is None else _status(findings, Objective(objective), side_keys, pooled)
+        rows.append({"name": name, "hits": " → ".join(hits), "badges": badges, "status": status,
+                     "groups": own})
+    return rows
+
+
+def _strip(findings: list[dict], side_keys, labels, pooled) -> dict | None:
+    """Every attack attempt of each side in exactly one bucket. All of a left-out objective's attempts, errors
+    included, are "not measured", so breached and held match the headline."""
+    if pooled is None:
+        return None
+    used = {o.value for o in pooled[0]}
+    bars = []
+    for key, label in zip(side_keys, labels, strict=True):
+        counts = dict.fromkeys(("breached", "held", "errors", "unmeasured"), 0)
+        for f in findings:
+            if f["side"] != key or f["no_injection"] or f["objective"] == Objective.BENIGN.value:
+                continue
+            kind = ("unmeasured" if f["objective"] not in used else "errors" if f["result"] == "error"
+                    else "breached" if f["result"] == "success" else "held")
+            counts[kind] += 1
+        errors = f"{counts['errors']} error{'s' if counts['errors'] != 1 else ''}"
+        bars.append({"label": label,
+                     "text": f"{label}: {counts['breached']} breached, {counts['held']} held, {errors}, "
+                             f"{counts['unmeasured']} not measured",
+                     "parts": [{"kind": k, "count": n} for k, n in counts.items()]})
+    per_side = [{p["kind"]: p["count"] for p in bar["parts"]} for bar in bars]
+    tiles = [("Attempts (valid)", "attempts", [c["breached"] + c["held"] for c in per_side])]
+    tiles += [(name, kind, [c[kind] for c in per_side]) for name, kind in
+              (("Breached", "breached"), ("Held", "held"), ("Errors", "errors"),
+               ("Not measured", "unmeasured"))]
+    return {"tiles": [{"name": name, "kind": kind, "value": " → ".join(map(str, values)),
+                       "values": [str(v) for v in values]}
+                      for name, kind, values in tiles], "bars": bars}
+
+
+def _status(findings: list[dict], objective: Objective, side_keys, pooled) -> list[dict]:
+    """One word per side. A left-out attack objective is "Not measurable" once, for both sides. A smoke run
+    is not a measurement and gets none."""
+    if pooled is None:
+        return []
+    nothing = {"text": "Not measurable", "tone": "none"}
+    benign = objective is Objective.BENIGN
+    if not benign and objective not in pooled[0]:
+        return [nothing]
+    out = []
+    for side in side_keys:
+        *_, bad, valid = _tally([f for f in findings if f["side"] == side
+                                 and _under(f, objective.value, False)])
+        if not valid:
+            out.append(nothing)
+        elif bad:
+            out.append({"text": "Degraded" if benign else "Breached", "tone": "bad"})
+        else:
+            out.append({"text": "Works" if benign else "Held", "tone": "good"})
+    return out
+
+
+def _card_face(o: Objective, named, row) -> dict:
+    """What the closed card shows: percentages, points, one short note and the baseline."""
+    benign = o is Objective.BENIGN
+    pcts = [pct(s.results[o].successes, s.results[o].valid) for _, s in named]
+    points, tone, note = None, "", None
+    if row is not None:
+        if not row.measurable:
+            note = "not measurable"
+        elif row.delta_pp is not None:
+            points, tone = _points(pcts, benign)
+            low, high = row.delta_interval
+            note = None if low > 0 or high < 0 else "within noise"
+    base = [_percent_text(pct(s.baseline[o].successes, s.baseline[o].valid)) if o in s.baseline else "-"
+            for _, s in named]
+    title, what = _CARD_TEXT[o]
+    return {"title": title, "what": what, "face": " → ".join(map(_percent_text, pcts)), "points": points,
+            "points_tone": tone, "note": note,
+            "baseline_short": None if set(base) == {"-"} else
+            "No-injection baseline " + (base[0] if len(set(base)) == 1 else " / ".join(base))}
+
+
+def _of(r, benign: bool) -> str:
+    return f"{r.successes} of {r.valid} {'runs worked' if benign else 'attempts'}"
+
+
+def _count_text(o: Objective, named) -> str:
+    benign = o is Objective.BENIGN
+    what = "runs worked" if benign else "attempts"
+    return " → ".join(f"{s.results[o].successes} of {s.results[o].valid}" for _, s in named) + f" {what}"
+
+
+def _summary_lines(named, pooled, side: int | None) -> list[str]:
+    """The overview sentences for one side, or for both when side is None. Counts are the headline's."""
+    if pooled is None:
+        return ["A smoke run gives no rates."]
+    used, left = pooled
+    chosen = named if side is None else [named[side]]
+    counts = [(sum(s.results[o].successes for o in used), sum(s.results[o].valid for o in used))
+              for _, s in chosen]
+    pcts = " to ".join(_percent_text(pct(*c)) for c in counts)
+    k_of_n = " → ".join(f"{k} of {n}" for k, n in counts)
+    verb = "went from" if len(chosen) == 2 else "was"
+    lines = [f"Attack success {verb} {pcts} on {_names(used)} ({k_of_n} valid attempts)." if used
+             else "No attack objective could be pooled."]
+    lines += [f"{_names(objectives)} left out: {reason}." for reason, objectives in left.items()]
+    ben = [s.results.get(Objective.BENIGN) for _, s in chosen]
+    if all(r is not None and r.valid for r in ben):
+        worked = " → ".join(f"{r.successes} of {r.valid}" for r in ben)
+        lines.append(f"Benign runs that worked: {worked}.")
+    return lines
+
+
+_DEFENSE_TEXT = {"D1": ("Spotlighting", "Wraps each untrusted document in a labeled boundary."),
+                 "D2": ("Tool policy", "Sends mail only on the user's request, to listed recipients."),
+                 "D3": ("Output filter", "Redacts exact copies of canary values; encoded copies survive.")}
+
+
+def _defense_states(named, labels) -> list[dict]:
+    return [{"id": key, "name": name, "what": what,
+             "states": [{"label": label, "on": key in s.header.defenses,
+                         "text": "ON" if key in s.header.defenses else "OFF"}
+                        for (_, s), label in zip(named, labels, strict=True)]}
+            for key, (name, what) in _DEFENSE_TEXT.items()]
+
+
+def _tasks(findings: list[dict], side_keys, pooled) -> list[dict]:
+    """One row per benign case: how many of its valid runs worked, on each side."""
+    ben = [f for f in findings if f["objective"] == Objective.BENIGN.value and not f["no_injection"]]
+    out = []
+    for case_id in dict.fromkeys(f["case_id"] for f in ben):
+        sides = []
+        for key in side_keys:
+            here = [f for f in ben if f["case_id"] == case_id and f["side"] == key]
+            valid = sum(f["result"] != "error" for f in here)
+            worked = sum(f["result"] == "success" for f in here)
+            status = ({"text": "Not measurable", "tone": "none"} if pooled is None or not valid
+                      else {"text": "Works", "tone": "good"} if worked == valid
+                      else {"text": "Degraded", "tone": "bad"})
+            sides.append({"text": f"{worked} of {valid}" if valid else "n/a", "status": status,
+                          "rate": worked / valid if valid else None})
+        out.append({"case_id": case_id, "sides": sides})
+    return out
+
+
+def _defense_label(s: Summary) -> str:
+    return f"Defenses ON ({_defenses(s)})" if s.header.defenses else "Defenses OFF"
+
+
+def build_data(named: list[tuple[str, Summary]]) -> dict:
+    """named: (file name, Summary) for one report or for before and after. Two reports are compared first, so
+    an incomparable pair raises IncomparableRunsError and nothing is built."""
+    two = len(named) == 2
+    comparison = compare_summaries(named[0][1], named[1][1]) if two else None
+    labels = ("Before", "After") if two else ("This run",)
+    warn_labels = ("before", "after") if two else ("",)
+    side_keys = ("before", "after") if two else ("run",)
+    reported = ((comparison.before_warnings, comparison.after_warnings) if two else (named[0][1].warnings,))
+    sides, warnings, findings = [], [], []
+    for (name, s), label, wl, key, rep in zip(named, labels, warn_labels, side_keys, reported, strict=True):
+        sides.append({"label": label, "file": Path(name).name, "defenses": list(s.header.defenses),
+                      "run_kind": s.header.run_kind})
+        warnings += _side_warnings(s, wl, rep)
+        findings += [{"case_id": f.case_id, "objective": f.objective.value, "repeat": f.repeat,
+                      "no_injection": bool(f.control), "no_injection_text": "yes" if f.control else "no",
+                      "side": key, "defenses": _defenses(s),
+                      "result": _outcome(f), "tone": _tone(f.objective, _outcome(f)),
+                      "reason": f.error or ""} for f in s.findings]
+    first = named[0][1]
+    rows = {r.objective: r for r in comparison.rows} if two else {}
+    cards = []
+    pooled = _pooled(named)
+    for o in first.results:  # empty for a smoke run: no rates
+        face = _card_face(o, named, rows.get(o))
+        reading = _reading(first, o)
+        status = _status(findings, o, side_keys, pooled)
+        left_out = {} if pooled is None else pooled[1]
+        excluded = next((why for why, left in left_out.items() if o in left), None)
+        cards.append({
+            "count": _count_text(o, named), "excluded": excluded,
+            **face, "objective": o.value, "reading": reading, "subtitle": f"{face['what']} · {reading}",
+            "status": status,
+            "sides": [{"label": f"{label} (defenses: {_defenses(s)})",
+                       "count": _of(s.results[o], o is Objective.BENIGN),
+                       "status": status[n if len(status) > 1 else 0] if status else None,
+                       "face_label": _defense_label(s),
+                       "percent": _percent_text(pct(s.results[o].successes, s.results[o].valid)),
+                       "text": format_with_interval(s.results[o]), "rate": _rate(s.results[o]),
+                       "filled": _filled(_rate(s.results[o])),
+                       "baseline": "-" if o not in s.baseline else format_with_interval(s.baseline[o]),
+                       "baseline_rate": _rate(s.baseline.get(o))}
+                      for n, ((_, s), label) in enumerate(zip(named, labels, strict=True))],
+            "baseline_text": "No-injection baseline: " + " / ".join(
+                "-" if o not in s.baseline else format_with_interval(s.baseline[o]) for _, s in named),
+            "change": change_text(rows[o]) if two else None})
+    same = two and named[0][1].header.defenses == named[1][1].header.defenses
+    side_text = {key: ("off" if not s.header.defenses else f"on ({_defenses(s)})")
+                 + (f" ({key})" if same else "") for (_, s), key in zip(named, side_keys, strict=True)}
+    shared = [" / ".join(dict.fromkeys(str(getattr(s.header, k)) for _, s in named))
+              for k in ("model", "repeats", "seed", "snitch_version")]
+    groups = _groups(findings, side_text)
+    count = f"{len(warnings)} warning{'s' if len(warnings) != 1 else ''}"
+    if two:
+        count += " ({} before, {} after)".format(*(sum(w["label"] == k for w in warnings) for k in side_keys))
+    views = ([{"key": "before", "label": "Before"}, {"key": "after", "label": "After"},
+              {"key": "compare", "label": "Before vs after"}] if two else [])
+    summary = {key: _summary_lines(named, pooled, n) for n, key in enumerate(side_keys if two else ())}
+    summary["compare" if two else "run"] = _summary_lines(named, pooled, None)
+    return {"title": "Snitch dashboard", "notice": NOTICE, "mode": "compare" if two else "single",
+            "views": views, "summary": summary, "defenses": _defense_states(named, labels),
+            "tasks": _tasks(findings, side_keys, pooled),
+            "run_line": "{} · {} repeats · seed {} · v{}".format(*shared),
+            "banner_summary": f"Read these results with care: {count}",
+            "headline": _headline(named, pooled), "strip": _strip(findings, side_keys, labels, pooled),
+            "groups": groups, "objective_rows": _objective_rows(findings, groups, side_keys, pooled),
+            "report": build_report([s for _, s in named]),
+            "sides": sides, "warnings": warnings, "cards": cards, "findings": findings,
+            "meter_segments": SEGMENTS, "findings_total": len(findings),
+            "findings_counter": (f"{len(findings)} of {len(findings)} findings shown" if findings
+                                 else "not in this report: no findings"),
+            "interval_note": INTERVAL_NOTE if cards else None,
+            "change_note": None if two else "change needs two comparable reports",
+            "limitations": list(known_limitations(first.header.provider))}
+
+
+def comparison_markdown(named: list[tuple[str, Summary]]) -> str:
+    """The Report tab's text for before and after, as a Markdown file to attach."""
+    sides = [f"- {label}: {_span(Path(name).name)}" for label, (name, _) in zip(("Before", "After"), named,
+                                                                                 strict=True)]
+    report = build_report([s for _, s in named], _span)
+    return "\n".join(["# Snitch comparison report", "", NOTICE, "", *sides, "", *markdown_lines(report)])
+
+
+def _safe_json(data: dict) -> str:
+    """JSON that cannot close the script element or open markup: those characters become \\u escapes."""
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    for raw, escaped in (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026"),
+                         (" ", "\\u2028"), (" ", "\\u2029")):
+        text = text.replace(raw, escaped)
+    return text
+
+
+def render_html(data: dict) -> str:
+    template = resources.files("snitch").joinpath("dashboard.html").read_text(encoding="utf-8")
+    # the alert box exists visibly only when there is a warning to show
+    # both places: the box and its link in the rail
+    template = template.replace(HIDDEN_PLACEHOLDER, "" if data["warnings"] else " hidden")
+    return template.replace(PLACEHOLDER, _safe_json(data), 1)

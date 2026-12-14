@@ -1,0 +1,148 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Any permission not listed here is set to none.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Which test groups to run. Only test (git-hook) is ever left out, see the script.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.groups.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: groups
+        run: python3 .github/scripts/ci_groups.py
+
+  test:
+    name: test (${{ matrix.group }})
+    needs: changes
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      # One command per step, so every failure fails the job.
+      - run: python -m pip install -e ".[dev]"
+      - run: ruff check .
+      - run: python -m pytest -m "not slow" ${{ matrix.args }}
+
+  # The one test check to require: it fails unless every job above succeeded.
+  ci-passed:
+    needs: [changes, test]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - if: needs.changes.result != 'success' || needs.test.result != 'success'
+        run: exit 1
+      - run: echo passed
+
+  # Scans the full git history for secrets and fails on any finding.
+  secret-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # `shell: bash` runs with -eo pipefail; the default shell has no pipefail.
+      # The checksum is from the gitleaks/gitleaks v8.30.1 release; it is checked before unpacking.
+      - name: Install gitleaks
+        shell: bash
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+        run: |
+          set -u
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --proto '=https' --output "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "$GITLEAKS_SHA256  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" gitleaks
+      - name: Self-test, then scan the full history
+        shell: bash
+        run: |
+          set -u
+          log="$RUNNER_TEMP/scan.log"
+          # A config outside the checkout: no config file or variable can replace the default rules.
+          config="$RUNNER_TEMP/gitleaks-default.toml"
+          printf '[extend]\nuseDefault = true\n' > "$config"
+          # Both scans go through this function, so they use the same settings. Merge commits are
+          # diffed too, and --text stops a .gitattributes file from hiding a file as binary.
+          scan() {
+            "$RUNNER_TEMP/gitleaks" git --config "$config" --ignore-gitleaks-allow --redact=100 \
+              --exit-code 42 --no-banner --no-color --verbose \
+              --log-opts="--all --full-history --diff-merges=first-parent --text --no-textconv" \
+              "$1" 2>&1 | tee "$log"
+          }
+          # gitleaks can exit 0 after a git error, so also read its log.
+          examined() {
+            grep -Eq ' [1-9][0-9]* commits scanned\.' "$log"
+            if grep -q ' ERR ' "$log"; then
+              echo "gitleaks logged an error"
+              exit 1
+            fi
+          }
+
+          # Self-test: a fake token only in a merge commit, marked as allowed, in a file marked binary.
+          repo="$(mktemp -d "$RUNNER_TEMP/selftest.XXXXXX")"
+          g() {
+            git -C "$repo" -c user.name=selftest -c user.email=selftest@invalid \
+              -c commit.gpgsign=false "$@"
+          }
+          g init -q -b main
+          echo '* -diff' > "$repo/.gitattributes"
+          g add .gitattributes
+          g commit -qm base
+          g switch -qc side
+          g commit -qm side --allow-empty
+          g switch -q main
+          g merge -q --no-ff --no-commit side
+          body="$(head -c 1024 /dev/urandom | tr -dc 'A-Za-z0-9' | cut -c1-36)"
+          test "${#body}" -eq 36
+          printf 'gh%s_%s # gitleaks:allow\n' p "$body" > "$repo/fake.txt"
+          g add fake.txt
+          g commit -qm merge
+          status=0
+          scan "$repo" || status=$?
+          if [ "$status" -ne 42 ]; then
+            echo "self-test: expected exit 42 (leak found), got $status"
+            exit 1
+          fi
+          examined
+          if grep -qF "$body" "$log"; then
+            echo "self-test: the secret was not redacted"
+            exit 1
+          fi
+
+          # The real scan. gitleaks always reads a .gitleaksignore in the scanned folder.
+          test "$(git rev-parse --is-shallow-repository)" = false
+          test ! -e .gitleaksignore
+          scan .
+          examined

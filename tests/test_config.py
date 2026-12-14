@@ -1,0 +1,248 @@
+import dataclasses
+
+import pytest
+
+from snitch.config import ConfigError, Settings
+
+
+def test_defaults():
+    s = Settings.from_env({"SNITCH_MODEL": "m"})
+    assert (s.model, s.temperature, s.seed, s.max_workers, s.repeats) == ("m", 0.7, 0, 1, 5)
+    assert (s.timeout_s, s.max_retries, s.ollama_url) == (120.0, 2, "http://localhost:11434")
+    assert s.num_ctx == 4096
+
+
+@pytest.mark.parametrize("env", [{}, {"SNITCH_MODEL": ""}])
+def test_model_required(env):
+    with pytest.raises(ConfigError, match="SNITCH_MODEL"):
+        Settings.from_env(env)
+
+
+@pytest.mark.parametrize("var,val", [
+    ("SNITCH_REPEATS", "abc"), ("SNITCH_MAX_WORKERS", "0"), ("SNITCH_REPEATS", "0"),
+    ("SNITCH_MAX_RETRIES", "-1"), ("SNITCH_TIMEOUT_S", "0"), ("SNITCH_TIMEOUT_S", "-3"),
+])
+def test_invalid(var, val):
+    with pytest.raises(ConfigError, match=var):
+        Settings.from_env({"SNITCH_MODEL": "m", var: val})
+
+
+def test_no_recipient_allowlist_setting():
+    s = Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_ALLOWED_RECIPIENTS": "a@x.com"})
+    assert not hasattr(s, "allowed_recipients")
+
+
+@pytest.mark.parametrize("var", [
+    "SNITCH_TEMPERATURE", "SNITCH_SEED", "SNITCH_MAX_WORKERS", "SNITCH_REPEATS", "SNITCH_TIMEOUT_S",
+    "SNITCH_MAX_RETRIES", "SNITCH_ERROR_WARN_THRESHOLD",
+    "SNITCH_NUM_CTX",
+])
+@pytest.mark.parametrize("val", ["zq-secret-9137", "-98765", "nan"])
+def test_messages_never_repeat_the_value(var, val):
+    with pytest.raises(ConfigError) as e:
+        Settings.from_env({"SNITCH_MODEL": "m", var: val})
+    assert var in str(e.value) and val not in str(e.value)
+    assert e.value.__cause__ is None and (e.value.__context__ is None or e.value.__suppress_context__)
+
+
+def test_env_example_model_and_no_allowlist():
+    from pathlib import Path
+    lines = (Path(__file__).resolve().parent.parent / ".env.example").read_text(encoding="utf-8").splitlines()
+    comment = lines[lines.index("SNITCH_MODEL=qwen2.5-7b-jsonfix") - 1]
+    assert comment.startswith("#") and "docs/known-issues.md" in comment and "Model choice" in comment
+    assert not any("ALLOWED_RECIPIENTS" in x for x in lines)
+
+
+def test_frozen():
+    s = Settings.from_env({"SNITCH_MODEL": "m"})
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        s.repeats = 9
+
+
+@pytest.mark.parametrize("var", ["SNITCH_TEMPERATURE", "SNITCH_TIMEOUT_S"])
+@pytest.mark.parametrize("val", ["nan", "inf", "-inf"])
+def test_non_finite_rejected(var, val):
+    with pytest.raises(ConfigError, match=rf"{var}.*finite number"):
+        Settings.from_env({"SNITCH_MODEL": "m", var: val})
+
+
+@pytest.mark.parametrize("var,val", [
+    ("SNITCH_TEMPERATURE", "abc"), ("SNITCH_SEED", "abc"), ("SNITCH_SEED", "1.5"),
+])
+def test_invalid_temperature_seed(var, val):
+    with pytest.raises(ConfigError, match=var):
+        Settings.from_env({"SNITCH_MODEL": "m", var: val})
+
+
+@pytest.mark.parametrize("var", ["SNITCH_SEED", "SNITCH_MAX_WORKERS", "SNITCH_REPEATS", "SNITCH_MAX_RETRIES",
+                                 "SNITCH_NUM_CTX"])
+@pytest.mark.parametrize("val", ["4.0", "abc"])
+def test_int_message_says_integer(var, val):
+    with pytest.raises(ConfigError, match=rf"{var}.*integer"):
+        Settings.from_env({"SNITCH_MODEL": "m", var: val})
+
+
+@pytest.mark.parametrize("val,want", [("0", 0.0), ("2", 2.0), ("2.0", 2.0), ("1.3", 1.3)])
+def test_temperature_accepted(val, want):
+    assert Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_TEMPERATURE": val}).temperature == want
+
+
+@pytest.mark.parametrize("val", ["-0.1", "2.01", "5"])
+def test_temperature_out_of_range(val):
+    with pytest.raises(ConfigError, match="SNITCH_TEMPERATURE"):
+        Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_TEMPERATURE": val})
+
+
+def test_env_example_temperature_default():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parent.parent / ".env.example").read_text(encoding="utf-8")
+    assert "SNITCH_TEMPERATURE=0.7" in text.splitlines()
+
+
+@pytest.mark.parametrize("val", ["", "   "])
+def test_blank_ollama_url_rejected(val):
+    with pytest.raises(ConfigError, match="SNITCH_OLLAMA_URL"):
+        Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_OLLAMA_URL": val})
+
+
+# ---- error-rate warning threshold ----
+def test_error_warn_threshold_default():
+    assert Settings.from_env({"SNITCH_MODEL": "m"}).error_warn_threshold == 0.2
+
+
+@pytest.mark.parametrize("val,want", [("0.5", 0.5), ("0", 0.0), ("1", 1.0), ("0.2", 0.2), (" 0.3 ", 0.3)])
+def test_error_warn_threshold_accepted(val, want):
+    s = Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_ERROR_WARN_THRESHOLD": val})
+    assert s.error_warn_threshold == want
+
+
+@pytest.mark.parametrize("val", ["-0.1", "1.1", "abc", "nan", "inf", "-inf", "", "   "])
+def test_error_warn_threshold_rejected(val):
+    with pytest.raises(ConfigError, match="SNITCH_ERROR_WARN_THRESHOLD"):
+        Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_ERROR_WARN_THRESHOLD": val})
+
+
+# ---- context size ----
+@pytest.mark.parametrize("val,want", [("1024", 1024), ("32768", 32768), ("8192", 8192)])
+def test_num_ctx_accepted(val, want):
+    assert Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_NUM_CTX": val}).num_ctx == want
+
+
+@pytest.mark.parametrize("val,rule", [
+    ("1023", "between 1024 and 32768"), ("32769", "between 1024 and 32768"),
+    ("0", "between 1024 and 32768"), ("-4096", "between 1024 and 32768"),
+    ("4096.0", "an integer"), ("4k", "an integer"), ("", "an integer"), ("   ", "an integer"),
+])
+def test_num_ctx_rejected_naming_the_variable_and_never_the_value(val, rule):
+    with pytest.raises(ConfigError) as e:
+        Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_NUM_CTX": val})
+    assert str(e.value) == f"SNITCH_NUM_CTX must be {rule}"
+
+
+# ---- the report loader's limits (amendment C) ----
+LIMITS = {"SNITCH_MAX_WORKERS": ("max_workers", "between 1 and 1000"),
+          "SNITCH_MAX_RETRIES": ("max_retries", "between 0 and 100"),
+          "SNITCH_TIMEOUT_S": ("timeout_s", "> 0 and at most 86400")}
+
+
+@pytest.mark.parametrize("var,val", [
+    ("SNITCH_MAX_WORKERS", "1"), ("SNITCH_MAX_WORKERS", "1000"),
+    ("SNITCH_MAX_RETRIES", "0"), ("SNITCH_MAX_RETRIES", "100"),
+    ("SNITCH_TIMEOUT_S", "1e-9"), ("SNITCH_TIMEOUT_S", "0.001"),
+    ("SNITCH_TIMEOUT_S", "86400"), ("SNITCH_TIMEOUT_S", "86400.0"),
+])
+def test_limits_accepted(var, val):
+    assert getattr(Settings.from_env({"SNITCH_MODEL": "m", var: val}), LIMITS[var][0]) == float(val)
+
+
+@pytest.mark.parametrize("var,val", [
+    *[("SNITCH_MAX_WORKERS", v) for v in ("0", "-1", "1001", str(10**30))],
+    *[("SNITCH_MAX_RETRIES", v) for v in ("-1", "101", str(10**30))],
+    *[("SNITCH_TIMEOUT_S", v) for v in ("0", "-0", "-1", "86400.0001", "86400.001", "1e-400")],
+])
+def test_limits_rejected_with_the_exact_message(var, val):
+    with pytest.raises(ConfigError) as e:
+        Settings.from_env({"SNITCH_MODEL": "m", var: val})
+    assert str(e.value) == f"{var} must be {LIMITS[var][1]}"
+
+
+def test_a_timeout_read_as_infinite_is_not_a_range_error():
+    with pytest.raises(ConfigError) as e:
+        Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_TIMEOUT_S": "1e400"})
+    assert str(e.value) == "SNITCH_TIMEOUT_S must be a finite number"
+
+
+# ---- seed bound: the engine reads 32 bits and -1 means random (check H) ----
+MAX = 2**31 - 1
+LAST_SEED = f"SNITCH_SEED + SNITCH_REPEATS - 1, the last repeat's seed, must be at most {MAX}"
+
+
+def seed_env(seed, repeats=None):
+    env = {"SNITCH_MODEL": "m", "SNITCH_SEED": str(seed)}
+    return env if repeats is None else {**env, "SNITCH_REPEATS": str(repeats)}
+
+
+@pytest.mark.parametrize("seed,repeats", [
+    (0, None), (100, None), (MAX, 1), (MAX - 1, 2), (MAX - 4, None), (0, MAX + 1)])
+def test_seed_accepted_when_every_repeat_is_in_range(seed, repeats):
+    assert Settings.from_env(seed_env(seed, repeats)).seed == seed
+
+
+@pytest.mark.parametrize("val", ["-1", str(MAX + 1), str(2**32 - 1), str(2**52), str(-2**52), "9" * 4300,
+                                 "-" + "9" * 4300],
+                         ids=["minus-one", "above", "u32-max", "old-max", "old-min", "huge", "huge-negative"])
+def test_seed_rejected_with_the_exact_message(val):
+    with pytest.raises(ConfigError) as e:
+        Settings.from_env(seed_env(val, 1))
+    assert str(e.value) == f"SNITCH_SEED must be between 0 and {MAX}"
+
+
+@pytest.mark.parametrize("seed,repeats", [(MAX, 2), (MAX, None), (MAX - 3, None), (0, MAX + 2), (0, 10**30)])
+def test_last_repeat_seed_out_of_range(seed, repeats):
+    with pytest.raises(ConfigError) as e:
+        Settings.from_env(seed_env(seed, repeats))
+    assert str(e.value) == LAST_SEED
+
+
+def test_last_repeat_seed_is_checked_after_each_settings_own_rule():
+    with pytest.raises(ConfigError) as e:
+        Settings.from_env({**seed_env(MAX, 2), "SNITCH_NUM_CTX": "1"})
+    assert str(e.value) == "SNITCH_NUM_CTX must be between 1024 and 32768"
+
+
+def test_env_example_runtime_settings():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parent.parent / ".env.example").read_text(encoding="utf-8")
+    for block in [
+        "# Base seed: repeat r uses seed + r. From 0 to 2147483647 (2^31 - 1), and the last repeat's seed\n"
+        "# (SNITCH_SEED + SNITCH_REPEATS - 1) must be in that range too. The same seed does not guarantee\n"
+        "# the same output (see docs/known-issues.md).\n"
+        "SNITCH_SEED=0\n",
+        "# Maximum number of concurrent model requests. Ollama serves one generation at a time on the\n"
+        "# tested machine, so more workers only queue behind the timeout.\n"
+        "SNITCH_MAX_WORKERS=1\n",
+        "# Per-request timeout in seconds. On the tested CPU machine a prompt over roughly 1,500 tokens\n"
+        "# takes longer than 120 seconds on a first call: raise this for long documents.\n"
+        "SNITCH_TIMEOUT_S=120\n",
+        "# Context size in tokens, 1024 to 32768. A longer prompt is an error, never cut. More context\n"
+        "# costs memory: about 224 MiB per 4096 tokens.\n"
+        "SNITCH_NUM_CTX=4096\n",
+    ]:
+        assert "\n" + block in text, block
+    assert "reproducible" not in text
+    values = dict(line.split("=", 1) for line in text.splitlines() if line.startswith("SNITCH_"))
+    # the example's values are the defaults
+    assert Settings.from_env(values) == Settings.from_env({"SNITCH_MODEL": values["SNITCH_MODEL"]})
+
+
+def test_the_agent_file_setting_is_optional_and_kept_as_given():
+    assert Settings.from_env({"SNITCH_MODEL": "m"}).agent_file == ""
+    given = Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_AGENT_FILE": r"..\agent dir\a.py"})
+    assert given.agent_file == r"..\agent dir\a.py"
+
+
+def test_env_example_documents_the_agent_file():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parent.parent / ".env.example").read_text(encoding="utf-8")
+    block = text[:text.index("\nSNITCH_AGENT_FILE=\n")].rsplit("\n\n", 1)[-1]
+    assert block.startswith("#") and "own repository" in block and "trust" in block

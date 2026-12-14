@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snitch"
+version = "0.1.12"
+requires-python = ">=3.12"
+dependencies = ["pyyaml"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-xdist", "ruff==0.17.6"]
+
+[project.scripts]
+snitch = "snitch.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+snitch = ["cases/**/*.yaml", "target_app/**/*.md", "dashboard.html"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: slow tests, deselected by default; run with -m slow",
+    "hook: hook and repo-config tests, deselected by default; run with -m hook",
+]
+addopts = "-m 'not slow and not hook'"
