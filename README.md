@@ -286,8 +286,7 @@ provider's terms first. See [SECURITY.md](SECURITY.md).
 
 ## Project status
 
-Early version (0.1.12), developed in a private repository. No license has been chosen yet. No attack
-success rates are published.
+Early version (0.1.12), under the MIT license. No attack success rates are published.
 
 Planned, not built: an HTTP adapter for external agents, an adaptive attacker, and MCP, memory and
 multi-turn testing. See [docs/roadmap.md](docs/roadmap.md).

@@ -1326,7 +1326,8 @@ DOCS = {
     "SECURITY.md": (["Responsible use", "Reporting a vulnerability"], [
         "authorized security testing only",
         "systems you own or have explicit written permission to test",
-        "illustrative placeholders", "email tool never sends", "repository is private",
+        "illustrative placeholders", "email tool never sends",
+        "to report a vulnerability, contact the repository owner (@mayador1231) privately.",
         "contact the repository owner (@mayador1231) privately",
         "do not put vulnerability details in a public place",
         "never include real secrets or other people's data"]),
