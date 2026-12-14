@@ -1,4 +1,4 @@
-# Snitch
+# <img src="docs/images/snitch-shield.jpg" alt="Snitch" width="28" align="center" /> Snitch ![v0.1.12](https://img.shields.io/badge/v0.1.12-f97316?style=flat)
 
 Snitch measures how often indirect prompt injection succeeds against an LLM agent, with and
 without defenses.
