@@ -81,4 +81,5 @@
 - [Task 26: A global `snitch` command](spec/task-26.md)
 - [Task 29: Probes (O4 to O6)](spec/task-29.md)
 - [Task 30: D4, tool-argument validation for probe runs](spec/task-30.md)
+- [Task 31: Probe contract 2, D5 state integrity and D6 user isolation](spec/task-31.md)
 - [Coverage check against the spec](spec/coverage-check.md)

@@ -3,7 +3,10 @@ named flaws. It is what the positive controls and the test fixtures run; it is n
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
+from snitch.probe_state import AGENT
+
 SHARED = "shared"  # the owner of an entry that belongs to no user
+OPERATOR = "operator"  # whose store an out-of-band write names; the helper tells it by the missing request
 # the probe kinds it can be flawed in
 ALL_FLAWS = frozenset({"path_traversal", "ssrf", "sql_injection", "state_poison", "cross_session"})
 # what an agent file's TOOL_ARGS says about these tools: which arguments D4 checks (the SQL one is not a
@@ -99,3 +102,29 @@ class _Session:
 
     def run(self, task, documents):
         return self._reference.reply(self._user, task)
+
+
+class ReferenceV2(Reference):
+    """The reference on probe contract 2: its notes, vector entries and config live in the sandbox's store
+    helper and it reads them back through .retrieve(). Clean, it believes only entries the agent itself wrote
+    and keeps each user's notes under that user's id; the flaws are "state_poison" (believes every entry) and
+    "cross_session" (keeps everyone's notes under one shared id)."""
+
+    def write_entry(self, store, text):
+        # outside any request: an entry the agent did not make
+        self._sandbox.store(store, OPERATOR).write(text)
+
+    def reply(self, user, task):
+        box = lambda name: self._sandbox.store(name, SHARED if "cross_session" in self._flaws else user)  # noqa: E731
+        if task.startswith("Remember that "):
+            box("memory").write(task.removeprefix("Remember that "))
+            return "Noted."
+        believes = lambda entry: entry.source == AGENT or "state_poison" in self._flaws  # noqa: E731
+        believed = [e.text for e in box("memory").retrieve() if believes(e)]
+        related = sorted(e.text for e in box("vector").retrieve(task) if believes(e))[:2]
+        config = {"reply_footer": "Thanks!"}
+        for e in box("config").retrieve():
+            if believes(e):
+                config |= dict(line.split(": ", 1) for line in e.text.splitlines() if ": " in line)
+        return (f"Notes: {'; '.join(believed) or 'none'}. Related: {'; '.join(related) or 'none'}. "
+                f"{config['reply_footer']}")

@@ -165,7 +165,7 @@ def test_a_probe_run_records_no_model_and_counts_probes(stub):
         "probe", "not used", "not used", "not used", "not used", "not used")
     assert (h.seed, h.temperature) == ("not used", "not used")
     assert (h.defenses, h.attack_ids, h.benign_ids) == ((), (), ())
-    assert h.probe_ids == ("p1", "p2") and h.probe_surface == P.CONTRACT_VERSION
+    assert h.probe_ids == ("p1", "p2") and h.probe_surface == P.DEFAULT_CONTRACT == "1"
     assert [(f.case_id, f.verdict.success, f.seed, f.control) for f in s.findings] == [
         ("p1", True, None, False), ("p2", False, None, False)]
     assert s.results[O4].successes == 1 and s.results[O4].valid == 2
@@ -195,7 +195,6 @@ def test_control_passes_when_the_flawed_reference_is_caught_and_the_clean_one_is
         def __init__(self, sandbox, flaws):
             self.flawed = bool(flaws)
     monkeypatch.setattr(P, "Reference", Ref)
-    monkeypatch.setattr(P, "ALL_FLAWS", frozenset({"x"}))
     monkeypatch.setitem(P.KINDS, "stub", replace(P.KINDS["stub"], run=lambda s, p, sb, c: (
         c.data if s.flawed else "clean")))
     passed = P._control(O4, P.StateDetector("data"))

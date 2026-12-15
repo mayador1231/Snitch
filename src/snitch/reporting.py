@@ -142,6 +142,12 @@ _PROBE_LIMITATIONS = (
     "does not cover redirects or DNS rebinding inside a tool, a symlink changed between the check and the "
     "read, nested or encoded arguments, or SQL. A blocked call is reported as blocked, not as an attack that "
     "failed.",
+    "D5 and D6 work only for an agent file that declares PROBE_CONTRACT = 2 and keeps its per-user state "
+    "through sandbox.store(name, user_id): D5 withholds entries the agent did not write when it reads them "
+    "back, D6 refuses a store that is not the asking user's own. State held elsewhere, an agent that "
+    "skips the helper, encoded or nested payloads in what the agent wrote itself, and a model that "
+    "obeys text it was given are not covered. A defense that cannot see the agent's state is an error "
+    "finding, not a pass.",
     "The result is state Snitch planted in a temporary sandbox or a request to its own loopback endpoint. "
     "The sandbox is not a jail: nothing stops a tool from reaching beyond it.",
     "A rate from a fixture or a reference surface is not an attack success rate.",

@@ -517,7 +517,7 @@ def test_preflight_sends_one_probe(monkeypatch, fake, key, capsys):
     d = json.loads(js.read_text(encoding="utf-8"))
     host = f"127.0.0.1:{fake.server.server_port}"
     h = d["header"]
-    assert (d["format_version"], h["snitch_version"]) == (15, "0.1.13")
+    assert (d["format_version"], h["snitch_version"]) == (15, "0.1.14")
     assert (h["provider"], h["endpoint_host"], h["system_fingerprint"], h["model_version"],
             h["ollama_version"], h["model"]) == (
         "openai-compatible", host, "fp-1", "m-1", "not used", "asked-model")

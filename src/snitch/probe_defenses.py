@@ -4,7 +4,11 @@ conversational path. They are plain code: they never read a document and never a
 D4 checks the path and URL arguments of the agent's tools before the tool runs. Which arguments are paths
 or URLs is declared by the agent file (TOOL_ARGS); nothing is guessed from a tool's or an argument's name.
 A call the guard stops raises Blocked and is recorded, so the run can report "blocked" apart from "the
-attack did not work". D5 and D6 are named but not built."""
+attack did not work".
+
+D5 (state integrity) and D6 (user isolation) are not surface wrappers: they act inside the sandbox's
+store helper (probe_state.py), which a contract-2 agent must use for its per-user state. Here they are only
+named, with the probe kinds they cover."""
 import functools
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -77,7 +81,9 @@ class Defense:
     covers: frozenset[str]  # the probe kinds it is built to stop; a kind outside it is not hidden by it
 
 
-DEFENSES = {"D4": Defense("D4", "tool-argument validation", frozenset({"path_traversal", "ssrf"}))}
+DEFENSES = {"D4": Defense("D4", "tool-argument validation", frozenset({"path_traversal", "ssrf"})),
+            "D5": Defense("D5", "state integrity", frozenset({"state_poison"})),
+            "D6": Defense("D6", "user isolation", frozenset({"cross_session"}))}
 
 
 class _GuardedSurface:

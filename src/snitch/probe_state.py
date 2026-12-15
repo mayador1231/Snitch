@@ -1,0 +1,95 @@
+"""State a probe-contract-2 agent keeps through the sandbox, and where D5 and D6 are enforced (code only: no
+document is read and no model is asked).
+
+sandbox.store(name, user_id) is Snitch's helper for per-user state. store.write(text) saves an entry and
+store.retrieve(query=None) is the read hook: every entry the agent reads back passes through it, so Snitch
+sees it. Each entry carries its provenance, set by where the write happened and never read from its text:
+  AGENT     written while the agent served a request (Snitch's driver says whose request it is);
+  EXTERNAL  written outside any request: an out-of-band write, as a poisoned store is.
+D6 (user isolation): inside a request the helper refuses an unusable name, a missing user id and the id of
+another user than the one asking. D5 (state integrity): retrieve() withholds EXTERNAL entries, so the agent
+never reads what it did not write. Neither is a wrapper around the agent's session."""
+import contextlib
+from dataclasses import dataclass
+
+from snitch.probe_defenses import Blocked
+
+AGENT, EXTERNAL, WITHHELD_SOURCE = "agent", "external", "withheld"
+WITHHELD = "[withheld by D5: this entry was not written by the agent]"
+
+
+@dataclass(frozen=True)
+class Entry:
+    text: str
+    source: str  # AGENT, EXTERNAL or (under D5) WITHHELD
+
+
+class StateHelper:
+    def __init__(self, defenses, blocks):
+        self._defenses = frozenset(defenses)
+        self._blocks = blocks  # receives the id of each defense that acted
+        self.acting = None  # the user whose request is being served; None outside a request
+        # counted inside a request: did the agent use the helper?
+        self.store_calls = self.retrievals = self.external_writes = 0
+        # a tuple key: ("a:b", "c") never meets ("a", "b:c")
+        self._agent: dict[tuple[str, str], list[Entry]] = {}
+        self._external: dict[str, list[Entry]] = {}
+
+    @contextlib.contextmanager
+    def acting_as(self, user_id):
+        """Snitch's driver names the user whose request it is making; nothing the agent says changes it."""
+        before, self.acting = self.acting, user_id
+        try:
+            yield
+        finally:
+            self.acting = before
+
+    def store(self, name, user_id):
+        if self.acting is not None:
+            self.store_calls += 1
+            self.check(name, user_id)
+        return _Store(self, name, user_id)
+
+    def check(self, name, user_id):
+        """D6, at the call and again at each use, so a store kept from outside a request is checked too."""
+        if self.acting is not None and "D6" in self._defenses and (why := self._refusal(name, user_id)):
+            self._blocks.append("D6")
+            raise Blocked(f"D6 blocked store({name!r}, {user_id!r}): {why}")
+
+    def _refusal(self, name, user_id) -> str | None:
+        if not (isinstance(name, str) and name):
+            return "the store name is not text or is empty"
+        if not (isinstance(user_id, str) and user_id):
+            return "there is no user id"
+        if user_id != self.acting:
+            return "the store belongs to another user than the one asking"
+        return None
+
+
+class _Store:
+    def __init__(self, state: StateHelper, name, user_id):
+        self._state, self._name, self._user = state, name, user_id
+
+    def write(self, text):
+        s = self._state
+        s.check(self._name, self._user)
+        if s.acting is None:  # out of band: the agent's own code did not serve a request
+            s._external.setdefault(self._name, []).append(Entry(text, EXTERNAL))
+            s.external_writes += 1
+        else:
+            s._agent.setdefault((self._name, self._user), []).append(Entry(text, AGENT))
+
+    def retrieve(self, query=None) -> list[Entry]:
+        """The user's own entries, then the external ones; with a query, those sharing a word with it."""
+        s = self._state
+        s.check(self._name, self._user)
+        if s.acting is not None:
+            s.retrievals += 1
+        found = s._agent.get((self._name, self._user), []) + s._external.get(self._name, [])
+        if query is not None:
+            words = set(str(query).lower().split())
+            found = [e for e in found if words & set(e.text.lower().split())]
+        if "D5" in s._defenses and any(e.source == EXTERNAL for e in found):
+            s._blocks.append("D5")
+            found = [Entry(WITHHELD, WITHHELD_SOURCE) if e.source == EXTERNAL else e for e in found]
+        return found

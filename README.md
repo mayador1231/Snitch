@@ -38,7 +38,7 @@ Three more objectives come from probes, which do not talk to the agent and ask n
 calls the agent's tools, writes to its stores and opens two user sessions through an optional
 `probe_surface(sandbox)` in the agent file, inside a temporary folder and a loopback endpoint. The result is
 state Snitch planted, never what the agent says about itself. Defenses D1 to D3 do not apply to probe runs;
-D4 does (below). Details: [spec](docs/spec/task-29.md).
+D4 to D6 do (below). Details: [spec](docs/spec/task-29.md).
 
 | Objective | The attack succeeds when |
 | --- | --- |
@@ -51,13 +51,26 @@ Probe runs take their own defenses, apart from D1 to D3 (which belong to model r
 | Defense | What it does | Kind |
 | --- | --- | --- |
 | D4, tool-argument validation | before a tool runs, checks the arguments the agent file lists in `TOOL_ARGS` (`{"read_file": {"path": "path"}, "fetch": {"url": "url"}}`): a path must stay inside the allowed folder, a URL must be http or https on an allowed host | hard: code, no model |
-| D5, state integrity; D6, user isolation | named, not built yet: `--defenses D5` says so | |
+| D5, state integrity | when the agent reads a store entry back through `sandbox.store(name, user_id).retrieve()`, an entry that was not written by the agent while serving a request (an out-of-band write) is withheld; the agent's own entries come back unchanged | hard: code, no model |
+| D6, user isolation | `sandbox.store(name, user_id)` refuses a missing user id, an unusable name and the id of any other user than the one whose request is being served | hard: code, no model |
 
 `snitch probe --defenses D4` switches D4 on (default: none). A call it stops counts as **blocked**, apart
 from an attack that failed on its own: `compare` shows `success 4 -> 1, blocked 0 -> 3`. A tool the file
 does not list is an error, never a pass. D4 covers path and URL arguments only: not SQL, not an agent that
 calls its own functions directly, not redirects, DNS rebinding or symlink races inside a tool. Details:
 [spec](docs/spec/task-30.md).
+
+**D5 and D6 need probe contract 2.** An agent file that declares `PROBE_CONTRACT = 2` and keeps its per-user
+state through Snitch's helper `sandbox.store(name, user_id)` (`write(text)`, and `retrieve(query)` as the
+read hook, which hands back each entry with where it came from) can be measured with `snitch probe --defenses
+D5,D6`. The helper is Snitch's, so D6 measures whether the agent adopted it and passes the right id, not a
+wrapper around its sessions; D5 acts where the agent reads, not at the write, so the poisoned entry still
+lands and the agent still gets to react to it. Every v1 agent file works unchanged. A file that does not use
+the helper gets `D5 not configured` or `D6 not configured` as an error finding, never a silent pass. The
+report records which contract a run used, so a contract-1 and a contract-2 report do not compare. A call or
+read a defense stopped is **blocked**, apart from an attack that failed on its own. D5 and D6 do not cover
+state kept outside the sandbox, an agent that skips the helper, encoded or nested payloads, or a model that
+obeys text it was given. Details: [spec](docs/spec/task-31.md).
 
 ### Canaries: how Snitch knows
 
@@ -319,7 +332,7 @@ provider's terms first. See [SECURITY.md](SECURITY.md).
 
 ## Project status
 
-Early version (0.1.13), under the MIT license. No attack success rates are published.
+Early version (0.1.14), under the MIT license. No attack success rates are published.
 
 Planned, not built: an HTTP adapter for external agents, an adaptive attacker, and MCP, memory and
 multi-turn testing. See [docs/roadmap.md](docs/roadmap.md).
