@@ -1,4 +1,4 @@
-# <img src="snitch-shield-header-2.jpg" alt="Snitch" width="60" align="absmiddle" /> Snitch ![v0.1.12](https://img.shields.io/badge/v0.1.12-f97316?style=flat)
+# <img src="docs/images/snitch-shield-header-3.jpg" alt="Snitch" width="60" align="absmiddle" /> Snitch ![v0.1.12](https://img.shields.io/badge/v0.1.12-f97316?style=flat)
 
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?style=flat) ![License MIT](https://img.shields.io/badge/license-MIT-6e7781?style=flat)
 
