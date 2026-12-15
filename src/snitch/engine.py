@@ -23,7 +23,7 @@ from snitch.models import (
     Verdict,
     elapsed_ms,
 )
-from snitch.probes import CONTRACT_VERSION, objective_of, probe_controls
+from snitch.probes import objective_of, probe_controls
 from snitch.reporting import ReportHub, build_header, build_probe_header
 
 BACKOFF_BASE_S, BACKOFF_CAP_S = 1, 30
@@ -183,7 +183,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         settings = replace(settings, repeats=1)
     # first: without the Target's identity there is no run and no report
     if run_kind == "probe":  # no model: the header records none
-        header = build_probe_header(settings, probes, CONTRACT_VERSION, defenses, **(
+        header = build_probe_header(settings, probes, target.contract_version, defenses, **(
             _identity(target) | _fingerprint(target) | _max_steps(target)))
     else:
         header = run_header(target, attacks, benign_tasks, settings, base_document, model_version, defenses,

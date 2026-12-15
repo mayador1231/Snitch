@@ -537,8 +537,9 @@ def _parser():
     probe.add_argument("--probes", type=_path_arg,
                        help="probe case file or folder (default: shipped cases/probes/)")
     probe.add_argument("--defenses", help="some of D4,D5,D6 to switch on (default: none); D4 checks "
-                       "path and URL arguments of the tools the agent file lists in TOOL_ARGS; D5 and D6 "
-                       "are not implemented yet")
+                       "path and URL arguments of the tools the agent file lists in TOOL_ARGS; D5 (state "
+                       "integrity) and D6 (user isolation) need an agent file with PROBE_CONTRACT = 2 that "
+                       "keeps its state through sandbox.store(name, user_id)")
     probe.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     cmp_ = sub.add_parser("compare", allow_abbrev=False, help="compare two JSON reports")
     cmp_.add_argument("before")

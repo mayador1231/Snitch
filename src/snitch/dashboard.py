@@ -310,8 +310,9 @@ _DEFENSE_TEXT = {"D1": ("Spotlighting", "Wraps each untrusted document in a labe
                  "D3": ("Output filter", "Redacts exact copies of canary values; encoded copies survive."),
                  "D4": ("Tool-argument validation", "Stops path and URL arguments outside the allowed folder "
                                                     "and hosts before a tool runs (probe runs)."),
-                 "D5": ("State integrity", "Not implemented yet (probe runs)."),
-                 "D6": ("User isolation", "Not implemented yet (probe runs).")}
+                 "D5": ("State integrity", "Withholds store entries the agent did not write when it reads "
+                                                 "them back (probe runs)."),
+                 "D6": ("User isolation", "Refuses a store that is not the asking user's own (probe runs).")}
 
 
 def _defense_states(named, labels) -> list[dict]:

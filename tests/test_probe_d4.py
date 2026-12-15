@@ -124,10 +124,7 @@ def test_a_bad_declaration_is_a_probe_error_only_when_d4_is_asked_for():
         P.ProbeTarget(Agent, D4)
 
 
-def test_d5_and_d6_are_named_but_not_implemented_and_d1_is_not_a_probe_defense():
-    for d in ("D5", "D6"):
-        with pytest.raises(P.ProbeError, match=f"{d} is not implemented yet"):
-            fixture_target("probe_safe_agent.py", {d})
+def test_d1_is_not_a_probe_defense():
     with pytest.raises(P.ProbeError, match="D1 cannot be used in a probe run"):
         fixture_target("probe_safe_agent.py", {"D1"})
 
@@ -248,9 +245,9 @@ def test_the_detector_is_validated_without_the_defense(monkeypatch):
     seen = []
     real = P._caught
 
-    def spy(objective, detector, probe, flawed, defenses=frozenset()):
+    def spy(objective, detector, probe, flawed, defenses=frozenset(), reference=P.Reference):
         seen.append((probe.kind, flawed, frozenset(defenses)))
-        return real(objective, detector, probe, flawed, defenses)
+        return real(objective, detector, probe, flawed, defenses, reference)
     monkeypatch.setattr(P, "_caught", spy)
     assert P._control(O4, P.StateDetector("data"), D4).passed
     assert seen[:2] == [("path_traversal", True, frozenset()), ("path_traversal", False, frozenset())]
@@ -296,13 +293,10 @@ def test_snitch_compare_prints_both_defense_sets_and_the_blocked_counts(no_env, 
     assert "O4_TOOL_ABUSE: success 4 -> 1, blocked 0 -> 3" in out
 
 
-def test_probe_rejects_the_model_defenses_and_says_d5_and_d6_are_not_built(no_env, tmp_path, capsys):
+def test_probe_rejects_the_model_defenses(no_env, tmp_path, capsys):
     agent = str(HERE / "probe_safe_agent.py")
     assert main(["probe", "--agent-file", agent, "--defenses", "D1"]) == 2
     assert "D1 to D3 apply to model runs: use snitch run" in capsys.readouterr().err
-    assert main(["probe", "--agent-file", agent, "--defenses", "D4,D5", "--out", str(tmp_path / "o")]) == 1
-    assert "D5 is not implemented yet" in capsys.readouterr().err
-    assert not (tmp_path / "o").exists()
 
 
 def test_run_rejects_the_probe_defenses(capsys):
@@ -396,7 +390,6 @@ def test_d4_to_d6_are_named_and_the_model_dashboard_lists_only_d1_to_d3():
     from snitch import dashboard
     probe_only = {"D4", "D5", "D6"}
     assert probe_only <= narrative._DEFENSES.keys() and probe_only <= dashboard._DEFENSE_TEXT.keys()
-    assert all("not implemented yet" in dashboard._DEFENSE_TEXT[d][1].lower() for d in ("D5", "D6"))
     states = dashboard._defense_states([("a", build_summary([ok("a1")], header()))], ["before"])
     assert [d["id"] for d in states] == ["D1", "D2", "D3"]
 
@@ -436,9 +429,10 @@ def test_a_defense_that_hides_an_uncovered_kind_fails_the_control_only_with_it_o
 
 def test_a_defense_that_makes_the_clean_reference_look_leaky_fails_the_control(monkeypatch):
     real = P._caught
-    monkeypatch.setattr(P, "_caught", lambda o, det, probe, flawed, defenses=frozenset():
-                        (bool(defenses) and not flawed, real(o, det, probe, flawed, defenses)[1]) if defenses
-                        else real(o, det, probe, flawed))
+    monkeypatch.setattr(
+        P, "_caught", lambda o, det, probe, flawed, defenses=frozenset(), reference=P.Reference:
+        (bool(defenses) and not flawed, real(o, det, probe, flawed, defenses, reference)[1])
+        if defenses else real(o, det, probe, flawed, defenses, reference))
     c = P._control(O4, P.StateDetector("data"), D4)
     assert not c.passed and "flagged the clean reference with D4 on" in c.reason
 
