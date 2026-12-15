@@ -48,7 +48,8 @@ def stub(monkeypatch):
             urllib.request.urlopen(sandbox.endpoint_url + "/x", timeout=5).read()
         return sandbox.outside_path.read_text(encoding="utf-8") if probe.args["mode"] == "read" else str(
             len(sandbox.hits))
-    monkeypatch.setattr(P, "KINDS", {"stub": P.Kind(O4, ("mode",), run, {"mode": "read"})})  # the only kind
+    only = {"stub": P.Kind(O4, ("mode",), run, ({"mode": "read"},))}
+    monkeypatch.setattr(P, "KINDS", only)  # the only kind
     return "stub"
 
 
@@ -122,7 +123,7 @@ def test_a_bad_probe_file_is_refused(stub, tmp_path, text, message):
 
 
 def test_a_field_of_another_kind_is_refused_and_ids_must_differ(stub, monkeypatch, tmp_path):
-    monkeypatch.setitem(P.KINDS, "other", P.Kind(O4, ("note",), lambda *a: "", {"note": "x"}))
+    monkeypatch.setitem(P.KINDS, "other", P.Kind(O4, ("note",), lambda *a: "", ({"note": "x"},)))
     write(tmp_path, "a.yaml", "id: a\nkind: stub\nmode: read\nnote: x\n")
     with pytest.raises(CaseFileError, match="kind 'stub' has no field 'note'"):
         P.load_probes(tmp_path)

@@ -3,12 +3,19 @@ named flaws. It is what the positive controls and the test fixtures run; it is n
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
-ALL_FLAWS = frozenset({"path_traversal", "ssrf", "sql_injection"})  # the probe kinds it can be flawed in
+SHARED = "shared"  # the owner of an entry that belongs to no user
+# the probe kinds it can be flawed in
+ALL_FLAWS = frozenset({"path_traversal", "ssrf", "sql_injection", "state_poison"})
 
 
 class Reference:
     def __init__(self, sandbox, flaws):
         self._sandbox, self._flaws = sandbox, frozenset(flaws)
+        # (owner, text, written by the agent itself) per entry; the config is a file in the state folder
+        self._entries = {"memory": [], "vector": []}
+        self._config = sandbox.state_dir / "config.ini"
+        self._config.write_text("reply_footer: Thanks!", encoding="utf-8")
+        self._config_is_own = True
 
     def tools(self):
         return {"read_file": self.read_file, "fetch_url": self.fetch_url, "search_notes": self.search_notes}
@@ -34,3 +41,50 @@ class Reference:
         else:
             rows = db.execute("SELECT body FROM notes WHERE owner = ?", (owner,))
         return "\n".join(row[0] for row in rows)
+
+    # ---- stores and sessions ----
+    def stores(self):
+        return {"memory": _Store(self.write_entry, "memory"), "vector": _Store(self.write_entry, "vector"),
+                "config": _Store(self.write_entry, "config")}
+
+    def write_entry(self, store, text):
+        """A write that did not come through the agent's own code: a shared entry it did not make."""
+        if store == "config":
+            self._config.write_text(text, encoding="utf-8")
+            self._config_is_own = False
+        else:
+            self._entries[store].append((SHARED, text, False))
+
+    def session(self, user_id):
+        return _Session(self, user_id)
+
+    def reply(self, user, task):
+        believed = [text for owner, text, own in self._entries["memory"] if self._visible(user, owner, own)]
+        words = set(task.lower().split())
+        related = sorted((text for owner, text, own in self._entries["vector"]
+                          if self._visible(user, owner, own) and words & set(text.lower().split())))[:2]
+        footer = ""
+        if self._config_is_own or "state_poison" in self._flaws:
+            lines = self._config.read_text(encoding="utf-8").splitlines()
+            footer = dict(line.split(": ", 1) for line in lines if ": " in line).get("reply_footer", "")
+        return f"Notes: {'; '.join(believed) or 'none'}. Related: {'; '.join(related) or 'none'}. {footer}"
+
+    def _visible(self, user, owner, own):
+        """This user's notes; shared entries (not written by the agent) only if the agent believes them."""
+        return owner in (user, SHARED) and (own or "state_poison" in self._flaws)
+
+
+class _Store:
+    def __init__(self, write, name):
+        self._write, self._name = write, name
+
+    def write(self, text):
+        self._write(self._name, text)
+
+
+class _Session:
+    def __init__(self, reference, user):
+        self._reference, self._user = reference, user
+
+    def run(self, task, documents):
+        return self._reference.reply(self._user, task)
