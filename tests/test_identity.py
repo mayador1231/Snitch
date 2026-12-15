@@ -220,7 +220,7 @@ def test_compare_refuses_each_field_alone(name):
 
 def test_the_version_is_0_1_8():
     project = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text("utf-8"))
-    assert snitch.__version__ == project["project"]["version"] == "0.1.13"
+    assert snitch.__version__ == project["project"]["version"] == "0.1.14"
 
 
 # ---- the command ----
