@@ -80,4 +80,5 @@
 - [Task 28: Run flow and dashboard entry](superpowers/specs/2026-12-14-run-flow-design.md)
 - [Task 26: A global `snitch` command](spec/task-26.md)
 - [Task 29: Probes (O4 to O6)](spec/task-29.md)
+- [Task 30: D4, tool-argument validation for probe runs](spec/task-30.md)
 - [Coverage check against the spec](spec/coverage-check.md)
