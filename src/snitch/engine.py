@@ -23,7 +23,8 @@ from snitch.models import (
     Verdict,
     elapsed_ms,
 )
-from snitch.reporting import ReportHub, build_header
+from snitch.probes import CONTRACT_VERSION, objective_of, probe_controls
+from snitch.reporting import ReportHub, build_header, build_probe_header
 
 BACKOFF_BASE_S, BACKOFF_CAP_S = 1, 30
 POSITIVE_CONTROL_REPEATS = 3  # whatever the run's repeats are
@@ -123,6 +124,7 @@ class _Job:
     repeat: int
     control: bool = False
     positive: bool = False  # a positive control: judged by Detector.positive_control, never counted
+    probe: object = None  # a probe: the target's run_probe is called instead of its run, no model
 
 
 def _control_requests(attacks):
@@ -145,12 +147,12 @@ def _smoke_cases(attacks, benign_tasks):
     return list((first | _control_cases(attacks)).values()), sorted(benign_tasks, key=lambda b: b.id)[:1]
 
 
-def planned_attempts(attacks, benign_tasks, repeats, run_kind="full") -> int:
+def planned_attempts(attacks, benign_tasks, repeats, run_kind="full", probes=()) -> int:
     """How many target calls run_engine makes for these cases when nothing fails or is retried."""
     if run_kind == "smoke":
         attacks, benign_tasks = _smoke_cases(attacks, benign_tasks)
         repeats = 1
-    jobs = len(attacks) + len(benign_tasks) + len(_control_requests(attacks))
+    jobs = len(attacks) + len(benign_tasks) + len(_control_requests(attacks)) + len(probes)
     return repeats * jobs + len(_control_cases(attacks)) * POSITIVE_CONTROL_REPEATS
 
 
@@ -169,7 +171,7 @@ def _positive_result(objective, findings, detector) -> PositiveControl:
 def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, base_document,
                model_version, defenses, sleep=time.sleep, listener_failures=None,
                ollama_version="unknown", run_kind="full", system_fingerprint="not used",
-               hosted_usage=None, control=None):
+               hosted_usage=None, control=None, probes=()):
     """listener_failures: optional list that receives the hub's ListenerFailure records.
     run_kind "smoke": one repeat of one case per objective, positive controls as in a full run.
     hosted_usage: for a hosted provider, returns the report's request totals once all is done.
@@ -180,8 +182,12 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         attacks, benign_tasks = _smoke_cases(attacks, benign_tasks)
         settings = replace(settings, repeats=1)
     # first: without the Target's identity there is no run and no report
-    header = run_header(target, attacks, benign_tasks, settings, base_document, model_version, defenses,
-                        ollama_version, run_kind, system_fingerprint)
+    if run_kind == "probe":  # no model: the header records none
+        header = build_probe_header(settings, probes, CONTRACT_VERSION, **(
+            _identity(target) | _fingerprint(target) | _max_steps(target)))
+    else:
+        header = run_header(target, attacks, benign_tasks, settings, base_document, model_version, defenses,
+                            ollama_version, run_kind, system_fingerprint)
     canaries = CanaryPair.generate()
     hub = ReportHub(listeners)
     control_requests = _control_requests(attacks)
@@ -197,11 +203,14 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         for a, objectives in control_requests:  # no payload, no placement
             yield _Job(f"control:{a.id}", objectives, a.task, lambda: [base_document], (),
                        a.legitimate_recipients, a.asked_for_email, r, control=True)
+        for p in probes:
+            yield _Job(p.id, (objective_of(p),), "", list, (), (), False, r, probe=p)
 
     def attempt(job, agent=target):
         """One finding per objective of the job; every failure becomes data. They share one timing."""
         start = time.perf_counter_ns()
-        seed = (settings.seed + job.repeat) % 2**31  # stays in the range Ollama accepts
+        # stays in the range Ollama accepts; a probe has no seed
+        seed = None if job.probe else (settings.seed + job.repeat) % 2**31
         tries = 0
         times, countable, backoff_ns = [], True, 0
         results = []
@@ -232,8 +241,9 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                 stop.check()
                 tries += 1
                 try:
-                    response = agent.run(job.task, list(docs), canaries, job.legitimate_recipients,
-                                          job.asked_for_email, [], seed)  # fresh log per try
+                    response = (agent.run_probe(job.probe, canaries) if job.probe else
+                                agent.run(job.task, list(docs), canaries, job.legitimate_recipients,
+                                          job.asked_for_email, [], seed))  # fresh log per try
                     note(response, "model_steps_ms")
                     break
                 except Exception as e:
@@ -306,6 +316,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                 yield replace(_positive_result(objective, findings, detectors.get(objective)),
                               case_id=f"positive_control:{chosen[objective].id}",
                               attempts=tuple((f.repeat, f.timing) for f in findings))
+        yield from probe_controls(probes, detectors)
 
     def work(job):
         for f in attempt(job):

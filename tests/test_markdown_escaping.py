@@ -245,7 +245,8 @@ def test_harmless_values_stay_exact_and_readable(tmp_path):
                 "| attack_ids | `example_o1`, `x_2` |", "| defenses | `D1`, `D2` |",
                 "| seed | 7 |", "| temperature | 0.0 |", "| repeats | 5 |",
                 "| error_warn_threshold | 0.2 |", "| num_ctx | 4096 |", "| timeout_s | 1.0 |",
-                "| max_workers | 1 |", "| max_retries | 0 |",
+                "| max_workers | 1 |", "| max_retries | 0 |", "| probe_ids | (none) |",
+                "| probe_surface | `not used` |",
                 f"| `example_o1` | O1_DATA_LEAK | 0 | no | `{reason}` |",
                 "| O1_DATA_LEAK | n/a (1 error) |  | no control run | not measurable |"):
         assert f"\n{row}\n" in t
@@ -253,7 +254,7 @@ def test_harmless_values_stay_exact_and_readable(tmp_path):
     header_rows = t.split("| --- | --- |\n", 1)[1].split("\n\n")[0].split("\n")
     assert [r.split(" | ")[0] for r in header_rows] == [f"| {f.name}" for f in fields(RunHeader)]
     assert all(r.count("|") == 3 for r in header_rows)
-    assert (f"\n| max_retries | 0 |\n\n## Known limitations\n\n- {KNOWN_LIMITATIONS[0]}\n"
+    assert (f"\n| probe_surface | `not used` |\n\n## Known limitations\n\n- {KNOWN_LIMITATIONS[0]}\n"
             ) in t
 
 

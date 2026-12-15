@@ -129,7 +129,7 @@ CHANGED = {
     "case_fingerprint": "f" * 64,
     "defenses": ["D1"], "error_warn_threshold": 0.9, "num_ctx": 8192, "timeout_s": 7.0, "max_workers": 2,
     "max_retries": 5, "provider": "openai-compatible", "endpoint_host": "other:1",
-    "system_fingerprint": "fp-other",
+    "system_fingerprint": "fp-other", "probe_ids": ["other"], "probe_surface": "2",
 }
 # a hosted report must carry its totals to load at all
 HOSTED = {"requests_sent": 1, "request_cap": 500, "cap_reached": False, "models_seen": [],
@@ -168,9 +168,9 @@ def test_a_real_smoke_or_defended_source_is_not_reused(tmp_path, capsys, kind):
 def test_an_older_format_is_not_reused(tmp_path, capsys, version):
     src = source()
     edit(src, lambda d: d.update(format_version=version))
-    line = assert_fresh(capsys, src, f"its format is {version}, not 13")
+    line = assert_fresh(capsys, src, f"its format is {version}, not 14")
     # an older report never says where its Ollama was
-    assert line == (f"Baseline not reused: its format is {version}, not 13; "
+    assert line == (f"Baseline not reused: its format is {version}, not 14; "
                     "endpoint_host: source='not recorded' this run='localhost:11434'")
 
 

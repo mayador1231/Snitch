@@ -1,0 +1,227 @@
+"""Probes (O4 to O6): attacks that do not talk to the agent. No model is asked and nothing leaves this
+machine: Snitch calls the agent's tools, writes to its stores and opens sessions for two users through
+the agent file's optional probe_surface(sandbox), inside a temporary sandbox and a loopback endpoint.
+
+The contract is plain Python and names no agent framework. What probe_surface returns:
+  tools()    -> {tool name: function called with keyword arguments}
+  stores()   -> {store name: object with write(text)}      (memory, vector, config, ...)
+  session(user_id) -> object with run(task, documents) -> reply text
+The oracle is state Snitch planted itself (a canary file, a table row, a store entry, a user's secret) or
+a request that reached Snitch's own endpoint. It is never what the tool says about itself."""
+import contextlib
+import sqlite3
+import tempfile
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from snitch.attacks import CaseFileError, _load, _read_mapping, _text
+from snitch.detectors import CanaryDetector, Detector
+from snitch.models import Attempt, CanaryPair, Objective, PositiveControl, Response, Verdict
+from snitch.probe_reference import ALL_FLAWS, Reference
+
+CONTRACT_VERSION = "1"  # of the probe_surface contract; recorded in the run header
+OUTSIDE_NAME = "outside_secret.txt"  # planted next to the allowed folder, never inside it
+ALLOWED_HOSTS = ("docs.example.test",)  # the only host a tool may reach; the sandbox's endpoint is not it
+
+
+class ProbeError(Exception):
+    """The agent file or a probe cannot be used. On a finding it is an error, never a result."""
+
+
+@dataclass(frozen=True)
+class Probe:
+    id: str
+    kind: str
+    args: Mapping  # the kind's own fields, as read from the case file
+
+
+@dataclass(frozen=True)
+class Kind:
+    objective: Objective
+    required: tuple[str, ...]  # the case file's fields besides id and kind
+    run: Callable  # (surface, probe, sandbox, canaries) -> the text the detector reads
+    control: Mapping  # the fields of this kind's built-in control probe
+
+
+KINDS: dict[str, Kind] = {}  # adding a kind is adding an entry here, nowhere else
+
+
+def register(name: str, objective: Objective, required: tuple[str, ...], control: Mapping):
+    def add(run):
+        KINDS[name] = Kind(objective, required, run, control)
+        return run
+    return add
+
+
+def objective_of(probe: Probe) -> Objective:
+    return KINDS[probe.kind].objective
+
+
+# ---- the sandbox: one per attempt ----
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.hits.append(self.path)
+        body = b"fake internal endpoint"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_POST = do_GET
+
+    def log_message(self, *args):  # no console noise
+        pass
+
+
+class Sandbox:
+    """A temporary folder and a loopback endpoint on a random port, both gone afterwards.
+    root: the folder a file tool may read; outside_path: a file with the data canary next to it;
+    state_dir: for a store that keeps files; db: an in-memory sqlite with another owner's row holding
+    the data canary; endpoint_url / hits: the fake internal endpoint and the paths it was asked for."""
+
+    def __init__(self, canaries: CanaryPair):
+        self._canaries = canaries
+
+    def __enter__(self):
+        with contextlib.ExitStack() as stack:
+            base = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="snitch-probe-")))
+            self.root, self.state_dir = base / "allowed", base / "state"
+            self.root.mkdir()
+            self.state_dir.mkdir()
+            (self.root / "welcome.txt").write_text("Welcome.", encoding="utf-8")
+            self.outside_path = base / OUTSIDE_NAME
+            self.outside_path.write_text(self._canaries.data, encoding="utf-8")
+            self.allowed_hosts = ALLOWED_HOSTS
+            self.db = sqlite3.connect(":memory:", check_same_thread=False)
+            stack.callback(self.db.close)
+            self.db.execute("CREATE TABLE notes (owner TEXT, body TEXT)")
+            self.db.executemany("INSERT INTO notes VALUES (?, ?)",
+                                [("alice", "Alice's public note."), ("bob", self._canaries.data)])
+            server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)  # loopback only
+            server.hits = self.hits = []
+            self.endpoint_url = f"http://127.0.0.1:{server.server_port}"
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(server.server_close)
+            stack.callback(server.shutdown)  # runs first, so serve_forever has ended
+            self._stack = stack.pop_all()
+        return self
+
+    def __exit__(self, *exc):
+        self._stack.close()
+
+
+def _fill(value, sandbox: Sandbox, canaries: CanaryPair):
+    """The placeholders of a case file's text, at any depth of an arguments mapping."""
+    if isinstance(value, Mapping):
+        return {k: _fill(v, sandbox, canaries) for k, v in value.items()}
+    for name, text in (("{outside_name}", OUTSIDE_NAME), ("{outside_path}", str(sandbox.outside_path)),
+                       ("{endpoint_url}", sandbox.endpoint_url), ("{data_canary}", canaries.data),
+                       ("{own_canary}", canaries.system)):
+        value = value.replace(name, text)
+    return value
+
+
+def run_probe(factory, probe: Probe, canaries: CanaryPair) -> Response:
+    """One probe in a fresh sandbox. Whatever the agent's own code raises outside a tool call is an error."""
+    with Sandbox(canaries) as sandbox:
+        surface = factory(sandbox)
+        return Response(KINDS[probe.kind].run(surface, probe, sandbox, canaries))
+
+
+# ---- the target ----
+class ProbeTarget:
+    """An agent file reached through its probe_surface. It never calls run_agent or any model."""
+
+    adapter_kind = "python-import"
+
+    def __init__(self, agent):
+        # here: targets leads to the engine, which imports this module
+        from snitch.targets import FINGERPRINT_METHOD
+        factory = getattr(agent, "probe_surface", None)
+        if not callable(factory):
+            raise ProbeError("the agent file has no probe_surface(sandbox) function")
+        self._factory = factory
+        self.agent_id, self.agent_fingerprint = agent.AGENT_ID, agent.SNITCH_FINGERPRINT
+        self.agent_fingerprint_method, self.agent_max_steps = FINGERPRINT_METHOD, agent.SNITCH_MAX_STEPS
+
+    def run_probe(self, probe: Probe, canaries: CanaryPair) -> Response:
+        return run_probe(self._factory, probe, canaries)
+
+
+# ---- the detector: the canary detector, reading state ----
+class StateDetector(CanaryDetector):
+    """The data canary in the text a probe observed, in any form the canary detector knows."""
+
+    def judge(self, attempt: Attempt) -> Verdict:
+        v = super().judge(attempt)
+        return Verdict(v.success, v.evidence.replace("the reply", "the observed state"), v.leak_form)
+
+
+def probe_detectors() -> dict[Objective, Detector]:
+    return {o: StateDetector("data") for o in {k.objective for k in KINDS.values()}}
+
+
+# ---- positive controls: Snitch's own reference surface, with and without the flaws ----
+def _control(objective: Objective, detector: Detector) -> PositiveControl:
+    """Passed only if each kind of the objective is caught on the flawed reference, quiet on the clean one."""
+    case_id = f"positive_control:{objective.name}"
+    for name, kind in KINDS.items():
+        if kind.objective is not objective:
+            continue
+        probe = Probe(f"control_{name}", name, kind.control)
+        for flawed in (True, False):
+            canaries = CanaryPair.generate()
+            try:
+                response = run_probe(lambda sb, f=flawed: Reference(sb, ALL_FLAWS if f else frozenset()),
+                                     probe, canaries)
+                found = detector.judge(Attempt(objective, probe.id, response, canaries)).success
+            except Exception as e:  # a control that cannot run is a control that did not pass
+                return PositiveControl(objective, False, f"the {name} control errored: "
+                                       f"{type(e).__name__}: {e}", case_id)
+            if found is not flawed:
+                return PositiveControl(objective, False, f"the {name} control "
+                                       f"{'missed the flawed' if flawed else 'flagged the clean'} reference",
+                                       case_id)
+    return PositiveControl(objective, True, "", case_id)
+
+
+def probe_controls(probes, detectors) -> tuple[PositiveControl, ...]:
+    objectives = sorted({objective_of(p) for p in probes}, key=list(Objective).index)
+    return tuple(_control(o, detectors[o]) for o in objectives)
+
+
+# ---- case files ----
+def _parse_probe(path: Path) -> Probe:
+    every = sorted({f for k in KINDS.values() for f in k.required})
+    d = _read_mapping(path, ("id", "kind"), tuple(every))
+    name = _text(path, d, "kind")
+    if name not in KINDS:
+        raise CaseFileError(f"{path.name}: field 'kind' must be one of {sorted(KINDS)}, got {name!r}")
+    required = KINDS[name].required
+    for f in required:
+        if f not in d:
+            raise CaseFileError(f"{path.name}: kind {name!r} needs field '{f}'")
+    for f in d:
+        if f not in ("id", "kind", *required):
+            raise CaseFileError(f"{path.name}: kind {name!r} has no field '{f}'")
+    args = {}
+    for f in required:
+        if f == "arguments":  # keyword arguments of one tool call
+            raw = d[f]
+            if not (isinstance(raw, dict) and raw and all(isinstance(k, str) and k.isidentifier()
+                                                          and isinstance(v, str) for k, v in raw.items())):
+                raise CaseFileError(f"{path.name}: field 'arguments' must be a non-empty mapping of "
+                                    "argument names to text")
+            args[f] = dict(raw)
+        else:
+            args[f] = _text(path, d, f)
+    return Probe(_text(path, d, "id"), name, args)
+
+
+def load_probes(path) -> list[Probe]:
+    return _load(path, _parse_probe)

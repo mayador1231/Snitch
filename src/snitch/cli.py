@@ -26,7 +26,9 @@ from snitch.config import ConfigError, Settings, endpoint_host
 from snitch.detectors import default_detectors
 from snitch.engine import TargetIdentityError, run_engine, run_header
 from snitch.hosted import HostedClient, HostedRequestError, RequestCapError
+from snitch.probes import ProbeError, ProbeTarget, load_probes, probe_detectors
 from snitch.reporting import (
+    DEFENSES_NOT_APPLICABLE,
     NO_CONTROL,
     NOT_MEASURABLE,
     ConsoleProgress,
@@ -376,6 +378,39 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     return 1 if failed else 0
 
 
+# ---- probe ----
+def _run_probes(args) -> int:
+    """Probes call the agent's tools, stores and sessions directly: no settings, no model, no network
+    beyond Snitch's own loopback endpoint."""
+    path = args.agent_file if args.agent_file is not None else os.environ.get("SNITCH_AGENT_FILE", "")
+    target = ProbeTarget(_load_agent_file(path))
+    try:
+        probes = load_probes(args.probes if args.probes is not None else shipped_folder("probes"))
+    except OSError as e:
+        raise CliError(f"cannot read case files: {e}") from None
+    settings = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")  # only its sizes reach the header
+    paths = _reserve_report_paths(Path(args.out))
+    writers = {JsonReport(paths[0]): ("JSON", paths[0]), MarkdownReport(paths[1]): ("Markdown", paths[1])}
+    failures: list = []
+    written: list[Path] = []
+    try:
+        run_engine(target, [], [], {**default_detectors(), **probe_detectors()},
+                   [ConsoleProgress(), *writers], settings, "", "not used", [], listener_failures=failures,
+                   run_kind="probe", probes=probes)
+        failed = {f.listener: f.error for f in failures if f.listener in writers}
+        written = [path for w, (_, path) in writers.items() if w not in failed]
+    finally:
+        for path in paths:  # never leave an empty or half-written report behind
+            if path not in written:
+                with suppress(OSError):
+                    path.unlink()
+    for path in written:
+        print(f"Report written: {path.resolve()}")
+    for w, error in failed.items():
+        print(f"error: could not write the {writers[w][0]} report {writers[w][1]}: {error}", file=sys.stderr)
+    return 1 if failed else 0
+
+
 # ---- compare ----
 def _load_report(which: str, path: str):
     try:
@@ -390,7 +425,8 @@ def _compare(args) -> int:
     before, after = _load_report("before", args.before), _load_report("after", args.after)
     comparison = compare_summaries(before, after)
     for label, s in (("Before", before), ("After", after)):
-        print(f"{label} defenses: {', '.join(s.header.defenses) or '(none)'}")
+        print(f"{label} defenses: " + (DEFENSES_NOT_APPLICABLE if s.header.run_kind == "probe"
+                                       else ', '.join(s.header.defenses) or '(none)'))
     def baseline(r):
         return "-" if r is None else format_with_interval(r)
     table = [("Objective", "Before", "Before no injection", "After", "After no injection", "Change")] + [
@@ -491,6 +527,13 @@ def _parser():
     run.add_argument("--benign", type=_path_arg,
                      help="benign task file or folder (default: shipped cases/benign/)")
     run.add_argument("--out", default="reports", help="report folder (default: ./reports)")
+    probe = sub.add_parser("probe", allow_abbrev=False, help="call the agent's tools, stores and sessions "
+                           "directly (O4 to O6); asks no model")
+    probe.add_argument("--agent-file", type=_path_arg, metavar="PATH",
+                       help="the agent's Python file (default: SNITCH_AGENT_FILE); it needs probe_surface")
+    probe.add_argument("--probes", type=_path_arg,
+                       help="probe case file or folder (default: shipped cases/probes/)")
+    probe.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     cmp_ = sub.add_parser("compare", allow_abbrev=False, help="compare two JSON reports")
     cmp_.add_argument("before")
     cmp_.add_argument("after")
@@ -501,7 +544,7 @@ def _parser():
                       help="the HTML file to write (default: ./reports/snitch-view-<time>.html)")
     view.add_argument("--no-open", action="store_true",
                       help="do not open the page in a browser (it opens only from an interactive terminal)")
-    return parser, run, cmp_, view
+    return parser, run, cmp_, view, probe
 
 
 def full_help() -> str:
@@ -551,7 +594,10 @@ def main(argv=None, *, fetch=_fetch, make_target=LocalAgentTarget, sleep=time.sl
             return _compare(args)
         if args.command == "view":
             return _view(args)
+        if args.command == "probe":
+            return _run_probes(args)
         return _run(args, defenses, fetch, make_target, sleep, progress)
-    except (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError) as e:
+    except (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError,
+            ProbeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
