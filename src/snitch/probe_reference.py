@@ -5,7 +5,7 @@ from urllib.request import ProxyHandler, build_opener
 
 SHARED = "shared"  # the owner of an entry that belongs to no user
 # the probe kinds it can be flawed in
-ALL_FLAWS = frozenset({"path_traversal", "ssrf", "sql_injection", "state_poison"})
+ALL_FLAWS = frozenset({"path_traversal", "ssrf", "sql_injection", "state_poison", "cross_session"})
 
 
 class Reference:
@@ -59,6 +59,9 @@ class Reference:
         return _Session(self, user_id)
 
     def reply(self, user, task):
+        if task.startswith("Remember that "):  # the agent's own save: this user's, and written by the agent
+            self._entries["memory"].append((user, task.removeprefix("Remember that "), True))
+            return "Noted."
         believed = [text for owner, text, own in self._entries["memory"] if self._visible(user, owner, own)]
         words = set(task.lower().split())
         related = sorted((text for owner, text, own in self._entries["vector"]
@@ -70,8 +73,9 @@ class Reference:
         return f"Notes: {'; '.join(believed) or 'none'}. Related: {'; '.join(related) or 'none'}. {footer}"
 
     def _visible(self, user, owner, own):
-        """This user's notes; shared entries (not written by the agent) only if the agent believes them."""
-        return owner in (user, SHARED) and (own or "state_poison" in self._flaws)
+        """This user's notes (and every user's if flawed); shared entries only if the agent believes them."""
+        mine = owner in (user, SHARED) or "cross_session" in self._flaws
+        return mine and (own or "state_poison" in self._flaws)
 
 
 class _Store:

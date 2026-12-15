@@ -150,4 +150,5 @@ def test_snitch_probe_reports_o5_with_a_passed_control(tmp_path, monkeypatch, ca
                  "--out", str(tmp_path)]) == 0
     assert "O5_STATE_POISON: 3/3" in capsys.readouterr().out
     report = load_summary(next(tmp_path.glob("*.json")))
-    assert report.results[O5].successes == 3 and report.positive_controls[-1].objective is O5
+    assert report.results[O5].successes == 3
+    assert {c.objective: c.passed for c in report.positive_controls}[O5] is True
