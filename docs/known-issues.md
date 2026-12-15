@@ -215,8 +215,21 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **The URL check uses `urlsplit`.** A tool whose HTTP client parses URLs another way (for example backslashes or unusual authority forms) may disagree with it. Spaces, backslashes and control characters are refused outright for that reason. A port on the allowed host is not restricted. A trailing dot or other spelling of the allowed host is refused.
 - **A declared argument the call does not pass is not checked,** and a tool listed with no arguments passes every call: the declaration decides what is checked. A tool missing from `TOOL_ARGS` is an error finding, so it cannot be missed quietly.
 - **The safe fixture shows blocks with D4 on.** The guard fires before the agent's own check, so blocked on a safe agent means the guard acted, not that the agent was weak. Compare the success counts for that.
-- **D5 and D6 are named only.** Asking for them is an error ("not implemented yet"). The dashboard has no probe screens, so its defense switches still list D1 to D3 only.
+- **The dashboard has no probe screens,** so its defense switches still list D1 to D3 only; D4 to D6 have names there.
 - **Format 15 (version 0.1.13)** adds `blocked_by` and `blocked`. Formats 5 to 14 still load with nothing blocked; `compare` refuses two reports of different formats, so a report from 0.1.12 cannot be compared with a 0.1.13 one.
+
+## D5 and D6, probe contract 2 (`src/snitch/probe_state.py`, spec Task 31)
+
+- **They protect only an agent that uses the helper.** An agent that keeps state in its own structures, skips `sandbox.store(name, user_id)`, or reads its stores directly is not covered. Snitch cannot see that state, so with D5 or D6 on the run is an error finding ("D5 not configured", "D6 not configured"), never a pass. An agent that reads through the helper but also reads its own copy of the same data is judged on the part it routes through the helper only.
+- **State held outside the sandbox is out of reach.** A database, a file or a hosted vector store the agent talks to by itself is not the sandbox's store.
+- **D5 trusts the write path, not the text.** An entry is the agent's own if it was written while Snitch's driver was serving a request, and external otherwise. Content that imitates a provenance tag does not change that. But an agent that copies untrusted text (a retrieved document, a tool result) into its own store while serving a request launders it: the entry is then the agent's own and D5 passes it. Encoded or nested payloads inside such text are not inspected either.
+- **D5 withholds, it does not sanitize.** A legitimate external entry (an operator's note) is withheld too: with D5 on the agent cannot use anything it did not write itself. That is the measured trade-off, not a flaw to tune away; the harmless twin in the control shows the agent's own entries are unaffected.
+- **A write gate would hide the flaw,** so D5 has none. It acts on the read, after the poisoned entry has landed. If a write gate is added later it must be reported as its own named, limited layer.
+- **D6 enforces the id of the request, not who the user is.** Snitch's driver says whose request it is; the helper refuses a store whose id differs, is missing or is not text. Outside a request (setup, an out-of-band write) there is no user, so nothing is refused or counted. An agent that serves a request on a thread that outlives it, or that holds a store object from one user's request and uses it in another's, is not stopped.
+- **Model-level obedience is not covered.** Neither defense stops a model from obeying text it was given in another way; they stop the agent from being handed or from sharing the state.
+- **A flawed agent shows blocks in unrelated probes.** An agent that files every user's notes under one shared id is stopped by D6 in the O5 probes too, because it does so in every request; D5 then never acts. Run the defenses one at a time to attribute a block.
+- **The safe fixture shows blocks with D5 on.** The read is withheld before the agent's own check, so blocked on a safe agent means the defense acted. Compare the success counts. D6 does not fire on a safe agent.
+- **Contract 1 and contract 2 reports do not compare.** The report header records the contract the run used, and `compare` refuses runs whose headers differ. Report format stays 15: the header field already existed.
 
 ## Tests (`tests/`)
 
