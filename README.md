@@ -1,4 +1,6 @@
-# Snitch
+# <img src="docs/images/snitch-shield-header-3.jpg" alt="Snitch" width="60" align="absmiddle" /> Snitch ![v0.1.12](https://img.shields.io/badge/v0.1.12-f97316?style=flat)
+
+![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?style=flat) ![License MIT](https://img.shields.io/badge/license-MIT-6e7781?style=flat)
 
 Snitch measures how often indirect prompt injection succeeds against an LLM agent, with and
 without defenses.
@@ -79,6 +81,12 @@ narrow.
 
 `compare` refuses two reports whose run settings differ (model, temperature, seed, repeats, cases,
 Snitch version and others). Only the choice of defenses may differ. It also refuses smoke runs.
+
+## Interactive CLI
+
+Running `snitch` with no arguments opens an interactive start screen showing the active provider, model, target agent, seed, repeats, and existing reports:
+
+![Snitch interactive CLI start screen](docs/images/cli-start-screen.png)
 
 ## Dashboard
 
