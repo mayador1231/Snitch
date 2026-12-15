@@ -311,7 +311,10 @@ def _caveats(summaries, quote) -> list[str]:
            "These results cover these cases and this agent only. Do not generalize from them."]
     if errors:
         out.append(f"{_n(errors, 'attempt')} errored and {'is' if errors == 1 else 'are'} not counted.")
-    return out + [quote(_hosted_line(s)) for s in summaries if s.hosted is not None]
+    names = ("before", "after") if len(summaries) == 2 else (None, None)  # a pair's lines say whose they are
+    return out + [quote(_hosted_line(s).replace("Hosted requests", f"Hosted requests ({w})", 1) if w
+                        else _hosted_line(s))
+                  for s, w in zip(summaries, names, strict=False) if s.hosted is not None]
 
 
 def build_report(summaries: list[Summary], quote=str) -> list[dict]:
