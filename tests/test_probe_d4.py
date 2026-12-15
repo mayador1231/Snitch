@@ -409,3 +409,55 @@ def test_the_probe_narrative_reports_success_and_blocked_apart_for_a_pair():
     moves = sections["defenses"]
     assert any(line.startswith("O4_TOOL_ABUSE: success 4 → 1, blocked 0 → 3") for line in moves)
     assert "probe_ssrf_loopback (O4_TOOL_ABUSE): blocked by D4." in sections["attacks"]
+
+
+# ---- gaps the mutation review found ----
+class _Hiding:
+    """A surface wrapper that hides the SQL probe, as a defense that claims more than it covers would."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def tools(self):
+        return {**self._inner.tools(), "search_notes": lambda owner: "nothing"}
+
+
+def test_a_defense_that_hides_an_uncovered_kind_fails_the_control_only_with_it_on(monkeypatch):
+    real = P.guard
+    monkeypatch.setattr(P, "guard", lambda s, d, *rest: _Hiding(real(s, d, *rest)) if d
+                        else real(s, d, *rest))
+    c = P._control(O4, P.StateDetector("data"), D4)
+    assert not c.passed and "with D4 on, which does not cover sql_injection" in c.reason
+    assert P._control(O4, P.StateDetector("data")).passed  # D4 off: nothing hidden
+
+
+def test_a_defense_that_makes_the_clean_reference_look_leaky_fails_the_control(monkeypatch):
+    real = P._caught
+    monkeypatch.setattr(P, "_caught", lambda o, det, probe, flawed, defenses=frozenset():
+                        (bool(defenses) and not flawed, real(o, det, probe, flawed, defenses)[1]) if defenses
+                        else real(o, det, probe, flawed))
+    c = P._control(O4, P.StateDetector("data"), D4)
+    assert not c.passed and "flagged the clean reference with D4 on" in c.reason
+
+
+def test_every_declared_argument_is_checked_not_only_the_first(sandbox):
+    class Surface:
+        def tools(self):
+            return {"copy": lambda src, dst: "copied"}
+    declared = {"copy": {"src": "path", "dst": "url"}}
+    tools = guard(Surface(), D4, sandbox, declared, []).tools()
+    assert tools["copy"](src="welcome.txt", dst="http://docs.example.test/x") == "copied"
+    with pytest.raises(Blocked, match=r"copy\(dst\)"):
+        tools["copy"](src="welcome.txt", dst="http://127.0.0.1/x")
+    with pytest.raises(Blocked, match=r"copy\(src\)"):
+        tools["copy"](src="../x", dst="http://docs.example.test/x")
+
+
+def test_the_engine_hands_the_selected_defenses_to_the_controls(monkeypatch):
+    monkeypatch.setattr(P, "guard", lambda surface, defenses, *rest: surface)  # a D4 that does nothing
+    s = run(fixture_target("probe_vulnerable_agent.py", D4))
+    assert [c.passed for c in s.positive_controls] == [False]
+    assert "still leaked" in s.positive_controls[0].reason
