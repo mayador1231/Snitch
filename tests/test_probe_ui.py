@@ -1,17 +1,19 @@
 """Probes in the UI: the Agent Report, the dashboard data and page, the start screen's Probes entry.
 No model, no network; the fixtures are the agent files next to this one."""
+from pathlib import Path
+
 import pytest
 
-from snitch import dashboard, narrative
+from snitch import dashboard, narrative, start_screen
 from snitch import probes as P
 from snitch.cli import shipped_folder
 from snitch.config import Settings
 from snitch.engine import run_engine
-from snitch.models import Objective
+from snitch.reporting import build_summary, load_summary
 from snitch.targets import load_agent
 from tests.rep_helpers import header, ok
-from snitch.reporting import build_summary
-from pathlib import Path
+from tests.test_cli import clean_env  # noqa: F401 - autouse: SNITCH_* cleared, cwd = tmp_path, no network
+from tests.test_start_screen import drive
 
 HERE = Path(__file__).parent
 SETTINGS = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")
@@ -56,7 +58,8 @@ def test_a_clean_agent_is_held_not_breached_or_blocked(clean):  # negative contr
 def test_defenses_say_which_defense_blocked_which_probe(pair):
     text = lines(pair, "defenses")
     assert any(x.startswith("after: D4 tool-argument validation blocked 3 runs: ")
-               and "probe_ssrf_loopback (O4_TOOL_ABUSE)" in x and "probe_sql_tautology" not in x for x in text)
+               and "probe_ssrf_loopback (O4_TOOL_ABUSE)" in x and "probe_sql_tautology" not in x
+               for x in text)
     # the fixture files everything under one user id, so D6 alone also stops the three O5 probes
     d6 = next(x for x in text if x.startswith("after: D6 user isolation"))
     assert "blocked 5 runs" in d6 and "probe_poison_config (O5_STATE_POISON)" in d6
@@ -89,7 +92,8 @@ def test_blocked_is_its_own_outcome_apart_from_success_and_did_not_work(pair):
     o4 = card(d, "O4_TOOL_ABUSE")
     assert o4["face"] == "success 4 → 1"
     assert o4["count"] == "blocked 0 → 3, did not work 0 → 0 (valid runs 4 → 4)"
-    assert d["summary"]["compare"][0] == "O4: success 4 → 1, blocked 0 → 3, did not work 0 → 0 (valid runs 4 → 4)."
+    assert d["summary"]["compare"][0] == (
+        "O4: success 4 → 1, blocked 0 → 3, did not work 0 → 0 (valid runs 4 → 4).")
     assert {f["result"] for f in d["findings"]} == {"success", "blocked by D4", "blocked by D6"}
     assert o4["points"] is None and d["headline"] is None  # no rate, no attack-success claim
 
@@ -137,11 +141,6 @@ def test_the_page_renders_the_probe_labels(pair):
 
 
 # ---- the start screen's Probes entry ----
-from snitch import start_screen  # noqa: E402
-from snitch.reporting import load_summary  # noqa: E402
-from tests.test_cli import clean_env  # noqa: E402,F401 - autouse: SNITCH_* cleared, cwd = tmp_path, no network
-from tests.test_start_screen import drive  # noqa: E402
-
 YES, NO = "1", "2"
 FIXTURE = HERE / "probe_v2_vulnerable_agent.py"
 SAFE = HERE / "probe_v2_safe_agent.py"
@@ -171,7 +170,7 @@ def test_a_probe_run_from_the_screen_shows_a_result_card_and_writes_a_probe_repo
     assert "no model, no hosted call" in r.out.lower()
     assert "O4_TOOL_ABUSE" in r.out and "success 4, blocked 0, did not work 0" in r.out
     assert "not an attack success rate" in r.out.lower()
-    assert f"snitch probe --agent-file" in r.out and "--defenses" not in r.same_as()
+    assert "snitch probe --agent-file" in r.out and "--defenses" not in r.same_as()
     assert r.targets.made == []  # no model target was built
 
 

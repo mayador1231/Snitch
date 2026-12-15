@@ -371,7 +371,7 @@ def _defense_states(named, labels) -> list[dict]:
     probe = _probe(named)
     out = []
     for key, (name, what) in _DEFENSE_TEXT.items():
-        applies = (key in PROBE_DEFENSES) == probe  # D1 to D3 wrap a model's answer, D4 to D6 the agent's own code
+        applies = (key in PROBE_DEFENSES) == probe  # D1-D3 wrap a model's answer, D4-D6 the agent's code
         states = []
         for (_, s), label in zip(named, labels, strict=True):
             on = applies and key in s.header.defenses
@@ -441,7 +441,8 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
             **face, "objective": o.value, "reading": reading, "subtitle": f"{face['what']} · {reading}",
             "status": status,
             "sides": [{"label": f"{label} (defenses: {_defenses(s)})",
-                       "count": _probe_of(s.results[o]) if probe else _of(s.results[o], o is Objective.BENIGN),
+                       "count": (_probe_of(s.results[o]) if probe
+                                 else _of(s.results[o], o is Objective.BENIGN)),
                        "status": status[n if len(status) > 1 else 0] if status else None,
                        "face_label": _defense_label(s),
                        "percent": (f"success {s.results[o].successes}" if probe else

@@ -1832,9 +1832,8 @@ class _Screen:
                 self._say(f"No such file: {path}", plan.keys)
                 return
             self.session.agents.append(path)
-        chosen = self._choose_defenses(status, sorted(cli.PROBE_DEFENSES),
-                                       ("Probes: choose defenses", "none is allowed: it probes the agent as it is"),
-                                       optional=True)
+        title = ("Probes: choose defenses", "none is allowed: probes the agent as it is")
+        chosen = self._choose_defenses(status, sorted(cli.PROBE_DEFENSES), title, optional=True)
         if chosen is None:
             return
         argv = ["probe", "--agent-file", path] + (["--defenses", ",".join(chosen)] if chosen else [])
