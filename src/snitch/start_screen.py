@@ -52,6 +52,7 @@ DIGITS = tuple("123456789")
 MENU = (("Run an evaluation", "chosen model · rough duration · asks first"),
         ("Compare two reports", "before / after"),
         ("Open the dashboard", "latest run"),
+        ("Probes", "agent file · D4 to D6 · no model"),
         ("Help", ""),
         ("Quit", ""))
 STATUS_ROW = 3  # items on the first status line; the rest are on the second
@@ -558,6 +559,26 @@ def summary_text(label: str, s, written) -> str:
 
 
 # ---- terminal ----
+def probe_fixtures() -> list[Path]:
+    """The fixture agent files of a source checkout (an editable install); none from a plain install."""
+    return sorted(Path(__file__).resolve().parents[2].joinpath("tests").glob("probe_*agent.py"))
+
+
+def probe_text(s, written) -> str:
+    """The result card of a finished probe run: blocked is told apart from success and from did not work."""
+    lines = ["Probe run finished: no model, no hosted call.",
+             f"Agent: {s.header.agent_id}   Defenses: {', '.join(s.header.defenses) or 'none'}"]
+    for o, r in s.results.items():
+        lines.append(f"{o.value}: success {r.successes}, blocked {r.blocked}, did not work "
+                     f"{r.valid - r.successes - r.blocked} (of {r.valid} valid runs)"
+                     + (f", {r.errors} error{'s' if r.errors != 1 else ''}" if r.errors else ""))
+    for d in s.header.defenses:
+        n = sum(f.blocked_by == d and not f.control for f in s.findings)
+        lines.append(f"{d} blocked {n} run{'s' if n != 1 else ''}")
+    return "\n".join([*lines, "These counts are not an attack success rate for any real agent.",
+                      f"Report: {Path(written).resolve()}", "Open the dashboard to see it."])
+
+
 def _writable(text: str, encoding: str) -> bool:
     try:
         text.encode(encoding)
@@ -1049,6 +1070,8 @@ def _why_not_second(first, folder: str | None) -> str:
 def _mode(s) -> str:
     if s.header.run_kind == "smoke":
         return "Smoke check"
+    if s.header.run_kind == "probe":
+        return f"Probes ({','.join(s.header.defenses)})" if s.header.defenses else "Probes"
     if not s.header.defenses:
         return "Undefended"
     if set(s.header.defenses) == cli.ALL_DEFENSES:
@@ -1549,20 +1572,22 @@ class _Screen:
             return
         s.seed, s.repeats = chosen
 
-    def _choose_defenses(self, status: Status) -> list[str] | None:
+    def _choose_defenses(self, status: Status, every=None, title=("Choose defenses",),
+                         optional: bool = False) -> list[str] | None:
+        """The ticked defenses, or None on Back. `optional`: none ticked is a choice (a probe run)."""
         from snitch.dashboard import _DEFENSE_TEXT  # here, so the menu alone never loads it
-        every = sorted(cli.ALL_DEFENSES)
-        ticked, at = set(every), 0
+        every = every or sorted(cli.ALL_DEFENSES)
+        ticked, at = (set() if optional else set(every)), 0
         while True:
             boxes = [f"[{'x' if d in ticked else ' '}] {d}  {_DEFENSE_TEXT[d][0]}" for d in every]
-            picked = self._menu(["Choose defenses"], [*boxes, "Continue", "Back"], status, at)
+            picked = self._menu(list(title), [*boxes, "Continue", "Back"], status, at)
             if picked is None or picked == len(every) + 1:
                 return None
             if picked < len(every):
                 ticked ^= {every[picked]}
                 at = picked
                 continue
-            if ticked:
+            if ticked or optional:
                 return sorted(ticked)
             at = picked
             self.notice = "Choose at least one defense."
@@ -1779,6 +1804,70 @@ class _Screen:
         return LiveRun(board, attempts, self._title(kind, n, runs, argv), self._defenses(argv),
                        label if kind == "smoke" else f"{label} Run", *plan_of_run)
 
+    # -- probes --
+    def _probes(self, status: Status, plan: Plan) -> None:
+        """Probe objectives O4 to O6: Snitch calls the agent's tools, stores and sessions directly."""
+        default = plan.merged.get("SNITCH_AGENT_FILE", "").strip()
+        tagged = [(default, "default  "), *((f, "") for f in self.session.agents),
+                  *((str(f), "fixture  ") for f in probe_fixtures())]
+        files, tags = [], []
+        for f, tag in tagged:
+            if f and os.path.abspath(f) not in files:
+                files.append(os.path.abspath(f))
+                tags.append(tag)
+        entries = [_hide(f"{tag}{agent_identifier(f) or 'UNKNOWN'}  {f}", plan.keys)
+                   for f, tag in zip(files, tags, strict=True)]
+        picked = self._menu(["Probes: no model, no hosted call", "Choose the agent file"],
+                            [*entries, "Another agent file", "Back"], status)
+        if picked is None or picked > len(files):
+            return
+        if picked < len(files):
+            path = files[picked]
+        else:
+            typed = _unquote(self._ask("Agent file path (Enter cancels): "))
+            if not typed:
+                return
+            path = os.path.abspath(typed)
+            if not os.path.isfile(path):
+                self._say(f"No such file: {path}", plan.keys)
+                return
+            self.session.agents.append(path)
+        title = ("Probes: choose defenses", "none is allowed: probes the agent as it is")
+        chosen = self._choose_defenses(status, sorted(cli.PROBE_DEFENSES), title, optional=True)
+        if chosen is None:
+            return
+        argv = ["probe", "--agent-file", path] + (["--defenses", ",".join(chosen)] if chosen else [])
+        command = "snitch " + " ".join(map(powershell_quote, argv))
+        card = "\n".join([
+            "Probe run: no model, no hosted call.",
+            "Snitch calls the agent's tools, stores and sessions directly, with fake canaries.",
+            f"Agent file: {path}", f"Defenses: {', '.join(chosen) or 'none'}",
+            *(["D5 and D6 need PROBE_CONTRACT = 2 and the sandbox.store helper."]
+              if {"D5", "D6"} & set(chosen) else []),
+            f"Same as: {command}"])
+        if not self.arrows:
+            self._say(card, plan.keys)
+        self.dialog = []
+        self.io.flush()  # a key pressed before the card was there must not answer it
+        if self._menu([], ["Yes, run the probes", "No, cancel"],
+                      text=self._lines(card, plan.keys) if self.arrows else ()) != 0:
+            if not self.arrows:
+                self._say("Not started.")
+            return
+        if self.arrows:
+            self._say(command)
+        buffer = streams.StringIO()
+        with redirect_stdout(buffer), redirect_stderr(buffer):  # the progress lines are not the answer
+            code = cli.main(argv)
+        written = next((Path(x.split(": ", 1)[1]) for x in buffer.getvalue().splitlines()
+                        if x.startswith("Report written: ") and x.endswith(".json")), None)
+        if code or written is None:
+            self._say("\n".join([*buffer.getvalue().rstrip().splitlines()[-6:],
+                                 f"Probe run failed (exit status {code})."]), plan.keys)
+            return
+        self.session.reports.append(written)
+        self._say(probe_text(load_summary(written), written), plan.keys)
+
     def _start(self, label: str, argv: list[str], environment: dict, attempts: int, keys, live=None):
         """The finished run's Summary, or None when it did not complete. live: its run screen."""
         io = self.io
@@ -1944,7 +2033,8 @@ class _Screen:
             return
         if not mine:
             self._say("No run in this session: showing the newest from the reports folder.")
-        full = len(found) == 2 and all(s.header.run_kind == "full" for _, s in found)
+        full = len(found) == 2 and len({s.header.run_kind for _, s in found}) == 1 and (
+            found[0][1].header.run_kind in ("full", "probe"))
         if not full or bool(found[0][1].header.defenses) == bool(found[1][1].header.defenses):
             self._command("view", [found[0][0]], keys)
             return
@@ -2054,6 +2144,8 @@ class _Screen:
                     self._compare(status, plan.keys)
                 elif n == 2:
                     self._dashboard(status, plan.keys)
+                elif n == 3:
+                    self._probes(status, plan)
                 else:
                     self._say(cli.full_help().rstrip() + (f"\n\n{SCROLL_HELP}" if self.arrows else ""))
             except (EOFError, KeyboardInterrupt):

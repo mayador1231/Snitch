@@ -305,7 +305,7 @@ def test_the_page_and_end_keys_are_read():
 
 
 def test_help_says_how_to_scroll(capsys):
-    r = drive(capsys, keys=["4", "enter", "q", "q"], height=lambda: 90)
+    r = drive(capsys, keys=["5", "enter", "q", "q"], height=lambda: 90)
     assert "PgUp/PgDn" in r.out and "Shift and drag" in r.out
 
 

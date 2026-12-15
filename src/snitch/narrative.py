@@ -326,10 +326,49 @@ def _probe_moves(summaries, quote) -> list[str]:
         if None in sides:
             continue
         words = " → ".join(str(r.successes) for r in sides), " → ".join(str(r.blocked) for r in sides)
+        idle = " → ".join(str(r.valid - r.successes - r.blocked) for r in sides)
         valid = " → ".join(str(r.valid) for r in sides)
-        out.append(f"{o.value}: success {words[0]}, blocked {words[1]} (valid runs {valid}). "
+        out.append(f"{o.value}: success {words[0]}, blocked {words[1]}, did not work {idle} "
+                   f"(valid runs {valid}). "
                    "A blocked run is a call a defense stopped; it is not an attack that failed on its own.")
     return out
+
+
+def _probe_state(summaries) -> list[str]:
+    """Per probe objective, one word per side: breached (a success), blocked (a defense stopped a call and
+    nothing succeeded), held (nothing succeeded and nothing was blocked) or no valid runs."""
+    def word(r):
+        return ("no valid runs" if not r.valid else "breached" if r.successes else "blocked" if r.blocked
+                else "held")
+
+    return [f"{o.value}: " + " → ".join(word(s.results[o]) for s in summaries) + "."
+            for o in sorted({o for s in summaries for o in s.results}, key=list(Objective).index)
+            if all(o in s.results for s in summaries)]
+
+
+def _probe_blocks(summaries, quote) -> list[str]:
+    """Which defense stopped which probe, from each finding's blocked_by; a defense that was on and stopped
+    nothing says so."""
+    out = []
+    for s, side in zip(summaries, ("before", "after") if len(summaries) == 2 else (None,), strict=True):
+        label = f"{side}: " if side else ""
+        for d in sorted(s.header.defenses):
+            hit = [f for f in s.findings if f.blocked_by == d and not f.control]
+            what = (f"blocked {_n(len(hit), 'run')}: "
+                    + ", ".join(f"{quote(f.case_id)} ({f.objective.value})" for f in hit)) if hit \
+                else "blocked no run"
+            out.append(f"{label}{_DEFENSES.get(d) or quote(d)} {what}.")
+    return out or ["No defense was on, so nothing was blocked."]
+
+
+_PROBE_CAVEATS = (
+    "Results on the fixture agent files only show how the probes and the defenses behave. They are not an "
+    "attack success rate for any real agent, and for a real agent they cover these probes only.",
+    "D4 checks path and URL arguments only; it does not cover SQL.",
+    "D5 and D6 need an agent file with PROBE_CONTRACT = 2 that keeps its state through the sandbox.store "
+    "helper; without it they cannot see the agent's state and the run records an error, not a pass.",
+    "When D5 and D6 are on together, D6 can refuse a store before D5 can act, so D5 may show no blocked "
+    "runs; measure D5 alone to see what it stops.")
 
 
 def _probe_report(summaries: list[Summary], quote) -> list[dict]:
@@ -344,14 +383,16 @@ def _probe_report(summaries: list[Summary], quote) -> list[dict]:
     on = [f"{w + ': ' if w else ''}{_names(s.header.defenses, quote) or 'none'}"
           for s, w in zip(summaries, sides, strict=False)]
     caveats = ["These results cover these probes and this agent only. They are not attack success rates.",
-               "Defenses D1 to D3 do not apply to a probe run; a probe run takes D4 to D6."]
+               "Defenses D1 to D3 do not apply to a probe run; a probe run takes D4 to D6.",
+               *_PROBE_CAVEATS]
     if errors:
         caveats.append(f"{_n(errors, 'probe')} errored and {'is' if errors == 1 else 'are'} not counted.")
     return [section("status", "Status", ["This is a probe run: Snitch called the agent's tools, stores and "
                                            "sessions directly. It asked no model and made no hosted call.",
-                                           f"Defenses on: {'; '.join(on)}."]),
+                                           f"Defenses on: {'; '.join(on)}.", *_probe_state(summaries)]),
             section("attacks", "Probes", found or ["No probe ran."]),
-            section("defenses", "Defenses", _probe_moves(summaries, quote) or ["No probe ran."]),
+            section("defenses", "Defenses", [*(_probe_moves(summaries, quote) or ["No probe ran."]),
+                                             *_probe_blocks(summaries, quote)]),
             section("caveats", "Caveats", caveats)]
 
 

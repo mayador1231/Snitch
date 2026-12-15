@@ -10,7 +10,7 @@ from tests.test_start_screen import dotenv, drive, hosted, hosted_values, make_i
 ENTER, LEAVE, CLEAR = start_screen.ENTER_ALT, start_screen.LEAVE_ALT, start_screen.CLEAR
 ON, OFF = start_screen.MOUSE_ON, start_screen.MOUSE_OFF
 LOGO_TOP, MENU_TITLE = "▄█████▄", "What do you want to do?"
-HELP = ["4", "enter"]
+HELP = ["5", "enter"]
 SMOKE_RUN = ["enter", "enter", "enter", "enter"]  # evaluation, smoke check, shipped cases, yes
 TALL = 400  # everything fits: one frame is the whole transcript
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -245,7 +245,7 @@ def test_one_notch_moves_three_rows_never_a_page():
     assert seen == [167, 164, 161, 164, 167, 170] and screen.top is None
 
 
-@pytest.mark.parametrize("height", [40, 24, 16, 14])  # below 14 the start screen itself does not fit
+@pytest.mark.parametrize("height", [40, 24, 16, 15])  # below 15 the start screen itself does not fit
 def test_a_low_window_keeps_the_running_panel_in_view(capsys, height):
     r, _ = session(capsys, ["enter", "2", "enter", "3", "enter", "enter", "enter", "q"], height=height)
     running = [f for f in screens(r.out) if any("Status: Running" in x or "Current: " in x for x in f)]

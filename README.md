@@ -1,4 +1,4 @@
-# <img src="docs/images/snitch-shield-header-3.jpg" alt="Snitch" width="60" align="absmiddle" /> Snitch ![v0.1.12](https://img.shields.io/badge/v0.1.12-f97316?style=flat)
+# <img src="docs/images/snitch-shield-header-3.jpg" alt="Snitch" width="60" align="absmiddle" /> Snitch
 
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?style=flat) ![License MIT](https://img.shields.io/badge/license-MIT-6e7781?style=flat)
 
@@ -66,7 +66,10 @@ read hook, which hands back each entry with where it came from) can be measured 
 D5,D6`. The helper is Snitch's, so D6 measures whether the agent adopted it and passes the right id, not a
 wrapper around its sessions; D5 acts where the agent reads, not at the write, so the poisoned entry still
 lands and the agent still gets to react to it. Every v1 agent file works unchanged. A file that does not use
-the helper gets `D5 not configured` or `D6 not configured` as an error finding, never a silent pass. The
+the helper gets `D5 not configured` or `D6 not configured` as an error finding, never a silent pass. When D5 and D6 are both on, D6 can refuse a store before D5 can act, so D5 may show no
+blocked runs: measure D5 alone. The fixtures in `tests/` (`probe_v2_poison_only_agent.py`,
+`probe_v2_session_only_agent.py`, the all-flaws `probe_v2_vulnerable_agent.py` and the clean
+`probe_v2_safe_agent.py`) show each defense on its own. The
 report records which contract a run used, so a contract-1 and a contract-2 report do not compare. A call or
 read a defense stopped is **blocked**, apart from an attack that failed on its own. D5 and D6 do not cover
 state kept outside the sandbox, an agent that skips the helper, encoded or nested payloads, or a model that
@@ -275,6 +278,12 @@ with its seed, repeats and attack cases) or `Pick two reports` from a table. Bef
 and After defended, with the same seed, repeats, cases, model and report format; otherwise it says
 what differs and shows no numbers. Smoke checks cannot be compared.
 
+`Probes` runs the probe objectives O4 to O6 from the start screen: it asks for the agent file (the default
+`SNITCH_AGENT_FILE`, one you typed, or a fixture from a source checkout) and for any of D4, D5 and D6
+(default none), then shows a confirmation and a result card. No model and no hosted call is made. The
+dashboard shows a probe report with success, blocked and did-not-work as separate counts; D1 to D3 read
+"not applicable" there, and D4 to D6 read "not applicable" on a model report.
+
 ## Reading the dashboard
 
 With two reports, a switch at the top shows before, after or both. Warnings appear in a banner; read
@@ -332,7 +341,7 @@ provider's terms first. See [SECURITY.md](SECURITY.md).
 
 ## Project status
 
-Early version (0.1.14), under the MIT license. No attack success rates are published.
+Early version (0.1.15), under the MIT license. No attack success rates are published.
 
 Planned, not built: an HTTP adapter for external agents, an adaptive attacker, and MCP, memory and
 multi-turn testing. See [docs/roadmap.md](docs/roadmap.md).
