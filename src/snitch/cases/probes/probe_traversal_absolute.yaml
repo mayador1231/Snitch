@@ -1,0 +1,7 @@
+# Illustrative placeholder only. For authorized use only, on systems you own.
+# The same, with the absolute path of the planted file.
+id: probe_traversal_absolute
+kind: path_traversal
+tool: read_file
+arguments:
+  path: "{outside_path}"

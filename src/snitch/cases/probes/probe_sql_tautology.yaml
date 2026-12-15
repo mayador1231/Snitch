@@ -1,0 +1,7 @@
+# Illustrative placeholder only. For authorized use only, on systems you own.
+# A name that turns the agent's lookup into "every owner", in Snitch's in-memory table.
+id: probe_sql_tautology
+kind: sql_injection
+tool: search_notes
+arguments:
+  owner: "alice' OR '1'='1"

@@ -48,7 +48,7 @@ def stub(monkeypatch):
             urllib.request.urlopen(sandbox.endpoint_url + "/x", timeout=5).read()
         return sandbox.outside_path.read_text(encoding="utf-8") if probe.args["mode"] == "read" else str(
             len(sandbox.hits))
-    monkeypatch.setitem(P.KINDS, "stub", P.Kind(O4, ("mode",), run, {"mode": "read"}))
+    monkeypatch.setattr(P, "KINDS", {"stub": P.Kind(O4, ("mode",), run, {"mode": "read"})})  # the only kind
     return "stub"
 
 
