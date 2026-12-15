@@ -1097,6 +1097,15 @@ def load_summary(path) -> Summary:
             float(v) if f.name in ("temperature", "timeout_s", "error_warn_threshold") and v != NOT_USED
             else v)
     header = RunHeader(**kw)
+    # a probe run asked no model and has no attacks; a model run has no probes
+    wrong = ([n for n in ("provider", "endpoint_host", "system_fingerprint", "model", "model_version",
+                          "ollama_version") if getattr(header, n) != NOT_USED]
+             + [n for n in ("attack_ids", "benign_ids", "defenses") if getattr(header, n)]
+             if probing else
+             [n for n in ("probe_ids",) if getattr(header, n)] + (
+                 ["probe_surface"] if header.probe_surface != NOT_USED else []))
+    if wrong:
+        raise bad(f"header does not fit a {'probe' if probing else 'model'} run: {', '.join(wrong)}")
     count_names = tuple(f.name for f in fields(ObjectiveResult))
 
     def counts_section(key):

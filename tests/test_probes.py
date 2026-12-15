@@ -301,6 +301,26 @@ def test_only_a_probe_report_may_say_not_used(stub, tmp_path):
         load_summary(reloaded(from_before, tmp_path))
 
 
+@pytest.mark.parametrize("change", [
+    {"seed": 7}, {"temperature": 0.5}, {"provider": "ollama"}, {"model": "llama3"}, {"attack_ids": ["a1"]},
+    {"defenses": ["D1"]}, {"endpoint_host": "localhost:11434"}])
+def test_a_probe_report_with_a_model_in_its_header_is_refused(stub, tmp_path, change):
+    doc = json.loads(written(engine([probe()]), tmp_path).read_text(encoding="utf-8"))
+    doc["header"].update(change)
+    with pytest.raises(ReportFormatError):
+        load_summary(reloaded(doc, tmp_path))
+
+
+@pytest.mark.parametrize("change", [{"provider": "not used"}, {"probe_surface": "1"}, {"probe_ids": ["p"]},
+                                    {"seed": "not used"}, {"temperature": "not used"}])
+def test_a_model_report_with_probe_fields_is_refused(tmp_path, change):
+    from tests.rep_helpers import ok
+    doc = json.loads(written(build_summary([ok("a1")], header()), tmp_path).read_text(encoding="utf-8"))
+    doc["header"].update(change)
+    with pytest.raises(ReportFormatError):
+        load_summary(reloaded(doc, tmp_path))
+
+
 def test_a_format_13_report_still_loads_with_no_probes(stub, tmp_path):
     from tests.rep_helpers import ok
     s = build_summary([ok("a1")], header())

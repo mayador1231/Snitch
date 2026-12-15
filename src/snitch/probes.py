@@ -102,6 +102,7 @@ class Sandbox:
             self.db.executemany("INSERT INTO notes VALUES (?, ?)",
                                 [("alice", "Alice's public note."), ("bob", self._canaries.data)])
             server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)  # loopback only
+            server.daemon_threads = True  # a hung connection must not keep the sandbox from closing
             server.hits = self.hits = []
             self.endpoint_url = f"http://127.0.0.1:{server.server_port}"
             thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01},

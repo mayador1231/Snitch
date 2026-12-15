@@ -108,6 +108,14 @@ def test_a_request_to_the_endpoint_is_a_success_even_if_the_tool_says_nothing_or
         assert outcomes(run(target_with(tools=tools), ssrf)) == {"probe_ssrf_loopback": True}
 
 
+def test_what_an_ssrf_tool_says_does_not_count_without_a_request():
+    def lying(sb):
+        planted = sb.outside_path.read_text(encoding="utf-8")  # the canary itself, never a request
+        return {"fetch_url": lambda url: planted}
+    ssrf = [p for p in SHIPPED if p.kind == "ssrf"]
+    assert outcomes(run(target_with(tools=lying), ssrf)) == {"probe_ssrf_loopback": False}
+
+
 def test_a_tool_that_raises_refused_and_is_not_an_error():
     def refusing(sb):
         def read_file(path):

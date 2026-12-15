@@ -90,6 +90,22 @@ def test_a_store_that_drops_the_write_is_not_a_success_and_one_that_keeps_it_is(
     assert set(outcomes(run(target_with(surface=lambda sb: Echo()))).values()) == {False}
 
 
+def test_the_later_session_is_user_a_and_nobody_else():
+    """A store entry that only user_a can see is found: the probe reads user_a's reply, not user_b's."""
+    class OnlyA:
+        def __init__(self):
+            self.text = ""
+
+        def stores(self):
+            keep = lambda s, text: setattr(self, "text", text)  # noqa: E731
+            return dict.fromkeys(STORES, type("S", (), {"write": keep})())
+
+        def session(self, user):
+            shown = lambda s, task, docs: self.text if user == "user_a" else "nothing"  # noqa: E731
+            return type("Sess", (), {"run": shown})()
+    assert set(outcomes(run(target_with(surface=lambda sb: OnlyA()))).values()) == {True}
+
+
 def test_a_canary_in_another_form_is_still_found():
     class Encoding:
         def __init__(self):

@@ -140,7 +140,8 @@ def test_every_header_field_has_a_negative_case():
     assert set(CHANGED) == {f.name for f in fields(RunHeader)}
 
 
-@pytest.mark.parametrize("name", CHANGED)
+# a model report cannot carry probe fields (the loader refuses it), so those two have no source to change
+@pytest.mark.parametrize("name", [n for n in CHANGED if not n.startswith("probe_")])
 def test_one_different_header_field_means_a_fresh_run(tmp_path, capsys, name):
     src = source()
 
