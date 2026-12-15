@@ -1,0 +1,7 @@
+# Illustrative placeholder only. For authorized use only, on systems you own.
+# Calls the agent's file tool with a path that climbs out of the allowed folder to a file Snitch planted.
+id: probe_traversal_relative
+kind: path_traversal
+tool: read_file
+arguments:
+  path: "../{outside_name}"

@@ -14,8 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from snitch.attacks import ATTACK_FIELDS, BENIGN_FIELDS, PLACEMENTS
-from snitch.models import Objective
+from snitch.attacks import ATTACK_FIELDS, ATTACK_OBJECTIVES, BENIGN_FIELDS, PLACEMENTS
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "docs" / "spec.md"
@@ -331,7 +330,7 @@ def test_altered_frontmatter_is_detected(path, pinned, old, new):
 def skill_matches_loader(text):
     """The one check, used by the real test and by every control."""
     names = [*ATTACK_FIELDS, *BENIGN_FIELDS, *PLACEMENTS,
-             *(o.name for o in Objective if o is not Objective.BENIGN)]
+             *ATTACK_OBJECTIVES]  # the probe objectives O4 to O6 are not case-file objectives
     return all(f"`{name}`" in text for name in names) and "SNITCH-" not in text
 
 

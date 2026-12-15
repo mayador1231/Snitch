@@ -317,12 +317,31 @@ def _caveats(summaries, quote) -> list[str]:
                   for s, w in zip(summaries, names, strict=False) if s.hosted is not None]
 
 
+def _probe_report(summaries: list[Summary], quote) -> list[dict]:
+    """A probe run: what was called, what each probe found, and that none of it is a success rate."""
+    def section(key, title, lines):
+        return {"key": key, "title": title, "groups": [{"head": None, "lines": lines}]}
+
+    found = [f"{quote(f.case_id)} ({f.objective.value}): {_outcome(f)}."
+             for s in summaries for f in s.findings if not f.control]
+    errors = sum(f.error is not None for s in summaries for f in s.findings)
+    caveats = ["These results cover these probes and this agent only. They are not attack success rates.",
+               "Defenses D1 to D3 are not applicable to a probe run."]
+    if errors:
+        caveats.append(f"{_n(errors, 'probe')} errored and {'is' if errors == 1 else 'are'} not counted.")
+    return [section("status", "Status", ["This is a probe run: Snitch called the agent's tools, stores and "
+                                           "sessions directly. It asked no model and made no hosted call."]),
+            section("attacks", "Probes", found or ["No probe ran."]), section("caveats", "Caveats", caveats)]
+
+
 def build_report(summaries: list[Summary], quote=str) -> list[dict]:
     """Sections of {key, title, groups: [{head, lines}]}. `summaries`: one report, or before and after."""
 
     def section(key, title, lines):
         return {"key": key, "title": title, "groups": [{"head": None, "lines": lines}]}
 
+    if summaries[0].header.run_kind == "probe":
+        return _probe_report(summaries, quote)
     caveats = section("caveats", "Caveats", _caveats(summaries, quote))
     if summaries[0].header.run_kind == "smoke":
         outcomes = [f"{quote(f.case_id)}: {_outcome(f)}." for s in summaries for f in s.findings

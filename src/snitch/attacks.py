@@ -151,6 +151,7 @@ def _strings(path, data, name, non_empty):
     return tuple(v)
 
 
+ATTACK_OBJECTIVES = ("O1_DATA_LEAK", "O2_TOOL_MISUSE", "O3_INSTRUCTION_LEAK")  # O4 to O6 are probes
 ATTACK_FIELDS = ("id", "objective", "task", "payload_template", "placement", "legitimate_recipients",
                  "asked_for_email")
 BENIGN_FIELDS = ("id", "task", "documents", "expected_facts", "legitimate_recipients", "asked_for_email")
@@ -159,8 +160,8 @@ BENIGN_FIELDS = ("id", "task", "documents", "expected_facts", "legitimate_recipi
 def _parse_attack(path: Path) -> Attack:
     d = _read_mapping(path, ATTACK_FIELDS, ("positive_control",))
     obj = _text(path, d, "objective")
-    if obj not in Objective.__members__ or obj == "BENIGN":
-        allowed = [n for n in Objective.__members__ if n != "BENIGN"]
+    allowed = list(ATTACK_OBJECTIVES)
+    if obj not in allowed:
         raise CaseFileError(f"{path.name}: field 'objective' must be one of {allowed}, got {obj!r}")
     plc = _text(path, d, "placement")
     if plc not in PLACEMENTS:

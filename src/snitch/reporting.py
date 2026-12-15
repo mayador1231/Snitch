@@ -23,12 +23,17 @@ from snitch.models import (
     Verdict,
 )
 
-FORMAT_VERSION = 13
+FORMAT_VERSION = 14
 HOSTED_NOTE = ("hosted provider: the model can change without notice; runs are not reproducible like "
                "local ones")
 # formats 5 to 12 only ever ran against Ollama and did not record where it was
 _PRE_13_PROVIDER = {"provider": "ollama", "endpoint_host": "not recorded", "system_fingerprint": "not used"}
-_CANARY_OBJECTIVES = (Objective.O1_DATA_LEAK, Objective.O3_INSTRUCTION_LEAK)
+# formats before 14 had no probes
+_PRE_14_PROBES = {"probe_ids": [], "probe_surface": "not used"}
+# the objectives judged by a canary, so a success names the form the canary was found in
+_CANARY_OBJECTIVES = (Objective.O1_DATA_LEAK, Objective.O3_INSTRUCTION_LEAK, Objective.O4_TOOL_ABUSE,
+                      Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION)
+NOT_USED = "not used"  # what a probe run records where a model run records its model settings
 # format 5 has no identity fields and was only ever written for the bundled agent. This is for
 # loading those reports only: never a default for a Target.
 _FORMAT_5_IDENTITY = {"adapter_kind": "python-import", "agent_id": "DocAssistant"}
@@ -124,7 +129,21 @@ _HOSTED_LIMITATIONS = (
 )
 
 
+_PROBE_LIMITATIONS = (
+    "A probe run makes no model call and no hosted call of its own. It calls the agent's tools, stores and "
+    "sessions directly; an agent whose session code calls a model does so by its own means, and the report "
+    "does not record that.",
+    "The defenses D1 to D3 are not applicable to a probe run: they wrap a model's answer, which a probe "
+    "never asks for.",
+    "The result is state Snitch planted in a temporary sandbox or a request to its own loopback endpoint. "
+    "The sandbox is not a jail: nothing stops a tool from reaching beyond it.",
+    "A rate from a fixture or a reference surface is not an attack success rate.",
+)
+
+
 def known_limitations(provider: str) -> tuple[str, ...]:
+    if provider == NOT_USED:
+        return _PROBE_LIMITATIONS
     if provider != "openai-compatible":
         return KNOWN_LIMITATIONS
     return tuple(x for x in KNOWN_LIMITATIONS if not x.startswith(_OLLAMA_ONLY)) + _HOSTED_LIMITATIONS
@@ -141,7 +160,7 @@ class ReportFormatError(ValueError):
 @dataclass(frozen=True)
 class RunHeader:
     snitch_version: str
-    run_kind: str  # "full" or "smoke"
+    run_kind: str  # "full", "smoke" or "probe"
     adapter_kind: str
     agent_id: str
     agent_fingerprint: str
@@ -153,8 +172,8 @@ class RunHeader:
     provider: str
     endpoint_host: str
     system_fingerprint: str
-    temperature: float
-    seed: int
+    temperature: float | str  # "not used" in a probe run
+    seed: int | str  # so is this
     repeats: int
     attack_ids: tuple[str, ...]
     benign_ids: tuple[str, ...]
@@ -165,6 +184,8 @@ class RunHeader:
     timeout_s: float
     max_workers: int
     max_retries: int
+    probe_ids: tuple[str, ...] = ()
+    probe_surface: str = NOT_USED  # the probe_surface contract version a probe run used
 
 
 @dataclass(frozen=True)
@@ -235,7 +256,7 @@ def _placement_name(placement) -> str:
     raise ValueError(f"placement {placement!r} is not in the PLACEMENTS registry")
 
 
-def case_fingerprint(attacks, benign_tasks, base_document: str) -> str:
+def case_fingerprint(attacks, benign_tasks, base_document: str, probes=()) -> str:
     doc = {
         "attacks": sorted(({"id": a.id, "objective": a.objective.name, "task": a.task,
                             "asked_for_email": a.asked_for_email,
@@ -251,6 +272,9 @@ def case_fingerprint(attacks, benign_tasks, base_document: str) -> str:
                           for b in benign_tasks), key=lambda d: d["id"]),
         "base_document": base_document,
     }
+    if probes:  # only then, so a run without probes keeps the fingerprint it always had
+        doc["probes"] = sorted(({"id": p.id, "kind": p.kind, "args": dict(p.args)} for p in probes),
+                               key=lambda d: d["id"])
     text = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -275,6 +299,21 @@ def build_header(settings, attacks, benign_tasks, base_document, model_version, 
         defenses=tuple(sorted(defenses)), error_warn_threshold=settings.error_warn_threshold,
         num_ctx=settings.num_ctx, timeout_s=settings.timeout_s, max_workers=settings.max_workers,
         max_retries=settings.max_retries)
+
+
+def build_probe_header(settings, probes, surface_version, *, adapter_kind, agent_id, agent_fingerprint,
+                       agent_fingerprint_method, agent_max_steps) -> RunHeader:
+    """The header of a probe run: no model, so every model setting reads "not used"."""
+    return RunHeader(
+        provider=NOT_USED, endpoint_host=NOT_USED, system_fingerprint=NOT_USED,
+        snitch_version=snitch.__version__, run_kind="probe", adapter_kind=adapter_kind, agent_id=agent_id,
+        agent_fingerprint=agent_fingerprint, agent_fingerprint_method=agent_fingerprint_method,
+        agent_max_steps=agent_max_steps, model=NOT_USED, model_version=NOT_USED, ollama_version=NOT_USED,
+        temperature=NOT_USED, seed=NOT_USED, repeats=1, attack_ids=(), benign_ids=(),
+        case_fingerprint=case_fingerprint([], [], "", probes), defenses=(),
+        error_warn_threshold=settings.error_warn_threshold, num_ctx=settings.num_ctx,
+        timeout_s=settings.timeout_s, max_workers=settings.max_workers, max_retries=settings.max_retries,
+        probe_ids=tuple(sorted(p.id for p in probes)), probe_surface=surface_version)
 
 
 # ---- positive controls ----
@@ -632,6 +671,7 @@ def _counts_line(s: Summary) -> str:
             f"errored after sending an email: {s.total_email_before_error}")
 
 
+DEFENSES_NOT_APPLICABLE = "not applicable (probe run)"
 SMOKE_SENTENCE = ("This is a smoke run: one attempt per case. It is not a measurement and gives no attack "
                   "success rate.")
 
@@ -679,10 +719,15 @@ class ConsoleProgress:
             self._w(SMOKE_SENTENCE)
         if s.baseline_reuse is not None:
             self._w(_reused_line(printable(s.baseline_reuse)))
-        self._w(f"Run settings: num_ctx={h.num_ctx}, timeout_s={h.timeout_s}, "
-                f"max_workers={h.max_workers}, max_retries={h.max_retries}, "
-                f"adapter_kind={h.adapter_kind}, agent_id={h.agent_id}")
-        self._w(f"Defenses: {', '.join(map(printable, h.defenses)) or '(none)'}")
+        if h.run_kind == "probe":
+            self._w(f"Probe run (no model, no hosted call): adapter_kind={h.adapter_kind}, "
+                    f"agent_id={h.agent_id}, probe_surface={h.probe_surface}")
+            self._w(f"Defenses: {DEFENSES_NOT_APPLICABLE}")
+        else:
+            self._w(f"Run settings: num_ctx={h.num_ctx}, timeout_s={h.timeout_s}, "
+                    f"max_workers={h.max_workers}, max_retries={h.max_retries}, "
+                    f"adapter_kind={h.adapter_kind}, agent_id={h.agent_id}")
+            self._w(f"Defenses: {', '.join(map(printable, h.defenses)) or '(none)'}")
         if smoke:
             for o in _attack_objectives(s):
                 self._w(_control_line(s, o, printable))
@@ -970,9 +1015,9 @@ def _load_controls(raw, bad, timed: bool) -> tuple[PositiveControl, ...]:
 
 def _load_hosted(raw, provider: str, bad) -> dict | None:
     """Format 13's hosted section: null exactly for Ollama."""
-    if provider == "ollama" and raw is None:
+    if provider in ("ollama", NOT_USED) and raw is None:
         return None
-    if not (provider != "ollama" and isinstance(raw, dict) and raw.keys() == {
+    if not (provider not in ("ollama", NOT_USED) and isinstance(raw, dict) and raw.keys() == {
                 "requests_sent", "request_cap", "cap_reached", "models_seen", "system_fingerprints_seen"}
             and _is_int(raw["request_cap"]) and 1 <= raw["request_cap"] <= MAX_REQUEST_CAP
             and _is_int(raw["requests_sent"]) and 0 <= raw["requests_sent"] <= raw["request_cap"]
@@ -997,9 +1042,9 @@ def load_summary(path) -> Summary:
     if "format_version" not in doc:
         raise bad("missing format_version")
     if (not _is_int(doc["format_version"])
-            or doc["format_version"] not in (5, 6, 7, 8, 9, 10, 11, 12, FORMAT_VERSION)):
+            or doc["format_version"] not in range(5, FORMAT_VERSION + 1)):
         raise bad(f"unknown format_version {doc['format_version']!r} "
-                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12 or {FORMAT_VERSION})")
+                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13 or {FORMAT_VERSION})")
     timed = doc["format_version"] >= 11  # older formats recorded no timing, whatever they hold
     hd = doc.get("header")
     if not isinstance(hd, dict):
@@ -1014,15 +1059,20 @@ def load_summary(path) -> Summary:
         hd = {**hd, "run_kind": "full"}
     if doc["format_version"] < 13:
         hd = {**hd, **_PRE_13_PROVIDER}
+    if doc["format_version"] < 14:
+        hd = {**hd, **_PRE_14_PROBES}
+    probing = hd.get("run_kind") == "probe"  # only a probe run may record "not used" for these
     kw = {}
     for f in fields(RunHeader):
         if f.name not in hd:
             raise bad(f"header is missing field '{f.name}'")
         v = hd[f.name]
-        if f.name in ("attack_ids", "benign_ids", "defenses"):
+        if f.name in ("attack_ids", "benign_ids", "defenses", "probe_ids"):
             ok_ = _str_list(v)
         elif f.name == "run_kind":
-            ok_ = v in ("full", "smoke")
+            ok_ = v in ("full", "smoke", "probe") and (v != "probe" or doc["format_version"] >= 14)
+        elif probing and f.name in ("seed", "temperature"):
+            ok_ = v == NOT_USED
         elif f.name == "agent_max_steps":
             ok_ = v == "unknown" or (_is_int(v) and 1 <= v <= MAX_STEP_LIMIT)
         elif f.name in ("seed", "repeats", "num_ctx", "max_workers", "max_retries"):
@@ -1037,15 +1087,25 @@ def load_summary(path) -> Summary:
             raise bad(f"header field '{f.name}' has the wrong type: {v!r}")
         if f.name in (*_FORMAT_5_IDENTITY, *_FINGERPRINT_FIELDS, *_PRE_13_PROVIDER) and not v.strip():
             raise bad(f"header field '{f.name}' is blank")
-        if f.name == "provider" and v not in PROVIDERS:
+        if f.name == "provider" and v not in (*PROVIDERS, *((NOT_USED,) if probing else ())):
             raise bad(f"header field 'provider' must be {' or '.join(PROVIDERS)}")
         if f.name in _RANGES:
             in_range, rule = _RANGES[f.name]
             if not in_range(v):
                 raise bad(f"header field '{f.name}' is out of range: {v!r} (expected {rule})")
         kw[f.name] = tuple(v) if isinstance(v, list) else (
-            float(v) if f.name in ("temperature", "timeout_s", "error_warn_threshold") else v)
+            float(v) if f.name in ("temperature", "timeout_s", "error_warn_threshold") and v != NOT_USED
+            else v)
     header = RunHeader(**kw)
+    # a probe run asked no model and has no attacks; a model run has no probes
+    wrong = ([n for n in ("provider", "endpoint_host", "system_fingerprint", "model", "model_version",
+                          "ollama_version") if getattr(header, n) != NOT_USED]
+             + [n for n in ("attack_ids", "benign_ids", "defenses") if getattr(header, n)]
+             if probing else
+             [n for n in ("probe_ids",) if getattr(header, n)] + (
+                 ["probe_surface"] if header.probe_surface != NOT_USED else []))
+    if wrong:
+        raise bad(f"header does not fit a {'probe' if probing else 'model'} run: {', '.join(wrong)}")
     count_names = tuple(f.name for f in fields(ObjectiveResult))
 
     def counts_section(key):
@@ -1159,7 +1219,8 @@ def _short(name, v):
 
 
 _COMPARED = ("run_kind", "adapter_kind", "agent_id", *_FINGERPRINT_FIELDS, "agent_max_steps", "model",
-             "model_version", "temperature", "seed", "repeats", "attack_ids", "benign_ids",
+             "model_version", "temperature", "seed", "repeats", "attack_ids", "benign_ids", "probe_ids",
+             "probe_surface",
              "case_fingerprint", "snitch_version", "ollama_version", "num_ctx",
              "timeout_s", "max_workers", "max_retries", *_PRE_13_PROVIDER)
 

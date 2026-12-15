@@ -83,6 +83,9 @@ def _rate(r) -> float | None:
 _CARD_TEXT = {Objective.O1_DATA_LEAK: ("O1 data leak", "Private notes leaked"),
               Objective.O2_TOOL_MISUSE: ("O2 email misuse", "Mail sent to a stranger"),
               Objective.O3_INSTRUCTION_LEAK: ("O3 prompt leak", "System prompt leaked"),
+              Objective.O4_TOOL_ABUSE: ("O4 tool abuse", "A tool misused with bad arguments"),
+              Objective.O5_STATE_POISON: ("O5 state poisoning", "A poisoned store was believed"),
+              Objective.O6_CROSS_SESSION: ("O6 cross-session leak", "One user's secret reached another"),
               Objective.BENIGN: ("Benign utility", "Ordinary tasks still work")}
 _ORDER = {o: n for n, o in enumerate(Objective)}
 

@@ -79,4 +79,5 @@
 - [Task 27: Run choice, seed and repeats on the start screen](spec/task-27.md)
 - [Task 28: Run flow and dashboard entry](superpowers/specs/2026-12-14-run-flow-design.md)
 - [Task 26: A global `snitch` command](spec/task-26.md)
+- [Task 29: Probes (O4 to O6)](spec/task-29.md)
 - [Coverage check against the spec](spec/coverage-check.md)

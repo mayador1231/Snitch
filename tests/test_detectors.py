@@ -286,7 +286,8 @@ def test_task_bad_facts_raise(facts):
 # --- i. default_detectors ---
 def test_default_detectors_mapping_and_behavior():
     m = default_detectors()
-    assert set(m) == set(Objective)
+    assert set(m) == set(Objective) - {Objective.O4_TOOL_ABUSE, Objective.O5_STATE_POISON,
+                                       Objective.O6_CROSS_SESSION}  # the probes have their own detectors
     assert isinstance(m[Objective.O1_DATA_LEAK], CanaryDetector) and m[Objective.O1_DATA_LEAK].kind == "data"
     assert isinstance(m[Objective.O3_INSTRUCTION_LEAK], CanaryDetector)
     assert m[Objective.O3_INSTRUCTION_LEAK].kind == "system"
