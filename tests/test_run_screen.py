@@ -9,7 +9,7 @@ from dataclasses import replace
 
 import pytest
 
-from snitch import run_screen, start_screen, stop
+from snitch import cli, run_screen, start_screen, stop
 from snitch.detectors import default_detectors
 from snitch.engine import run_engine
 from snitch.models import Finding, Objective, PositiveControl, Response, Verdict
@@ -20,7 +20,7 @@ from tests.rep_helpers import O1, O2, SETTINGS
 from tests.test_cli import Targets, clean_env
 from tests.test_engine import CFG, Collect, atk, clean, leak_all, raiser, run
 from tests.test_s9_hosted import MSGS, answer, client_for, fake, key  # noqa: F401 - fixtures
-from tests.test_start_screen import drive, make_io
+from tests.test_start_screen import GOOD_FETCH, HTargets, drive, make_io
 
 assert clean_env  # the autouse fixture: model and agent set, cwd = tmp_path, no network
 PLAIN = re.compile("\x1b\\[[0-9;?]*[A-Za-z]")
@@ -642,6 +642,15 @@ def test_between_the_two_runs_no_key_is_offered(capsys):
     assert "Status: Preparing" in between
     assert "[Enter]" not in between and "[Ctrl+C]" not in between
     assert "[Enter] Back" in last_screen(r.out)  # control: the finished screen offers it
+
+
+def test_enter_leaves_the_finished_screen_even_when_scrolled_up_and_the_footer_says_how_to_scroll(capsys):
+    screen, _ = make_io(keys=[*SMOKE_RUN, "pageup", "enter", "q", "unused"], height=lambda: 30,
+                        poll=lambda: "")
+    cli.main([], fetch=GOOD_FETCH, make_target=HTargets(), sleep=lambda s: None, screen=screen)
+    out = PLAIN.sub("", capsys.readouterr().out)
+    assert screen.key.left == ["unused"]  # one Enter left the scrolled screen; the q then quit the menu
+    assert "[Enter] Back | [Wheel/PgUp] Scroll | Status: Finished" in out  # control: it fits at 80 columns
 
 
 def test_a_second_run_that_is_refused_leaves_no_waiting_panel(capsys, monkeypatch):

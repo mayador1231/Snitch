@@ -338,7 +338,7 @@ class Board:
         if active is None and self.pending:  # between two runs no key is read
             footer = f"Status: {self.status}"
         elif active is None:
-            footer = f"[V] Verbose Log | [Enter] Back | Status: {self.status}"
+            footer = f"[V] Verbose Log | [Enter] Back | [Wheel/PgUp] Scroll | Status: {self.status}"
         else:
             footer = f"[Ctrl+C] Stop | [V] Verbose Log | Status: {self.status}"
         return views.View(__version__, self.chip, self.state, [self.clean(x) for x in self.chips],
@@ -386,7 +386,7 @@ class Board:
                     break
             else:
                 key = self.io.key()
-                if not self.key(key) and key in ("enter", "q"):
+                if key == "enter" or (not self.key(key) and key == "q"):  # Enter leaves even when scrolled up
                     return
                 self.draw()
 
