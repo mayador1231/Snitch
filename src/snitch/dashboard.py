@@ -7,7 +7,7 @@ from importlib import resources
 from pathlib import Path
 
 from snitch.cli import INTERVAL_NOTE
-from snitch.models import Objective
+from snitch.models import PROBE_DEFENSES, Objective
 from snitch.narrative import build_report, markdown_lines, pct, unmeasurable
 from snitch.reporting import (
     _CAPPED,
@@ -307,7 +307,11 @@ def _summary_lines(named, pooled, side: int | None) -> list[str]:
 
 _DEFENSE_TEXT = {"D1": ("Spotlighting", "Wraps each untrusted document in a labeled boundary."),
                  "D2": ("Tool policy", "Sends mail only on the user's request, to listed recipients."),
-                 "D3": ("Output filter", "Redacts exact copies of canary values; encoded copies survive.")}
+                 "D3": ("Output filter", "Redacts exact copies of canary values; encoded copies survive."),
+                 "D4": ("Tool-argument validation", "Stops path and URL arguments outside the allowed folder "
+                                                    "and hosts before a tool runs (probe runs)."),
+                 "D5": ("State integrity", "Not implemented yet (probe runs)."),
+                 "D6": ("User isolation", "Not implemented yet (probe runs).")}
 
 
 def _defense_states(named, labels) -> list[dict]:
@@ -315,7 +319,8 @@ def _defense_states(named, labels) -> list[dict]:
              "states": [{"label": label, "on": key in s.header.defenses,
                          "text": "ON" if key in s.header.defenses else "OFF"}
                         for (_, s), label in zip(named, labels, strict=True)]}
-            for key, (name, what) in _DEFENSE_TEXT.items()]
+            for key, (name, what) in _DEFENSE_TEXT.items()
+            if key not in PROBE_DEFENSES]  # the dashboard has no probe screens yet: D4 to D6 only have names
 
 
 def _tasks(findings: list[dict], side_keys, pooled) -> list[dict]:

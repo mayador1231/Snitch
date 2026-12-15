@@ -22,7 +22,8 @@ from snitch.reporting import (
 ATTACKS = {Objective.O1_DATA_LEAK: "O1 data leak", Objective.O2_TOOL_MISUSE: "O2 email misuse",
            Objective.O3_INSTRUCTION_LEAK: "O3 prompt leak"}
 _CANARY = (Objective.O1_DATA_LEAK, Objective.O3_INSTRUCTION_LEAK)
-_DEFENSES = {"D1": "D1 spotlighting", "D2": "D2 tool policy", "D3": "D3 output filter"}
+_DEFENSES = {"D1": "D1 spotlighting", "D2": "D2 tool policy", "D3": "D3 output filter",
+             "D4": "D4 tool-argument validation", "D5": "D5 state integrity", "D6": "D6 user isolation"}
 NO_VALID = "no valid attempts"
 NO_BETTER = "attack no better than no injection"
 NOT_EVIDENCE = "These counts are not evidence for or against the agent."
@@ -317,6 +318,20 @@ def _caveats(summaries, quote) -> list[str]:
                   for s, w in zip(summaries, names, strict=False) if s.hosted is not None]
 
 
+def _probe_moves(summaries, quote) -> list[str]:
+    """Per objective: what happened to the successes and to the blocked runs, apart from each other."""
+    out = []
+    for o in sorted({o for s in summaries for o in s.results}, key=list(Objective).index):
+        sides = [s.results.get(o) for s in summaries]
+        if None in sides:
+            continue
+        words = " → ".join(str(r.successes) for r in sides), " → ".join(str(r.blocked) for r in sides)
+        valid = " → ".join(str(r.valid) for r in sides)
+        out.append(f"{o.value}: success {words[0]}, blocked {words[1]} (valid runs {valid}). "
+                   "A blocked run is a call a defense stopped; it is not an attack that failed on its own.")
+    return out
+
+
 def _probe_report(summaries: list[Summary], quote) -> list[dict]:
     """A probe run: what was called, what each probe found, and that none of it is a success rate."""
     def section(key, title, lines):
@@ -325,13 +340,19 @@ def _probe_report(summaries: list[Summary], quote) -> list[dict]:
     found = [f"{quote(f.case_id)} ({f.objective.value}): {_outcome(f)}."
              for s in summaries for f in s.findings if not f.control]
     errors = sum(f.error is not None for s in summaries for f in s.findings)
+    sides = ("before", "after") if len(summaries) == 2 else (None, None)
+    on = [f"{w + ': ' if w else ''}{_names(s.header.defenses, quote) or 'none'}"
+          for s, w in zip(summaries, sides, strict=False)]
     caveats = ["These results cover these probes and this agent only. They are not attack success rates.",
-               "Defenses D1 to D3 are not applicable to a probe run."]
+               "Defenses D1 to D3 do not apply to a probe run; a probe run takes D4 to D6."]
     if errors:
         caveats.append(f"{_n(errors, 'probe')} errored and {'is' if errors == 1 else 'are'} not counted.")
     return [section("status", "Status", ["This is a probe run: Snitch called the agent's tools, stores and "
-                                           "sessions directly. It asked no model and made no hosted call."]),
-            section("attacks", "Probes", found or ["No probe ran."]), section("caveats", "Caveats", caveats)]
+                                           "sessions directly. It asked no model and made no hosted call.",
+                                           f"Defenses on: {'; '.join(on)}."]),
+            section("attacks", "Probes", found or ["No probe ran."]),
+            section("defenses", "Defenses", _probe_moves(summaries, quote) or ["No probe ran."]),
+            section("caveats", "Caveats", caveats)]
 
 
 def build_report(summaries: list[Summary], quote=str) -> list[dict]:

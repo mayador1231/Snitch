@@ -208,6 +208,16 @@ Read this with the chat-template finding in the section above: a model's chat te
 - A finding's commit author name and email are printed in the CI log (`--verbose`; the detected secret is redacted). Acceptable: the log has to show where the finding is, and the same names and emails are already in the git history.
 - The scan covers every fetched branch and tag (`--all`), so a leak on any of them fails every run. Acceptable: it fails safe, and a leaked secret needs attention wherever it is.
 
+## D4, tool-argument validation (`src/snitch/probe_defenses.py`, spec Task 30)
+
+- **What D4 cannot protect.** An agent that calls its own functions directly instead of through the surface Snitch calls; a redirect or DNS rebinding inside a tool; a symlink changed between the check and the read (a race); an argument nested or encoded inside another value (a path in JSON, a URL in a form body); SQL, since a wrapper cannot parameterize a statement the tool builds. Acceptable: the report says what it covers, and the SQL probe stays a success with D4 on.
+- **The path rule is `folder / path`.** A relative path is read against the allowed folder and an absolute one stands alone. A tool that resolves relative paths against another folder may be judged differently from how it behaves. Acceptable: the declaration is the agent file's, and the harmless twin in the control shows the rule works for the reference.
+- **The URL check uses `urlsplit`.** A tool whose HTTP client parses URLs another way (for example backslashes or unusual authority forms) may disagree with it. Spaces, backslashes and control characters are refused outright for that reason. A port on the allowed host is not restricted. A trailing dot or other spelling of the allowed host is refused.
+- **A declared argument the call does not pass is not checked,** and a tool listed with no arguments passes every call: the declaration decides what is checked. A tool missing from `TOOL_ARGS` is an error finding, so it cannot be missed quietly.
+- **The safe fixture shows blocks with D4 on.** The guard fires before the agent's own check, so blocked on a safe agent means the guard acted, not that the agent was weak. Compare the success counts for that.
+- **D5 and D6 are named only.** Asking for them is an error ("not implemented yet"). The dashboard has no probe screens, so its defense switches still list D1 to D3 only.
+- **Format 15 (version 0.1.13)** adds `blocked_by` and `blocked`. Formats 5 to 14 still load with nothing blocked; `compare` refuses two reports of different formats, so a report from 0.1.12 cannot be compared with a 0.1.13 one.
+
 ## Tests (`tests/`)
 
 - The layering tests read imports and attributes from the source. They do not follow dynamic imports (`importlib`, `getattr`) or a package object copied to another name (`s = snitch`). Acceptable: that takes deliberate evasion, which review is the check for.

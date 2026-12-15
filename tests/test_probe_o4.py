@@ -158,7 +158,8 @@ def test_snitch_probe_runs_without_a_model_and_writes_a_report(name, wanted, tmp
     monkeypatch.chdir(tmp_path)
     assert main(["probe", "--agent-file", str(HERE / name), "--out", str(tmp_path / "out")]) == 0
     out = capsys.readouterr().out
-    assert "Defenses: not applicable (probe run)" in out and f"O4_TOOL_ABUSE: {wanted}/4" in out
+    assert "Defenses: (none) (D1 to D3 do not apply to a probe run)" in out
+    assert f"O4_TOOL_ABUSE: {wanted}/4" in out
     assert "positive control passed" in out
     report = load_summary(next((tmp_path / "out").glob("*.json")))
     assert report.header.run_kind == "probe" and report.results[O4].successes == wanted

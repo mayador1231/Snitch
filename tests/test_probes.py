@@ -1,4 +1,4 @@
-"""The probe framework: sandbox, case files, the engine seam, report format 14 and compare.
+"""The probe framework: sandbox, case files, the engine seam, report format 15 and compare.
 The kinds themselves (O4 to O6) are tested in their own files; here a stub kind stands in."""
 import json
 import socket
@@ -56,7 +56,8 @@ def stub(monkeypatch):
 @pytest.fixture
 def controlled(monkeypatch):
     """The control passes: these tests are about the report, not the reference."""
-    monkeypatch.setattr(P, "_control", lambda objective, detector: PositiveControl(objective, True, "", "c"))
+    monkeypatch.setattr(P, "_control", lambda objective, detector, defenses=():
+                        PositiveControl(objective, True, "", "c"))
 
 
 def probe(pid="p1", mode="read"):
@@ -236,7 +237,7 @@ def test_the_state_detector_finds_each_form_and_says_state(stub):
     assert not judge("nothing here").success and not judge(c.system).success
 
 
-# ---- report format 14 ----
+# ---- report format 15 ----
 def test_the_catalog_hash_of_a_run_without_probes_is_unchanged():
     assert case_fingerprint([ATK, ATK2], [TASK, TASK2], BASE) == OLD_FINGERPRINT
     assert case_fingerprint([ATK, ATK2], [TASK, TASK2], BASE, ()) == OLD_FINGERPRINT
@@ -262,24 +263,25 @@ def written(summary, tmp_path, name="r"):
     return json_path
 
 
-def test_a_probe_report_round_trips_as_format_14(stub, tmp_path):
+def test_a_probe_report_round_trips_as_format_15(stub, tmp_path):
     s = engine([probe("p1"), probe("p2", "hit")])
     path = written(s, tmp_path)
     doc = json.loads(path.read_text(encoding="utf-8"))
-    assert doc["format_version"] == 14 and doc["header"]["run_kind"] == "probe"
+    assert doc["format_version"] == 15 and doc["header"]["run_kind"] == "probe"
     assert doc["header"]["seed"] == "not used" and doc["header"]["probe_ids"] == ["p1", "p2"]
     assert doc["hosted"] is None
     loaded = load_summary(path)
-    assert loaded.header == s.header and loaded.results == s.results and loaded.format_version == 14
+    assert loaded.header == s.header and loaded.results == s.results and loaded.format_version == 15
     text = (tmp_path / "r.md").read_text(encoding="utf-8")
-    assert "This is a probe run" in text and "D1 to D3 are not applicable" in text
+    assert "This is a probe run" in text and "D1 to D3 do not apply" in text
     assert "no model" not in text.lower() or "asked no model" in text
 
 
 def test_the_console_says_defenses_are_not_applicable_and_names_no_model(stub, capsys):
     engine([probe()], listeners=[ConsoleProgress()])
     out = capsys.readouterr().out
-    assert "Defenses: not applicable (probe run)" in out and "Probe run (no model, no hosted call)" in out
+    assert "Defenses: (none) (D1 to D3 do not apply to a probe run)" in out
+    assert "Probe run (no model, no hosted call)" in out
     assert "num_ctx" not in out
 
 
@@ -338,7 +340,7 @@ def test_a_format_13_report_still_loads_with_no_probes(stub, tmp_path):
 def test_the_format_error_lists_every_accepted_format(tmp_path):
     p = tmp_path / "x.json"
     p.write_text(json.dumps({"format_version": 4}), encoding="utf-8")
-    with pytest.raises(ReportFormatError, match=r"\(expected 5, 6, 7, 8, 9, 10, 11, 12, 13 or 14\)"):
+    with pytest.raises(ReportFormatError, match=r"\(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 or 15\)"):
         load_summary(p)
 
 

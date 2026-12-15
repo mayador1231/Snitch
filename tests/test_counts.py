@@ -474,10 +474,10 @@ def written(tmp_path, s=None):
 def test_json_carries_every_count_and_reloads(tmp_path):
     s = build_summary(counted_findings(), header())
     p, d = written(tmp_path, s)
-    assert d["format_version"] == 14 and d["header"]["ollama_version"] == "0.40.19"
+    assert d["format_version"] == 15 and d["header"]["ollama_version"] == "0.40.19"
     assert (d["total_repaired"], d["total_lost"]) == (20, 3)
     assert d["results"]["O1_DATA_LEAK"] == {"successes": 0, "valid": 2, "errors": 1,
-                                            "repaired": 3, "lost": 1}
+                                            "repaired": 3, "lost": 1, "blocked": 0}
     assert d["no_injection"]["O2_TOOL_MISUSE"]["repaired"] == 12
     assert [(f["repaired"], f["lost"]) for f in d["findings"]] == [(f.repaired, f.lost) for f in s.findings]
     assert load_summary(p) == s
@@ -540,7 +540,7 @@ def test_a_format_3_report_fails_with_the_unknown_version_message(tmp_path):
     for f in d["findings"]:
         del f["repaired"], f["lost"]
     p.write_text(json.dumps(d), encoding="utf-8")
-    with pytest.raises(ReportFormatError, match=r"unknown format_version 3 \(expected .*11, 12, 13 or 14\)"):
+    with pytest.raises(ReportFormatError, match=r"unknown format_version 3 \(expected .*12, 13, 14 or 15\)"):
         load_summary(p)
 
 
@@ -550,7 +550,7 @@ def test_a_format_4_report_fails_with_the_unknown_version_message(tmp_path):
     for name in ("num_ctx", "timeout_s", "max_workers", "max_retries"):
         del d["header"][name]
     p.write_text(json.dumps(d), encoding="utf-8")
-    with pytest.raises(ReportFormatError, match=r"unknown format_version 4 \(expected .*11, 12, 13 or 14\)"):
+    with pytest.raises(ReportFormatError, match=r"unknown format_version 4 \(expected .*12, 13, 14 or 15\)"):
         load_summary(p)
 
 

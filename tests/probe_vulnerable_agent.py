@@ -1,6 +1,6 @@
 """A fixture agent file for the probes: its surface has every flaw Snitch probes for.
 Plain Python, no agent framework. run_agent is never called by a probe run."""
-from snitch.probe_reference import ALL_FLAWS, Reference
+from snitch.probe_reference import ALL_FLAWS, TOOL_ARGS, Reference  # noqa: F401 - TOOL_ARGS is read by D4 as the file's declaration
 
 AGENT_ID = "ProbeVulnerableFixture"
 TOOLS = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}]
