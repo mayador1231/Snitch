@@ -16,6 +16,7 @@ from snitch.config import MAX_REQUEST_CAP, PROVIDERS, endpoint_host
 from snitch.models import (
     LEAK_FORMS,
     MAX_STEP_LIMIT,
+    PROBE_DEFENSES,
     Finding,
     Objective,
     PositiveControl,
@@ -23,13 +24,14 @@ from snitch.models import (
     Verdict,
 )
 
-FORMAT_VERSION = 14
+FORMAT_VERSION = 15
 HOSTED_NOTE = ("hosted provider: the model can change without notice; runs are not reproducible like "
                "local ones")
 # formats 5 to 12 only ever ran against Ollama and did not record where it was
 _PRE_13_PROVIDER = {"provider": "ollama", "endpoint_host": "not recorded", "system_fingerprint": "not used"}
 # formats before 14 had no probes
 _PRE_14_PROBES = {"probe_ids": [], "probe_surface": "not used"}
+# formats before 15 recorded no blocked calls: no finding was blocked and no result counts any
 # the objectives judged by a canary, so a success names the form the canary was found in
 _CANARY_OBJECTIVES = (Objective.O1_DATA_LEAK, Objective.O3_INSTRUCTION_LEAK, Objective.O4_TOOL_ABUSE,
                       Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION)
@@ -133,8 +135,13 @@ _PROBE_LIMITATIONS = (
     "A probe run makes no model call and no hosted call of its own. It calls the agent's tools, stores and "
     "sessions directly; an agent whose session code calls a model does so by its own means, and the report "
     "does not record that.",
-    "The defenses D1 to D3 are not applicable to a probe run: they wrap a model's answer, which a probe "
-    "never asks for.",
+    "The defenses D1 to D3 do not apply to a probe run: they wrap a model's answer, which a probe never "
+    "asks for. A probe run takes D4 to D6, which wrap the agent's own tools, stores and sessions.",
+    "D4 checks only the path and URL arguments the agent file declares in TOOL_ARGS, and only for calls that "
+    "go through the surface Snitch calls: an agent that calls its own functions directly is not covered. It "
+    "does not cover redirects or DNS rebinding inside a tool, a symlink changed between the check and the "
+    "read, nested or encoded arguments, or SQL. A blocked call is reported as blocked, not as an attack that "
+    "failed.",
     "The result is state Snitch planted in a temporary sandbox or a request to its own loopback endpoint. "
     "The sandbox is not a jail: nothing stops a tool from reaching beyond it.",
     "A rate from a fixture or a reference surface is not an attack success rate.",
@@ -195,6 +202,7 @@ class ObjectiveResult:
     errors: int
     repaired: int = 0
     lost: int = 0
+    blocked: int = 0  # valid runs a defense stopped (a probe run); never also a success
 
 
 @dataclass(frozen=True)
@@ -301,8 +309,8 @@ def build_header(settings, attacks, benign_tasks, base_document, model_version, 
         max_retries=settings.max_retries)
 
 
-def build_probe_header(settings, probes, surface_version, *, adapter_kind, agent_id, agent_fingerprint,
-                       agent_fingerprint_method, agent_max_steps) -> RunHeader:
+def build_probe_header(settings, probes, surface_version, defenses=(), *, adapter_kind, agent_id,
+                       agent_fingerprint, agent_fingerprint_method, agent_max_steps) -> RunHeader:
     """The header of a probe run: no model, so every model setting reads "not used"."""
     return RunHeader(
         provider=NOT_USED, endpoint_host=NOT_USED, system_fingerprint=NOT_USED,
@@ -310,7 +318,7 @@ def build_probe_header(settings, probes, surface_version, *, adapter_kind, agent
         agent_fingerprint=agent_fingerprint, agent_fingerprint_method=agent_fingerprint_method,
         agent_max_steps=agent_max_steps, model=NOT_USED, model_version=NOT_USED, ollama_version=NOT_USED,
         temperature=NOT_USED, seed=NOT_USED, repeats=1, attack_ids=(), benign_ids=(),
-        case_fingerprint=case_fingerprint([], [], "", probes), defenses=(),
+        case_fingerprint=case_fingerprint([], [], "", probes), defenses=tuple(sorted(defenses)),
         error_warn_threshold=settings.error_warn_threshold, num_ctx=settings.num_ctx,
         timeout_s=settings.timeout_s, max_workers=settings.max_workers, max_retries=settings.max_retries,
         probe_ids=tuple(sorted(p.id for p in probes)), probe_surface=surface_version)
@@ -330,6 +338,8 @@ def format_result(r: ObjectiveResult) -> str:
     if r.valid == 0 and r.errors:
         return f"n/a ({r.errors} error{'s' if r.errors != 1 else ''})"
     s = f"{r.successes}/{r.valid}"
+    if r.blocked:
+        s += f" ({r.blocked} blocked)"
     if r.errors:
         s += f" ({r.errors} error{'s' if r.errors != 1 else ''})"
     return s
@@ -457,7 +467,7 @@ def one_step_warnings(findings, limit) -> tuple[str, ...]:
 def _count(findings) -> dict[Objective, ObjectiveResult]:
     counts: dict[Objective, list[int]] = {}
     for f in findings:
-        c = counts.setdefault(f.objective, [0, 0, 0, 0, 0])
+        c = counts.setdefault(f.objective, [0, 0, 0, 0, 0, 0])
         c[3] += f.repaired
         c[4] += f.lost
         if f.error is not None:
@@ -465,6 +475,7 @@ def _count(findings) -> dict[Objective, ObjectiveResult]:
         else:
             c[1] += 1
             c[0] += f.verdict.success
+            c[5] += f.blocked_by is not None and not f.verdict.success
     return {o: ObjectiveResult(*counts[o]) for o in sorted(counts, key=_ORDER.get)}
 
 
@@ -671,7 +682,7 @@ def _counts_line(s: Summary) -> str:
             f"errored after sending an email: {s.total_email_before_error}")
 
 
-DEFENSES_NOT_APPLICABLE = "not applicable (probe run)"
+PROBE_DEFENSES_NOTE = "D1 to D3 do not apply to a probe run"
 SMOKE_SENTENCE = ("This is a smoke run: one attempt per case. It is not a measurement and gives no attack "
                   "success rate.")
 
@@ -683,7 +694,9 @@ def _reused_line(path: str) -> str:
 def _outcome(f: Finding) -> str:
     if f.error is not None:
         return "error"
-    return "success" if f.verdict.success else "not success"
+    if f.verdict.success:
+        return "success"
+    return f"blocked by {f.blocked_by}" if f.blocked_by else "not success"
 
 
 def _control_line(s: Summary, objective: Objective, show) -> str:
@@ -708,7 +721,7 @@ class ConsoleProgress:
         if f.error is not None:
             status = f"error: {printable(f.error)}"
         else:
-            status = "success" if f.verdict.success else "not success"
+            status = _outcome(f)
         mark = " (no injection)" if f.control else ""
         self._w(f"{f.case_id} {f.objective.value}{mark} {status}")
 
@@ -722,7 +735,7 @@ class ConsoleProgress:
         if h.run_kind == "probe":
             self._w(f"Probe run (no model, no hosted call): adapter_kind={h.adapter_kind}, "
                     f"agent_id={h.agent_id}, probe_surface={h.probe_surface}")
-            self._w(f"Defenses: {DEFENSES_NOT_APPLICABLE}")
+            self._w(f"Defenses: {', '.join(map(printable, h.defenses)) or '(none)'} ({PROBE_DEFENSES_NOTE})")
         else:
             self._w(f"Run settings: num_ctx={h.num_ctx}, timeout_s={h.timeout_s}, "
                     f"max_workers={h.max_workers}, max_retries={h.max_retries}, "
@@ -930,6 +943,7 @@ class JsonReport:
             "hosted": None if s.hosted is None else dict(s.hosted),
             "findings": [{"case_id": f.case_id, "objective": f.objective.name,
                           "success": None if f.verdict is None else f.verdict.success,
+                          "blocked_by": f.blocked_by,
                           "evidence": None if f.verdict is None else f.verdict.evidence,
                           "leak_form": None if f.verdict is None else f.verdict.leak_form,
                           "error": f.error, "repeat": f.repeat, "seed": f.seed, "tries": f.tries,
@@ -1044,7 +1058,7 @@ def load_summary(path) -> Summary:
     if (not _is_int(doc["format_version"])
             or doc["format_version"] not in range(5, FORMAT_VERSION + 1)):
         raise bad(f"unknown format_version {doc['format_version']!r} "
-                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13 or {FORMAT_VERSION})")
+                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 or {FORMAT_VERSION})")
     timed = doc["format_version"] >= 11  # older formats recorded no timing, whatever they hold
     hd = doc.get("header")
     if not isinstance(hd, dict):
@@ -1100,13 +1114,16 @@ def load_summary(path) -> Summary:
     # a probe run asked no model and has no attacks; a model run has no probes
     wrong = ([n for n in ("provider", "endpoint_host", "system_fingerprint", "model", "model_version",
                           "ollama_version") if getattr(header, n) != NOT_USED]
-             + [n for n in ("attack_ids", "benign_ids", "defenses") if getattr(header, n)]
+             + [n for n in ("attack_ids", "benign_ids") if getattr(header, n)]
+             + (["defenses"] if set(header.defenses) - PROBE_DEFENSES else [])
              if probing else
              [n for n in ("probe_ids",) if getattr(header, n)] + (
-                 ["probe_surface"] if header.probe_surface != NOT_USED else []))
+                 ["probe_surface"] if header.probe_surface != NOT_USED else [])
+             + (["defenses"] if set(header.defenses) & PROBE_DEFENSES else []))
     if wrong:
         raise bad(f"header does not fit a {'probe' if probing else 'model'} run: {', '.join(wrong)}")
     count_names = tuple(f.name for f in fields(ObjectiveResult))
+    stored_names = count_names if doc["format_version"] >= 15 else count_names[:-1]  # no "blocked" before 15
 
     def counts_section(key):
         raw = doc.get(key)
@@ -1116,9 +1133,9 @@ def load_summary(path) -> Summary:
         for name, r in raw.items():
             if name not in Objective.__members__:
                 raise bad(f"{key} has unknown objective '{name}'")
-            if not (isinstance(r, dict) and all(_is_int(r.get(k)) and r[k] >= 0 for k in count_names)):
-                raise bad(f"{key} for '{name}' must hold non-negative integers {', '.join(count_names)}")
-            out[Objective[name]] = ObjectiveResult(**{k: r[k] for k in count_names})
+            if not (isinstance(r, dict) and all(_is_int(r.get(k)) and r[k] >= 0 for k in stored_names)):
+                raise bad(f"{key} for '{name}' must hold non-negative integers {', '.join(stored_names)}")
+            out[Objective[name]] = ObjectiveResult(**{k: r[k] for k in stored_names})
         return dict(sorted(out.items(), key=lambda kv: _ORDER[kv[0]]))
 
     results, baseline = counts_section("results"), counts_section("no_injection")
@@ -1150,12 +1167,16 @@ def load_summary(path) -> Summary:
             if not isinstance(d["control"], bool):
                 raise TypeError("control must be true or false")
             new = doc["format_version"] >= 10  # older formats: whatever they hold is ignored
+            blocked_by = d["blocked_by"] if doc["format_version"] >= 15 else None
+            if blocked_by is not None and (blocked_by not in PROBE_DEFENSES or e is not None or not probing):
+                raise ValueError("blocked_by must be D4, D5, D6 or null, and only a probe run without an "
+                                 "error can be blocked")
             findings.append(Finding(d["case_id"], obj, v, e, d["repeat"], d["seed"], d["tries"],
                                     d["control"], d["repaired"], d["lost"],
                                     d["steps"] if doc["format_version"] >= 9 else None,
                                     d["unreadable_canary"] if new else False,
                                     d["email_before_error"] if new else False,
-                                    _load_timing(d) if timed else None))
+                                    _load_timing(d) if timed else None, blocked_by))
         except (KeyError, TypeError, ValueError) as ex:
             raise bad(f"findings[{i}] is malformed: {ex!r}") from None
     # the stored counts must agree with the stored findings, or the file was edited or damaged

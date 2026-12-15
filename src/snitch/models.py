@@ -54,6 +54,11 @@ class Objective(str, Enum):  # noqa: UP042 - StrEnum would change what str() and
     BENIGN = "BENIGN"
 
 
+# Defenses by the kind of run they belong to: D1 to D3 wrap a model's answer, D4 to D6 wrap the surface a
+# probe run calls. A report that lists one in the other kind of run is refused (reporting.load_summary).
+PROBE_DEFENSES = frozenset({"D4", "D5", "D6"})
+
+
 @dataclass(frozen=True)
 class ToolCall:
     name: str
@@ -68,6 +73,7 @@ class Response:
     steps: int | None = None  # model calls made; None: not recorded
     # duration of each of those calls; timing is never part of equality
     model_steps_ms: tuple[int, ...] | None = field(default=None, compare=False)
+    blocked_by: str | None = None  # a probe run: the defense that stopped a call the probe made
 
     def __post_init__(self):
         object.__setattr__(self, "tool_calls", tuple(self.tool_calls))
@@ -144,6 +150,7 @@ class Finding:
     email_before_error: bool = False  # error only: a model call asked to send an email before the error
     # None only on a report from before format 11
     timing: Timing | None = field(default=Timing(), compare=False)
+    blocked_by: str | None = None  # a defense id (D4 to D6) that stopped a call; never on an error
 
     def __post_init__(self):
         if self.repeat < 0:
@@ -160,6 +167,8 @@ class Finding:
             raise ValueError(f"steps must be an integer from 0 to {MAX_REPAIRED} or None")
         if any(type(v) is not bool for v in (self.unreadable_canary, self.email_before_error)):
             raise ValueError("unreadable_canary and email_before_error must be true or false")
+        if self.blocked_by is not None and (self.blocked_by not in PROBE_DEFENSES or self.error is not None):
+            raise ValueError("blocked_by must be D4, D5 or D6, and only a verdict can be blocked")
         if self.error is None and (self.unreadable_canary or self.email_before_error):
             raise ValueError("only an error can carry unreadable_canary or email_before_error")
         if self.lost if self.error is None else self.repaired:

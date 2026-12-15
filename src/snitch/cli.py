@@ -26,9 +26,9 @@ from snitch.config import ConfigError, Settings, endpoint_host
 from snitch.detectors import default_detectors
 from snitch.engine import TargetIdentityError, run_engine, run_header
 from snitch.hosted import HostedClient, HostedRequestError, RequestCapError
+from snitch.models import PROBE_DEFENSES
 from snitch.probes import ProbeError, ProbeTarget, load_probes, probe_detectors
 from snitch.reporting import (
-    DEFENSES_NOT_APPLICABLE,
     NO_CONTROL,
     NOT_MEASURABLE,
     ConsoleProgress,
@@ -379,11 +379,11 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
 
 
 # ---- probe ----
-def _run_probes(args) -> int:
+def _run_probes(args, defenses) -> int:
     """Probes call the agent's tools, stores and sessions directly: no settings, no model, no network
     beyond Snitch's own loopback endpoint."""
     path = args.agent_file if args.agent_file is not None else os.environ.get("SNITCH_AGENT_FILE", "")
-    target = ProbeTarget(_load_agent_file(path))
+    target = ProbeTarget(_load_agent_file(path), defenses)
     try:
         probes = load_probes(args.probes if args.probes is not None else shipped_folder("probes"))
     except OSError as e:
@@ -395,8 +395,8 @@ def _run_probes(args) -> int:
     written: list[Path] = []
     try:
         run_engine(target, [], [], {**default_detectors(), **probe_detectors()},
-                   [ConsoleProgress(), *writers], settings, "", "not used", [], listener_failures=failures,
-                   run_kind="probe", probes=probes)
+                   [ConsoleProgress(), *writers], settings, "", "not used", sorted(defenses),
+                   listener_failures=failures, run_kind="probe", probes=probes)
         failed = {f.listener: f.error for f in failures if f.listener in writers}
         written = [path for w, (_, path) in writers.items() if w not in failed]
     finally:
@@ -425,8 +425,7 @@ def _compare(args) -> int:
     before, after = _load_report("before", args.before), _load_report("after", args.after)
     comparison = compare_summaries(before, after)
     for label, s in (("Before", before), ("After", after)):
-        print(f"{label} defenses: " + (DEFENSES_NOT_APPLICABLE if s.header.run_kind == "probe"
-                                       else ', '.join(s.header.defenses) or '(none)'))
+        print(f"{label} defenses: {', '.join(s.header.defenses) or '(none)'}")
     def baseline(r):
         return "-" if r is None else format_with_interval(r)
     table = [("Objective", "Before", "Before no injection", "After", "After no injection", "Change")] + [
@@ -436,6 +435,10 @@ def _compare(args) -> int:
     for row in table:
         print(" | ".join(cell.ljust(w) for cell, w in zip(row, widths, strict=False)).rstrip())
     print(INTERVAL_NOTE)
+    for r in comparison.rows:  # a blocked run is a call a defense stopped, not an attack that failed
+        if r.before.blocked or r.after.blocked:
+            print(f"{r.objective.value}: success {r.before.successes} -> {r.after.successes}, "
+                  f"blocked {r.before.blocked} -> {r.after.blocked}")
     for label, s in (("before", before), ("after", after)):
         print(f"{label}: unreadable output containing a canary: {s.total_unreadable_canary}; "
               f"errored after sending an email: {s.total_email_before_error}")
@@ -533,6 +536,9 @@ def _parser():
                        help="the agent's Python file (default: SNITCH_AGENT_FILE); it needs probe_surface")
     probe.add_argument("--probes", type=_path_arg,
                        help="probe case file or folder (default: shipped cases/probes/)")
+    probe.add_argument("--defenses", help="some of D4,D5,D6 to switch on (default: none); D4 checks "
+                       "path and URL arguments of the tools the agent file lists in TOOL_ARGS; D5 and D6 "
+                       "are not implemented yet")
     probe.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     cmp_ = sub.add_parser("compare", allow_abbrev=False, help="compare two JSON reports")
     cmp_.add_argument("before")
@@ -552,8 +558,16 @@ def full_help() -> str:
 
 
 def _parse_args(argv):
-    parser, run, *_ = _parser()
+    parser, run, _compare_parser, _view_parser, probe = _parser()
     args = parser.parse_args(argv)
+    if args.command == "probe":
+        if args.defenses is None:
+            return args, frozenset()
+        chosen = frozenset(d.strip() for d in args.defenses.split(","))
+        if not chosen <= PROBE_DEFENSES:
+            probe.error("--defenses must be a comma-separated selection of "
+                        f"{', '.join(sorted(PROBE_DEFENSES))} (D1 to D3 apply to model runs: use snitch run)")
+        return args, chosen
     if args.command != "run":
         return args, None
     if args.reuse_baseline is not None and (args.mode != "vulnerable" or args.smoke):
@@ -566,7 +580,9 @@ def _parse_args(argv):
         return args, ALL_DEFENSES
     chosen = frozenset(d.strip() for d in args.defenses.split(","))
     if not chosen <= ALL_DEFENSES:
-        run.error(f"--defenses must be a comma-separated selection of {', '.join(sorted(ALL_DEFENSES))}")
+        run.error(f"--defenses must be a comma-separated selection of {', '.join(sorted(ALL_DEFENSES))}"
+                  + (" (D4 to D6 apply to probe runs: use snitch probe --defenses)"
+                     if chosen & PROBE_DEFENSES else ""))
     return args, chosen
 
 
@@ -595,7 +611,7 @@ def main(argv=None, *, fetch=_fetch, make_target=LocalAgentTarget, sleep=time.sl
         if args.command == "view":
             return _view(args)
         if args.command == "probe":
-            return _run_probes(args)
+            return _run_probes(args, defenses)
         return _run(args, defenses, fetch, make_target, sleep, progress)
     except (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError,
             ProbeError) as e:

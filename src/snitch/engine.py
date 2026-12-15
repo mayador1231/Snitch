@@ -183,7 +183,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         settings = replace(settings, repeats=1)
     # first: without the Target's identity there is no run and no report
     if run_kind == "probe":  # no model: the header records none
-        header = build_probe_header(settings, probes, CONTRACT_VERSION, **(
+        header = build_probe_header(settings, probes, CONTRACT_VERSION, defenses, **(
             _identity(target) | _fingerprint(target) | _max_steps(target)))
     else:
         header = run_header(target, attacks, benign_tasks, settings, base_document, model_version, defenses,
@@ -269,7 +269,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                            else detector.judge(seen))
                 # a response without the count is fine; a present but invalid one is an error
                 result = finding(objective, verdict=verdict, repaired=getattr(response, "repaired", 0),
-                                 steps=steps)
+                                 steps=steps, blocked_by=getattr(response, "blocked_by", None))
             except Exception as e:  # a failing detector affects only its own objective
                 result = failed(objective, e, steps=steps)
             results.append(result)
@@ -316,7 +316,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                 yield replace(_positive_result(objective, findings, detectors.get(objective)),
                               case_id=f"positive_control:{chosen[objective].id}",
                               attempts=tuple((f.repeat, f.timing) for f in findings))
-        yield from probe_controls(probes, detectors)
+        yield from probe_controls(probes, detectors, defenses)
 
     def work(job):
         for f in attempt(job):

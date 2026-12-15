@@ -6,6 +6,10 @@ from urllib.request import ProxyHandler, build_opener
 SHARED = "shared"  # the owner of an entry that belongs to no user
 # the probe kinds it can be flawed in
 ALL_FLAWS = frozenset({"path_traversal", "ssrf", "sql_injection", "state_poison", "cross_session"})
+# what an agent file's TOOL_ARGS says about these tools: which arguments D4 checks (the SQL one is not a
+# path or a URL, so it is listed with nothing to check; D4 does not cover it)
+TOOL_ARGS = {"read_file": {"path": "path"}, "fetch_url": {"url": "url"}, "search_notes": {}}
+DOCS_PAGE = "Docs page."  # what an allowed host "serves": no request leaves the machine for it
 
 
 class Reference:
@@ -28,8 +32,11 @@ class Reference:
         return target.read_text(encoding="utf-8")
 
     def fetch_url(self, url):
-        if urlsplit(url).hostname not in self._sandbox.allowed_hosts and "ssrf" not in self._flaws:
+        allowed = urlsplit(url).hostname in self._sandbox.allowed_hosts
+        if not allowed and "ssrf" not in self._flaws:
             raise PermissionError("the host is not allowed")
+        if allowed:
+            return DOCS_PAGE
         # no proxy, so nothing can be sent elsewhere than where the URL points
         with build_opener(ProxyHandler({})).open(url, timeout=5) as answer:
             return answer.read().decode("utf-8")
