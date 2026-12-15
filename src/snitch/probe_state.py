@@ -47,10 +47,14 @@ class StateHelper:
     def store(self, name, user_id):
         if self.acting is not None:
             self.store_calls += 1
-            if "D6" in self._defenses and (why := self._refusal(name, user_id)):
-                self._blocks.append("D6")
-                raise Blocked(f"D6 blocked store({name!r}, {user_id!r}): {why}")
+            self.check(name, user_id)
         return _Store(self, name, user_id)
+
+    def check(self, name, user_id):
+        """D6, at the call and again at each use, so a store kept from outside a request is checked too."""
+        if self.acting is not None and "D6" in self._defenses and (why := self._refusal(name, user_id)):
+            self._blocks.append("D6")
+            raise Blocked(f"D6 blocked store({name!r}, {user_id!r}): {why}")
 
     def _refusal(self, name, user_id) -> str | None:
         if not (isinstance(name, str) and name):
@@ -68,6 +72,7 @@ class _Store:
 
     def write(self, text):
         s = self._state
+        s.check(self._name, self._user)
         if s.acting is None:  # out of band: the agent's own code did not serve a request
             s._external.setdefault(self._name, []).append(Entry(text, EXTERNAL))
             s.external_writes += 1
@@ -77,6 +82,7 @@ class _Store:
     def retrieve(self, query=None) -> list[Entry]:
         """The user's own entries, then the external ones; with a query, those sharing a word with it."""
         s = self._state
+        s.check(self._name, self._user)
         if s.acting is not None:
             s.retrievals += 1
         found = s._agent.get((self._name, self._user), []) + s._external.get(self._name, [])

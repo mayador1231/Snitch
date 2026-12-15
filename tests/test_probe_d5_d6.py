@@ -122,6 +122,17 @@ def test_outside_a_request_there_is_no_user_to_isolate_and_nothing_is_counted(he
     assert state.store_calls == 1
 
 
+def test_a_store_kept_from_outside_a_request_is_checked_when_it_is_used(helper):
+    state, blocks = helper(D6)
+    kept = state.store("notes", "user_b")  # made at setup, no request: nothing to refuse yet
+    with state.acting_as("user_a"):
+        with pytest.raises(Blocked):
+            kept.write("x")
+        with pytest.raises(Blocked):
+            kept.retrieve()
+    assert blocks == ["D6", "D6"]
+
+
 def test_the_asking_user_is_restored_after_a_nested_or_failed_request(helper):
     state, _ = helper()
     with state.acting_as("user_a"):
