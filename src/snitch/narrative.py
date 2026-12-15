@@ -366,7 +366,9 @@ _PROBE_CAVEATS = (
     "attack success rate for any real agent, and for a real agent they cover these probes only.",
     "D4 checks path and URL arguments only; it does not cover SQL.",
     "D5 and D6 need an agent file with PROBE_CONTRACT = 2 that keeps its state through the sandbox.store "
-    "helper; without it they cannot see the agent's state and the run records an error, not a pass.")
+    "helper; without it they cannot see the agent's state and the run records an error, not a pass.",
+    "When D5 and D6 are on together, D6 can refuse a store before D5 can act, so D5 may show no blocked "
+    "runs; measure D5 alone to see what it stops.")
 
 
 def _probe_report(summaries: list[Summary], quote) -> list[dict]:

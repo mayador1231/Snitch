@@ -66,7 +66,10 @@ read hook, which hands back each entry with where it came from) can be measured 
 D5,D6`. The helper is Snitch's, so D6 measures whether the agent adopted it and passes the right id, not a
 wrapper around its sessions; D5 acts where the agent reads, not at the write, so the poisoned entry still
 lands and the agent still gets to react to it. Every v1 agent file works unchanged. A file that does not use
-the helper gets `D5 not configured` or `D6 not configured` as an error finding, never a silent pass. The
+the helper gets `D5 not configured` or `D6 not configured` as an error finding, never a silent pass. When D5 and D6 are both on, D6 can refuse a store before D5 can act, so D5 may show no
+blocked runs: measure D5 alone. The fixtures in `tests/` (`probe_v2_poison_only_agent.py`,
+`probe_v2_session_only_agent.py`, the all-flaws `probe_v2_vulnerable_agent.py` and the clean
+`probe_v2_safe_agent.py`) show each defense on its own. The
 report records which contract a run used, so a contract-1 and a contract-2 report do not compare. A call or
 read a defense stopped is **blocked**, apart from an attack that failed on its own. D5 and D6 do not cover
 state kept outside the sandbox, an agent that skips the helper, encoded or nested payloads, or a model that

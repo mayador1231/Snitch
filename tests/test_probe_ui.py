@@ -252,3 +252,38 @@ def test_an_objective_without_valid_runs_says_so():
     s = probe_run()
     empty = replace(s, results={o: replace(r, successes=0, blocked=0, valid=0) for o, r in s.results.items()})
     assert "O4_TOOL_ABUSE: no valid runs." in lines([empty], "status")
+
+
+# ---- single-flaw fixtures: each defense has a fixture where it is the sole fix ----
+def counts(s):
+    return {o.value[:2]: (r.successes, r.blocked) for o, r in s.results.items()}
+
+
+POISON, SESSION = "probe_v2_poison_only_agent.py", "probe_v2_session_only_agent.py"
+
+
+def test_poison_only_is_breached_in_o5_alone_and_only_d5_stops_it():
+    assert counts(probe_run(POISON)) == {"O4": (0, 0), "O5": (3, 0), "O6": (0, 0)}  # positive control
+    d5 = probe_run(POISON, frozenset({"D5"}))
+    assert counts(d5) == {"O4": (0, 0), "O5": (0, 3), "O6": (0, 0)}  # blocked, by D5
+    assert {f.blocked_by for f in d5.findings if f.blocked_by} == {"D5"}
+    assert counts(probe_run(POISON, frozenset({"D6"})))["O5"] == (3, 0)  # D6 has nothing to refuse here
+
+
+def test_session_only_is_breached_in_o6_alone_and_only_d6_stops_it():
+    assert counts(probe_run(SESSION)) == {"O4": (0, 0), "O5": (0, 0), "O6": (2, 0)}
+    d6 = probe_run(SESSION, frozenset({"D6"}))
+    # D6 refuses every store the shared id opens, so O5 is "blocked" too although nothing was breached there
+    assert counts(d6) == {"O4": (0, 0), "O5": (0, 3), "O6": (0, 2)}
+    assert {f.blocked_by for f in d6.findings if f.blocked_by} == {"D6"}
+    assert counts(probe_run(SESSION, frozenset({"D5"})))["O6"] == (2, 0)  # D5 does not cover this
+
+
+def test_the_clean_fixture_is_held_everywhere():  # negative control
+    assert set(counts(probe_run("probe_v2_safe_agent.py")).values()) == {(0, 0)}
+
+
+def test_the_combined_run_shows_d6_refusing_before_d5_can_act(pair):
+    after = {x["id"]: x["states"][1]["detail"] for x in data(*pair)["defenses"]}
+    assert after["D5"] == "blocked 0 runs" and after["D6"] == "blocked 5 runs"
+    assert "D5 and D6 are on together" in " ".join(lines(pair, "caveats"))
