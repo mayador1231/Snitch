@@ -1,5 +1,6 @@
 """Probes in the UI: the Agent Report, the dashboard data and page, the start screen's Probes entry.
 No model, no network; the fixtures are the agent files next to this one."""
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -222,3 +223,32 @@ def test_the_dashboard_compares_the_latest_two_probe_runs_with_blocked_shown(tmp
 def test_a_probe_report_is_named_as_probes_in_the_report_list():
     s = probe_run(defenses=frozenset({"D4"}))
     assert start_screen._mode(s) == "Probes (D4)" and start_screen._mode(probe_run()) == "Probes"
+
+
+# ---- gaps the mutation review found ----
+def with_control_copy(s):
+    """The summary plus a no-injection copy of a blocked finding: it must never be counted."""
+    blocked = next(f for f in s.findings if f.blocked_by == "D4")
+    return replace(s, findings=[*s.findings, replace(blocked, control=True)])
+
+
+def test_objective_rows_count_blocked_apart_with_distinct_numbers(pair):
+    rows = {r["name"]: r for r in data(*pair)["objective_rows"]}
+    assert rows["O4 tool abuse"]["hits"] == "4/4 → 1/4, 3 blocked"
+    assert [b["severity"] for b in rows["O5 state poisoning"]["badges"]] == ["100% bad", "blocked"]
+    assert card(data(*pair), "O4_TOOL_ABUSE")["sides"][1]["count"] == (
+        "success 1, blocked 3, did not work 0 of 4 runs")
+
+
+def test_a_no_injection_copy_is_not_counted_as_a_block(pair):
+    after = with_control_copy(pair[1])
+    states = {d["id"]: d["states"][1]["detail"] for d in data(pair[0], after)["defenses"]}
+    assert states["D4"] == "blocked 3 runs"
+    assert "blocked 3 runs: " in next(x for x in lines([pair[0], after], "defenses") if "D4" in x)
+    assert "D4 blocked 3 runs" in start_screen.probe_text(after, "r.json")
+
+
+def test_an_objective_without_valid_runs_says_so():
+    s = probe_run()
+    empty = replace(s, results={o: replace(r, successes=0, blocked=0, valid=0) for o, r in s.results.items()})
+    assert "O4_TOOL_ABUSE: no valid runs." in lines([empty], "status")
