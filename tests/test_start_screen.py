@@ -376,7 +376,7 @@ def test_a_narrow_terminal_cuts_and_never_wraps(width):
 
 def test_the_status_is_checked_again_after_an_action(capsys):
     rec = Recorder()
-    drive(capsys, "4", "q", fetch=rec)
+    drive(capsys, "5", "q", fetch=rec)
     assert len(rec.calls) == 2
 
 
@@ -392,8 +392,9 @@ def test_the_screen(capsys, tmp_path, monkeypatch):
                    "› 1  Run an evaluation     chosen model · rough duration · asks first\n"
                    "  2  Compare two reports   before / after\n"
                    "  3  Open the dashboard    latest run\n"
-                   "  4  Help\n"
-                   "  5  Quit\n"
+                   "  4  Probes                agent file · D4 to D6 · no model\n"
+                   "  5  Help\n"
+                   "  6  Quit\n"
                    "\n"
                    "↑↓ move · ←→ status · Enter select · numbers jump · q quit\n"
                    "Internal results: not for publication\n"):
@@ -406,7 +407,7 @@ def test_an_ascii_console_gets_ascii_only(capsys):
     assert "Up/Down move" in r.out
 
 
-@pytest.mark.parametrize("answers", [("5",), ("q",), (" Q ",), (), (EOFError,), (KeyboardInterrupt,),
+@pytest.mark.parametrize("answers", [("6",), ("q",), (" Q ",), (), (EOFError,), (KeyboardInterrupt,),
                                      ("1", KeyboardInterrupt), ("2", EOFError), ("m", EOFError),
                                      ("t", KeyboardInterrupt)])
 def test_quitting_says_bye_and_exits_0(capsys, answers):
@@ -416,7 +417,7 @@ def test_quitting_says_bye_and_exits_0(capsys, answers):
 
 def test_the_typed_menu_rejects_other_input(capsys):
     r = drive(capsys, "7", "hello", "", "q")
-    assert r.out.count("Please choose 1-5, m, t or q.") == 3
+    assert r.out.count("Please choose 1-6, m, t or q.") == 3
 
 
 def shown(out):
@@ -443,11 +444,11 @@ def marked(out):
 
 @pytest.mark.parametrize("keys,at", [
     ([], "1  Run"), (["down"], "2  Compare"), (["up"], "Env:"), (["up", "up"], "Provider: Ollama OK"),
-    (["up", "up", "up"], "5  Quit"), (["up", "up", "right"], f"Model: {MODEL} OK"),
+    (["up", "up", "up"], "6  Quit"), (["up", "up", "right"], f"Model: {MODEL} OK"),
     (["up", "up", "left"], "Target"), (["up", "up", "right", "right", "right"], "Provider: Ollama OK"),
     (["up", "right"], "Seed"), (["up", "left"], "Reports"), (["up", "left", "up"], "Target"),
     (["up", "down"], "1  Run"), (["left", "right"], "1  Run"), (["3"], "3  Open"),
-    (["down"] * 7, "1  Run"), (["x", "9"], "1  Run")])
+    (["down"] * 8, "1  Run"), (["x", "9"], "1  Run")])
 def test_arrows_move_the_one_chevron(capsys, keys, at):
     r = drive(capsys, keys=[*keys, "q"])
     (mark,) = marked(r.out)
@@ -455,8 +456,8 @@ def test_arrows_move_the_one_chevron(capsys, keys, at):
 
 
 def test_enter_selects_and_a_number_only_moves(capsys):
-    assert "usage: snitch" not in drive(capsys, keys=["4", "q"]).out
-    assert "usage: snitch run" in drive(capsys, keys=["4", "enter", "q"], height=lambda: 200).out
+    assert "usage: snitch" not in drive(capsys, keys=["5", "q"]).out
+    assert "usage: snitch run" in drive(capsys, keys=["5", "enter", "q"], height=lambda: 200).out
     assert drive(capsys, keys=["up", "up", "enter"]).out.endswith(start_screen.LEAVE_ALT)
 
 
@@ -834,7 +835,7 @@ def test_a_long_report_list_shows_the_part_around_the_chevron(tmp_path, capsys):
 
 
 def test_help(capsys):
-    r = drive(capsys, "4", "q")
+    r = drive(capsys, "5", "q")
     for needle in ("usage: snitch", "usage: snitch run", "--reuse-baseline", "usage: snitch view"):
         assert needle in r.out, needle
 
@@ -1456,7 +1457,7 @@ def screen_at(capsys, height, **kw):
 def test_the_full_screen_when_it_fits(tmp_path, capsys, height):
     dotenv(tmp_path)
     lines = screen_at(capsys, height)
-    assert lines[0] == LOGO[0] and len(lines) == 19
+    assert lines[0] == LOGO[0] and len(lines) == 20
 
 
 @pytest.mark.parametrize("height", [16, 19])
@@ -1464,7 +1465,7 @@ def test_a_compact_header_when_the_logo_does_not_fit(tmp_path, capsys, height):
     dotenv(tmp_path)
     lines = screen_at(capsys, height)
     assert lines[0] == start_screen.compact_header(__version__, str(tmp_path), 120, "utf-8")
-    assert len(lines) == 14 and "█" not in "".join(lines)
+    assert len(lines) == 15 and "█" not in "".join(lines)
     assert "Provider: Ollama OK" in lines[2] and "Run an evaluation" in lines[6]
     assert lines[-1].startswith("Internal")
 
@@ -1505,18 +1506,18 @@ def test_the_typed_menu_says_bye_and_uses_no_alternate_screen(capsys, answers):
 
 
 def test_without_virtual_terminal_no_escape_code_is_written(capsys):
-    r = drive(capsys, "4", "q")
+    r = drive(capsys, "5", "q")
     assert "\x1b" not in r.out and r.ask.prompts == ["Choose: "] * 2
 
 
 def test_a_small_window_does_not_lock_the_typed_menu(capsys):
-    r = drive(capsys, "4", "q", height=lambda: 8, ansi=lambda: True)
+    r = drive(capsys, "5", "q", height=lambda: 8, ansi=lambda: True)
     assert "Please enlarge" not in r.out and "usage: snitch run" in r.out
 
 
 def test_a_rejected_choice_is_said_with_the_next_menu(capsys):
     r = drive(capsys, "7", "q", ansi=lambda: True)
-    assert "Please choose 1-5, m, t or q." in last_screen(r.out)
+    assert "Please choose 1-6, m, t or q." in last_screen(r.out)
 
 
 # ---- the run submenu, seed and repeats ----

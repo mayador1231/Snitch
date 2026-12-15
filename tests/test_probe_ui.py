@@ -134,3 +134,92 @@ def test_a_model_report_keeps_its_attack_success_words():
 def test_the_page_renders_the_probe_labels(pair):
     page = dashboard.render_html(data(*pair))
     assert 'id="defense-note"' in page and ".stack .blocked" in page
+
+
+# ---- the start screen's Probes entry ----
+from snitch import start_screen  # noqa: E402
+from snitch.reporting import load_summary  # noqa: E402
+from tests.test_cli import clean_env  # noqa: E402,F401 - autouse: SNITCH_* cleared, cwd = tmp_path, no network
+from tests.test_start_screen import drive  # noqa: E402
+
+YES, NO = "1", "2"
+FIXTURE = HERE / "probe_v2_vulnerable_agent.py"
+SAFE = HERE / "probe_v2_safe_agent.py"
+PROBES_ITEM = "4"
+
+
+def other_file(path):
+    """Typed menu: Probes, Another agent file (after the default and the fixtures), the path."""
+    n = 1 + len(start_screen.probe_fixtures()) + 1  # the default agent, the fixtures, then "Another"
+    return (PROBES_ITEM, str(n), str(path))
+
+
+def written(tmp_path):
+    return [load_summary(p) for p in sorted((tmp_path / "reports").glob("*.json"))]
+
+
+def test_the_main_menu_lists_probes_and_says_no_model(capsys):
+    r = drive(capsys, "q")
+    assert "4  Probes" in r.out and "no model" in r.out
+    assert "5  Help" in r.out and "6  Quit" in r.out
+
+
+def test_a_probe_run_from_the_screen_shows_a_result_card_and_writes_a_probe_report(tmp_path, capsys):
+    r = drive(capsys, *other_file(FIXTURE), "4", YES, "q")  # no defenses ticked: Continue is entry 4
+    (s,) = written(tmp_path)
+    assert s.header.run_kind == "probe" and s.header.defenses == ()
+    assert "no model, no hosted call" in r.out.lower()
+    assert "O4_TOOL_ABUSE" in r.out and "success 4, blocked 0, did not work 0" in r.out
+    assert "not an attack success rate" in r.out.lower()
+    assert f"snitch probe --agent-file" in r.out and "--defenses" not in r.same_as()
+    assert r.targets.made == []  # no model target was built
+
+
+def test_a_clean_agent_shows_nothing_succeeded_and_nothing_blocked(tmp_path, capsys):
+    r = drive(capsys, *other_file(SAFE), "4", YES, "q")
+    assert "success 0, blocked 0, did not work 4" in r.out
+
+
+def test_ticked_defenses_are_passed_on_and_blocked_is_reported_apart(tmp_path, capsys):
+    r = drive(capsys, *other_file(FIXTURE), "1", "3", "4", YES, "q")  # tick D4, then D6
+    (s,) = written(tmp_path)
+    assert s.header.defenses == ("D4", "D6")
+    assert "--defenses 'D4,D6'" in r.same_as()
+    assert "O4_TOOL_ABUSE" in r.out and "success 1, blocked 3, did not work 0" in r.out
+    assert "D4 blocked 3 runs" in r.out and "D6 blocked 5 runs" in r.out
+
+
+def test_no_is_cancel_and_nothing_runs(tmp_path, capsys):
+    r = drive(capsys, *other_file(FIXTURE), "4", NO, "q")
+    assert written(tmp_path) == [] and "Not started" in r.out
+
+
+def test_a_file_without_a_probe_surface_is_a_message_not_a_crash(tmp_path, capsys):
+    plain = tmp_path / "plain_agent.py"
+    plain.write_text('AGENT_ID = "Plain"\n', encoding="utf-8")
+    r = drive(capsys, *other_file(plain), "4", YES, "q")
+    assert written(tmp_path) == [] and "error:" in r.out + r.err
+    assert "O4_TOOL_ABUSE" not in r.out  # no result card for a run that did not happen
+
+
+def test_the_arrow_screen_runs_the_same_flow(tmp_path, capsys):
+    n = str(1 + len(start_screen.probe_fixtures()) + 1)
+    keys = ["4", "enter", n, "enter", "4", "enter", "enter", "q"]  # Probes, another file, Continue, yes
+    r = drive(capsys, str(FIXTURE), keys=keys, height=lambda: 40)
+    assert "no model, no hosted call" in r.out.lower() and "success 4, blocked 0, did not work 0" in r.out
+    assert len(written(tmp_path)) == 1
+
+
+def test_the_dashboard_compares_the_latest_two_probe_runs_with_blocked_shown(tmp_path, capsys):
+    first = other_file(FIXTURE)
+    drive(capsys, *first, "4", YES, PROBES_ITEM, "2", "1", "4", YES, "3", "1", "q")  # D4 on the second run
+    (view,) = sorted((tmp_path / "reports").glob("snitch-view-*.html"))
+    assert len(written(tmp_path)) == 2
+    page = view.read_text(encoding="utf-8")
+    assert '"mode":"compare"' in page  # the two probe runs were shown as a pair, not the newest alone
+    assert "blocked 0 → 3, did not work 0 → 0 (valid runs 4 → 4)" in page
+
+
+def test_a_probe_report_is_named_as_probes_in_the_report_list():
+    s = probe_run(defenses=frozenset({"D4"}))
+    assert start_screen._mode(s) == "Probes (D4)" and start_screen._mode(probe_run()) == "Probes"
