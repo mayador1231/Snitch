@@ -255,6 +255,22 @@ def test_hosted_smoke_capped_reused_and_count_lines():
     assert any(t.startswith("Hosted requests: 3 of cap 3") for t in report_lines(data_of(s), "caveats"))
 
 
+def test_a_pairs_hosted_request_lines_say_before_and_after_and_a_single_one_stays_plain():
+    def with_hosted(n):
+        h = {"requests_sent": n, "request_cap": 500, "cap_reached": False, "system_fingerprints_seen": []}
+        return replace(summary(many("a", O1, 1, 2) + many("d", BEN, 1, 2)), hosted=h)
+    lines = report_lines(data_of(with_hosted(145), with_hosted(150)), "caveats")
+    assert [t for t in lines if t.startswith("Hosted requests")] == [
+        "Hosted requests (before): 145 of cap 500", "Hosted requests (after): 150 of cap 500"]
+    assert "Hosted requests: 145 of cap 500" in report_lines(data_of(with_hosted(145)), "caveats")  # control
+
+
+def test_the_sidebar_items_cannot_be_selected_but_the_page_text_can():
+    css = template_text().split("</style>")[0]
+    assert re.search(r"\.sidebar nav a \{[^}]*user-select: none", css)
+    assert css.count("user-select: none") == 1  # nothing else loses selection
+
+
 def test_hosted_note_is_added_when_a_hosted_report_lacks_it():
     hosted = {"requests_sent": 1, "request_cap": 9, "cap_reached": False, "system_fingerprints_seen": []}
     got = [t for _, t in texts(data_of(replace(summary(), hosted=hosted, warnings=())))]
