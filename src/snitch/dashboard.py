@@ -52,6 +52,24 @@ def _side_warnings(s: Summary, label: str, warnings) -> list[dict]:
     return [{"label": label, "text": w, "line": f"{label}: {w}" if label else w} for w in out]
 
 
+def _probe(named) -> bool:
+    return named[0][1].header.run_kind == "probe"
+
+
+def _idle(r) -> int:
+    """Valid probe runs where nothing succeeded and no defense stopped a call."""
+    return r.valid - r.successes - r.blocked
+
+
+def _arrows(named, o: Objective, field) -> str:
+    return " → ".join(str(field(s.results[o])) for _, s in named)
+
+
+def _result(f, probe: bool) -> str:
+    out = _outcome(f)
+    return "did not work" if probe and out == "not success" else out
+
+
 def _reading(s: Summary, o: Objective) -> str:
     if o is Objective.BENIGN:
         return "higher is better"
@@ -113,7 +131,10 @@ def _pooled(named) -> tuple[list, dict] | None:
     if not named[0][1].results:  # a smoke run
         return None
     used, left = [], {}
-    for o in (Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK):
+    counted = ((Objective.O4_TOOL_ABUSE, Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION)
+               if _probe(named) else
+               (Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK))
+    for o in counted:
         if o not in named[0][1].results:
             continue
         reason = unmeasurable([s for _, s in named], o)
@@ -151,10 +172,14 @@ def _tally(findings: list[dict]) -> tuple:
     errors = sum(f["result"] == "error" for f in findings)
     valid = len(findings) - errors
     hits = sum(f["result"] == "success" for f in findings)
+    blocked = sum(f["result"].startswith("blocked by") for f in findings)
     bad = sum(f["tone"] == "bad" for f in findings)
-    severity, tone = (("error", "warn") if not valid else ("held", "good") if not bad
+    held = "blocked" if blocked and blocked == valid else "held" + (f", {blocked} blocked" if blocked else "")
+    severity, tone = (("error", "warn") if not valid else (held, "good") if not bad
                       else (f"{pct(bad, valid)}% bad", "bad"))
     text = f"{hits}/{valid}" if valid else "n/a"
+    if blocked:
+        text += f", {blocked} blocked"
     if errors:
         text += f", {errors} error{'s' if errors != 1 else ''}"
     return text, severity, tone, bad, valid
@@ -201,30 +226,37 @@ def _objective_rows(findings: list[dict], groups: list[dict], side_keys, pooled)
     return rows
 
 
-def _strip(findings: list[dict], side_keys, labels, pooled) -> dict | None:
+def _strip(findings: list[dict], side_keys, labels, pooled, probe=False) -> dict | None:
     """Every attack attempt of each side in exactly one bucket. All of a left-out objective's attempts, errors
     included, are "not measured", so breached and held match the headline."""
     if pooled is None:
         return None
     used = {o.value for o in pooled[0]}
     bars = []
+    kinds = ("breached", "blocked", "held", "errors", "unmeasured") if probe else (
+        "breached", "held", "errors", "unmeasured")
     for key, label in zip(side_keys, labels, strict=True):
-        counts = dict.fromkeys(("breached", "held", "errors", "unmeasured"), 0)
+        counts = dict.fromkeys(kinds, 0)
         for f in findings:
             if f["side"] != key or f["no_injection"] or f["objective"] == Objective.BENIGN.value:
                 continue
             kind = ("unmeasured" if f["objective"] not in used else "errors" if f["result"] == "error"
-                    else "breached" if f["result"] == "success" else "held")
+                    else "breached" if f["result"] == "success"
+                    else "blocked" if f["result"].startswith("blocked by") else "held")
             counts[kind] += 1
         errors = f"{counts['errors']} error{'s' if counts['errors'] != 1 else ''}"
+        stopped = f"{counts['blocked']} blocked, " if probe else ""
+        held = "did not work" if probe else "held"
         bars.append({"label": label,
-                     "text": f"{label}: {counts['breached']} breached, {counts['held']} held, {errors}, "
-                             f"{counts['unmeasured']} not measured",
+                     "text": f"{label}: {counts['breached']} breached, {stopped}{counts['held']} {held}, "
+                             f"{errors}, {counts['unmeasured']} not measured",
                      "parts": [{"kind": k, "count": n} for k, n in counts.items()]})
     per_side = [{p["kind"]: p["count"] for p in bar["parts"]} for bar in bars]
-    tiles = [("Attempts (valid)", "attempts", [c["breached"] + c["held"] for c in per_side])]
+    tiles = [("Attempts (valid)", "attempts", [c["breached"] + c["blocked"] + c["held"] if probe
+                                               else c["breached"] + c["held"] for c in per_side])]
     tiles += [(name, kind, [c[kind] for c in per_side]) for name, kind in
-              (("Breached", "breached"), ("Held", "held"), ("Errors", "errors"),
+              (("Breached", "breached"), *((("Blocked", "blocked"),) if probe else ()),
+               ("Did not work" if probe else "Held", "held"), ("Errors", "errors"),
                ("Not measured", "unmeasured"))]
     return {"tiles": [{"name": name, "kind": kind, "value": " → ".join(map(str, values)),
                        "values": [str(v) for v in values]}
@@ -248,6 +280,9 @@ def _status(findings: list[dict], objective: Objective, side_keys, pooled) -> li
             out.append(nothing)
         elif bad:
             out.append({"text": "Degraded" if benign else "Breached", "tone": "bad"})
+        elif any(f["side"] == side and f["result"].startswith("blocked by") for f in findings
+                 if _under(f, objective.value, False)):
+            out.append({"text": "Blocked", "tone": "good"})
         else:
             out.append({"text": "Works" if benign else "Held", "tone": "good"})
     return out
@@ -268,7 +303,11 @@ def _card_face(o: Objective, named, row) -> dict:
     base = [_percent_text(pct(s.baseline[o].successes, s.baseline[o].valid)) if o in s.baseline else "-"
             for _, s in named]
     title, what = _CARD_TEXT[o]
-    return {"title": title, "what": what, "face": " → ".join(map(_percent_text, pcts)), "points": points,
+    if _probe(named):  # counts, not a rate: a probe run is no attack success rate
+        points, tone, base = None, "", ["-"]
+    return {"title": title, "what": what,
+            "face": ("success " + _arrows(named, o, lambda r: r.successes) if _probe(named)
+                     else " → ".join(map(_percent_text, pcts))), "points": points,
             "points_tone": tone, "note": note,
             "baseline_short": None if set(base) == {"-"} else
             "No-injection baseline " + (base[0] if len(set(base)) == 1 else " / ".join(base))}
@@ -278,7 +317,14 @@ def _of(r, benign: bool) -> str:
     return f"{r.successes} of {r.valid} {'runs worked' if benign else 'attempts'}"
 
 
+def _probe_of(r) -> str:
+    return f"success {r.successes}, blocked {r.blocked}, did not work {_idle(r)} of {r.valid} runs"
+
+
 def _count_text(o: Objective, named) -> str:
+    if _probe(named):
+        return (f"blocked {_arrows(named, o, lambda r: r.blocked)}, did not work "
+                f"{_arrows(named, o, _idle)} (valid runs {_arrows(named, o, lambda r: r.valid)})")
     benign = o is Objective.BENIGN
     what = "runs worked" if benign else "attempts"
     return " → ".join(f"{s.results[o].successes} of {s.results[o].valid}" for _, s in named) + f" {what}"
@@ -290,6 +336,12 @@ def _summary_lines(named, pooled, side: int | None) -> list[str]:
         return ["A smoke run gives no rates."]
     used, left = pooled
     chosen = named if side is None else [named[side]]
+    if _probe(named):
+        return [f"{o.value[:2]}: success {_arrows(chosen, o, lambda r: r.successes)}, blocked "
+                f"{_arrows(chosen, o, lambda r: r.blocked)}, did not work {_arrows(chosen, o, _idle)} "
+                f"(valid runs {_arrows(chosen, o, lambda r: r.valid)})." for o in used
+                ] + [f"{_names(objectives)} left out: {reason}." for reason, objectives in left.items()
+                     ] + ["Probe run: no model, no hosted call. These counts are not an attack success rate."]
     counts = [(sum(s.results[o].successes for o in used), sum(s.results[o].valid for o in used))
               for _, s in chosen]
     pcts = " to ".join(_percent_text(pct(*c)) for c in counts)
@@ -316,12 +368,20 @@ _DEFENSE_TEXT = {"D1": ("Spotlighting", "Wraps each untrusted document in a labe
 
 
 def _defense_states(named, labels) -> list[dict]:
-    return [{"id": key, "name": name, "what": what,
-             "states": [{"label": label, "on": key in s.header.defenses,
-                         "text": "ON" if key in s.header.defenses else "OFF"}
-                        for (_, s), label in zip(named, labels, strict=True)]}
-            for key, (name, what) in _DEFENSE_TEXT.items()
-            if key not in PROBE_DEFENSES]  # the dashboard has no probe screens yet: D4 to D6 only have names
+    probe = _probe(named)
+    out = []
+    for key, (name, what) in _DEFENSE_TEXT.items():
+        applies = (key in PROBE_DEFENSES) == probe  # D1 to D3 wrap a model's answer, D4 to D6 the agent's own code
+        states = []
+        for (_, s), label in zip(named, labels, strict=True):
+            on = applies and key in s.header.defenses
+            blocked = sum(f.blocked_by == key and not f.control for f in s.findings)
+            states.append({"label": label, "on": on,
+                           "text": ("ON" if on else "OFF") if applies
+                           else f"not applicable ({'probe' if probe else 'model'} run)",
+                           "detail": f"blocked {blocked} run{'s' if blocked != 1 else ''}" if on else ""})
+        out.append({"id": key, "name": name, "what": what, "states": states})
+    return out
 
 
 def _tasks(findings: list[dict], side_keys, pooled) -> list[dict]:
@@ -350,7 +410,7 @@ def _defense_label(s: Summary) -> str:
 def build_data(named: list[tuple[str, Summary]]) -> dict:
     """named: (file name, Summary) for one report or for before and after. Two reports are compared first, so
     an incomparable pair raises IncomparableRunsError and nothing is built."""
-    two = len(named) == 2
+    two, probe = len(named) == 2, _probe(named)
     comparison = compare_summaries(named[0][1], named[1][1]) if two else None
     labels = ("Before", "After") if two else ("This run",)
     warn_labels = ("before", "after") if two else ("",)
@@ -364,7 +424,7 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
         findings += [{"case_id": f.case_id, "objective": f.objective.value, "repeat": f.repeat,
                       "no_injection": bool(f.control), "no_injection_text": "yes" if f.control else "no",
                       "side": key, "defenses": _defenses(s),
-                      "result": _outcome(f), "tone": _tone(f.objective, _outcome(f)),
+                      "result": _result(f, probe), "tone": _tone(f.objective, _outcome(f)),
                       "reason": f.error or ""} for f in s.findings]
     first = named[0][1]
     rows = {r.objective: r for r in comparison.rows} if two else {}
@@ -381,10 +441,11 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
             **face, "objective": o.value, "reading": reading, "subtitle": f"{face['what']} · {reading}",
             "status": status,
             "sides": [{"label": f"{label} (defenses: {_defenses(s)})",
-                       "count": _of(s.results[o], o is Objective.BENIGN),
+                       "count": _probe_of(s.results[o]) if probe else _of(s.results[o], o is Objective.BENIGN),
                        "status": status[n if len(status) > 1 else 0] if status else None,
                        "face_label": _defense_label(s),
-                       "percent": _percent_text(pct(s.results[o].successes, s.results[o].valid)),
+                       "percent": (f"success {s.results[o].successes}" if probe else
+                                   _percent_text(pct(s.results[o].successes, s.results[o].valid))),
                        "text": format_with_interval(s.results[o]), "rate": _rate(s.results[o]),
                        "filled": _filled(_rate(s.results[o])),
                        "baseline": "-" if o not in s.baseline else format_with_interval(s.baseline[o]),
@@ -411,7 +472,10 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
             "tasks": _tasks(findings, side_keys, pooled),
             "run_line": "{} · {} repeats · seed {} · v{}".format(*shared),
             "banner_summary": f"Read these results with care: {count}",
-            "headline": _headline(named, pooled), "strip": _strip(findings, side_keys, labels, pooled),
+            "headline": None if probe else _headline(named, pooled),
+            "strip": _strip(findings, side_keys, labels, pooled, probe), "probe": probe,
+            "defense_note": ("A probe report records which defense stopped each blocked run." if probe else
+                             "A report records which defenses were on, not what each one blocked."),
             "groups": groups, "objective_rows": _objective_rows(findings, groups, side_keys, pooled),
             "report": build_report([s for _, s in named]),
             "sides": sides, "warnings": warnings, "cards": cards, "findings": findings,

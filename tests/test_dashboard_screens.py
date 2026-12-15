@@ -58,7 +58,10 @@ def test_views_offer_before_after_and_both_only_for_two_reports():
 def test_defenses_are_on_or_off_per_side():
     d = data_of(summary(defenses=()), summary(defenses=("D1", "D3")))
     states = {x["id"]: [s["text"] for s in x["states"]] for x in d["defenses"]}
-    assert states == {"D1": ["OFF", "ON"], "D2": ["OFF", "OFF"], "D3": ["OFF", "ON"]}
+    assert {k: v for k, v in states.items() if k < "D4"} == {
+        "D1": ["OFF", "ON"], "D2": ["OFF", "OFF"], "D3": ["OFF", "ON"]}
+    assert {k: set(v) for k, v in states.items() if k >= "D4"} == {  # probe defenses: not for a model report
+        k: {"not applicable (model run)"} for k in ("D4", "D5", "D6")}
 
 
 def test_benign_tasks_are_counted_per_case_and_side():

@@ -151,11 +151,13 @@ td .chip { margin-top: 0; }
 .tile .value { font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .tile.breached .value { color: var(--attack); }
 .tile.held .value { color: var(--held); }
+.tile.blocked .value { color: var(--defended); }
 .tile.errors .value { color: var(--warn); }
 .tile.unmeasured .value { color: var(--muted); }
 .stack { display: flex; height: 1rem; border-radius: 999px; overflow: hidden; margin: 0.3rem 0 0.15rem; }
 .stack .breached { background: var(--attack); }
 .stack .held { background: var(--fill); }
+.stack .blocked { background: repeating-linear-gradient(135deg, var(--defended) 0 4px, transparent 4px 8px); }
 .stack .errors { background: repeating-linear-gradient(45deg, var(--warn) 0 3px, transparent 3px 6px); }
 .stack .unmeasured { background: repeating-linear-gradient(90deg, var(--none) 0 2px, transparent 2px 5px); }
 
@@ -349,7 +351,7 @@ noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--warn); 
   <article class="card">
     <h2>Combined effect by objective</h2>
     <div class="tablebox" id="effect"></div>
-    <p class="base">A report records which defenses were on, not what each one blocked.</p>
+    <p class="base" id="defense-note"></p>
   </article>
 </section>
 
@@ -658,7 +660,7 @@ function renderChart() {
   });
   $("chart").replaceChildren(...lines, ...D.cards.map(chartColumn));
   renderStrip();
-  pills("chart-tabs", [["rate", "Attack success"], ["outcome", "Attempts by outcome"]], chartTab,
+  pills("chart-tabs", [["rate", D.probe ? "Share that succeeded" : "Attack success"], ["outcome", "Attempts by outcome"]], chartTab,
     (k) => { chartTab = k; renderChart(); });
 }
 
@@ -687,7 +689,7 @@ function renderCards() {
     grid.append(card);
   });
   $("rates").hidden = !rates.children.length;
-  $("rates").replaceChildren(el("h2", null, two ? "Attack success rate: before vs after" : "Attack success rate"), rates);
+  $("rates").replaceChildren(el("h2", null, (D.probe ? "Share of probes that succeeded" : "Attack success rate") + (two ? ": before vs after" : "")), rates);
   $("interval-note").textContent = D.interval_note === null ? "" : D.interval_note;
   $("change-note").textContent = D.change_note === null ? "" : D.change_note;
 }
@@ -700,6 +702,7 @@ function renderDefenses() {
       const s = x.states[i];
       const row = el("div");
       row.append(el("span", "chip " + (s.on ? "good" : "none"), (two ? s.label + ": " : "") + s.text));
+      if (s.detail) row.append(el("span", "muted", " " + s.detail));
       card.append(row);
     });
     return card;
@@ -714,6 +717,7 @@ function renderDefenses() {
     cells.push(chip(c) || "-");
     return cells;
   });
+  $("defense-note").textContent = D.defense_note;
   $("effect").replaceChildren(rows.length ? table(headings, rows) : el("p", "muted", "not in this report"));
 }
 
