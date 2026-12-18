@@ -5,7 +5,7 @@ import pytest
 
 from snitch import cli, run_screen, start_screen
 from tests.terminal import RESTORE, frames, snapshots, ups
-from tests.test_cli import GOOD_FETCH, clean_env
+from tests.test_cli import GOOD_FETCH, clean_env, entry, fetch_of
 from tests.test_start_screen import HTargets, dotenv, drive, hosted, hosted_values, make_io  # noqa: F401
 
 assert clean_env  # the autouse fixture: SNITCH_* cleared, model and agent set, cwd = tmp_path, no network
@@ -212,3 +212,13 @@ def test_a_notice_too_tall_for_the_window_is_printed_once(tmp_path, capsys, host
     assert max(ups(r.out)) < height
     for frame in frames(r.out):
         assert all(frame.count(x) <= 1 for x in NOTICE), frame
+
+
+def test_a_submenu_too_tall_for_the_notice_hides_it_and_appends_nothing(tmp_path, capsys, hosted):  # noqa: F811
+    dotenv(tmp_path, **hosted_values())
+    fetch = fetch_of({"models": [entry(f"model-{n}:1b") for n in range(12)]})
+    r = drive(capsys, keys=[*HOSTED_PICK, "enter", "q", "q"], fetch=fetch, height=lambda: 26)
+    opened = next(f for f in reversed(frames(r.out)) if "Provider and model" in f)
+    assert not any(x in opened for x in NOTICE) and "model-11" in opened  # the menu is whole
+    assert not any(x in scrollback(r.out) for x in NOTICE)  # nothing was appended
+    assert all(frames(r.out)[-1].count(x) == 1 for x in NOTICE)  # back with the main menu
