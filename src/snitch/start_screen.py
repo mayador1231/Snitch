@@ -16,7 +16,6 @@ from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -68,14 +67,10 @@ LOGO = (
 FANCY = "█▄▀·›↑↓←→…"  # an encoding that cannot write all of these gets plain ASCII
 CHECK_S = 1.5  # how long each status check may take before its item reads UNKNOWN
 NO_REPORTS = "No reports yet. Run an evaluation first."
-SCROLL_HELP = ("Start screen: everything since the start stays on one screen. Scroll it with the\n"
-               "mouse wheel, PgUp/PgDn, Home and End; Up and Down only move in menus. While scrolled up,\n"
-               "Enter only returns to the end. To select text, hold Shift and drag.")
-# the alternate screen: nothing from before shows, and leaving it brings the terminal back untouched
-ENTER_ALT, LEAVE_ALT = "\x1b[?1049h", "\x1b[0m\x1b[?25h\x1b[?1049l"
-MOUSE_ON, MOUSE_OFF = "\x1b[?1000h\x1b[?1006h", "\x1b[?1006l\x1b[?1000l"  # buttons and wheel, SGR form
-CLEAR = "\x1b[H"  # each row then erases itself; nothing ever clears the scrollback
-SCROLL_KEYS = ("pageup", "pagedown", "home", "end", "wheelup", "wheeldown")
+SCROLL_HELP = ("Start screen: finished text stays in your terminal. Scroll, select and copy it as usual.\n"
+               "Up and Down only move in menus.")
+RESTORE = "\x1b[0m\x1b[?25h"  # plain text and a visible cursor, on the way out
+_SGR = re.compile(r"\x1b\[[0-9;]*m")
 # what follows ESC in virtual terminal input
 SEQUENCES = {"[A": "up", "[B": "down", "[C": "right", "[D": "left", "[H": "home", "[F": "end", "[1~": "home",
              "[7~": "home", "[4~": "end", "[8~": "end", "[5~": "pageup", "[6~": "pagedown", "OA": "up",
@@ -88,7 +83,7 @@ def _is_windows() -> bool:
 
 
 def _read_key(getwch=None, waiting=None) -> str:
-    """One key press: an arrow, home, end, pageup, pagedown, the wheel, enter or the lowercased character.
+    """One key press: an arrow, home, end, pageup, pagedown, enter or the lowercased character.
     `waiting` tells a lone Esc from the start of a terminal sequence."""
     if getwch is None:
         import msvcrt
@@ -115,30 +110,7 @@ def _sequence(getwch) -> str:
         seen += getwch()
         if "@" <= seen[-1] <= "~":
             break
-    if not seen.startswith("[<"):
-        return SEQUENCES.get(seen, "")
-    button = seen[2:].split(";")[0]  # a mouse report: 64 up, 65 down, plus 4, 8, 16 for Shift, Alt, Ctrl
-    wheel = int(button) & ~28 if button.isdigit() and seen.endswith("M") else 0
-    return {64: "wheelup", 65: "wheeldown"}.get(wheel, "")
-
-
-def _vt_input() -> Callable[[], None] | None:
-    """Make the console send keys and the mouse as terminal sequences; returns what undoes it, or None
-    when it cannot, and then the mouse is not asked for."""
-    if not _is_windows():
-        return None
-    try:
-        import ctypes
-        kernel = ctypes.windll.kernel32
-        handle, mode = kernel.GetStdHandle(-10), ctypes.c_uint32()
-        if not kernel.GetConsoleMode(handle, ctypes.byref(mode)):
-            return None
-        # 0x200: virtual terminal input. 0x80 with 0x40 cleared: no quick edit, which would keep the mouse
-        if not kernel.SetConsoleMode(handle, (mode.value | 0x280) & ~0x40):
-            return None
-        return lambda: kernel.SetConsoleMode(handle, mode.value | 0x80)
-    except (AttributeError, OSError):
-        return None
+    return SEQUENCES.get(seen, "")
 
 
 def _enable_ansi() -> bool:
@@ -198,7 +170,6 @@ class Io:
     ansi: Callable[[], bool] = _enable_ansi
     encoding: Callable[[], str] = lambda: sys.stdout.encoding or "ascii"
     poll: Callable[[], str] = _poll_key  # keys pressed while a run is going
-    vt_input: Callable[[], Callable[[], None] | None] = _vt_input
 
 
 # ---- live progress ----
@@ -306,7 +277,8 @@ def _free(path: Path) -> Path:
 
 
 class Board:
-    """The run screen of one menu choice (one run or a pair): what has happened, drawn in one write."""
+    """The run screen of one menu choice (one run or a pair): what has happened. Live while it runs; the
+    finished screen is printed once."""
 
     def __init__(self, io: Io, screen, keys, *, color: bool, fancy: bool, chip: str, chips: list[str],
                  config: list[str], summary: str, hosted: bool):
@@ -318,6 +290,7 @@ class Board:
         self.reports: list[str] = []
         self.log: list[str] = []
         self.verbose, self.shown, self.first = False, False, None
+        self.printed = self.logged = False  # the finished screen, its verbose log: each is printed once
         self.pending: dict[int, tuple[str, str]] = {}  # the panels of the runs that have not started
 
     def expect(self, titles: list[str]) -> None:
@@ -339,7 +312,7 @@ class Board:
         if active is None and self.pending:  # between two runs no key is read
             footer = f"Status: {self.status}"
         elif active is None:
-            footer = f"[V] Verbose Log | [Enter] Back | [Wheel/PgUp] Scroll | Status: {self.status}"
+            footer = f"[V] Verbose Log | [Enter] Back | Status: {self.status}"
         else:
             footer = f"[Ctrl+C] Stop | [V] Verbose Log | Status: {self.status}"
         return views.View(__version__, self.chip, self.state, [self.clean(x) for x in self.chips],
@@ -348,13 +321,23 @@ class Board:
                           [self.pending[n] for n in sorted(self.pending)])
 
     def draw(self, active=None) -> None:
+        """The live area: the whole board while it fits, else its running panel or its end."""
         width, height = self.io.width(), self.io.height()
-        lines = views.render(self.view(active), width, height, color=self.color, fancy=self.fancy)
+        room, style = max(height - 1, 1), {"color": self.color, "fancy": self.fancy}
+        view = self.view(active)
+        lines = [] if self.printed else views.render(view, width, height, **style)
+        if self.printed or (active and len(lines) > room):
+            lines = views.render_live(view, width, **style)  # a panel that still does not fit is not cut
         if self.verbose:
-            lines += views.render_log([*self.all_notes(), "", *self.log], width, color=self.color,
-                                      fancy=self.fancy)
-        panel = active.title if active and not self.verbose else ""  # the log is read at its end
-        self.screen.show_run((width, height), lines, panel)
+            log = views.render_log([*self.all_notes(), "", *self.log], width, **style)
+            if not self.printed or len(lines) + len(log) <= room:
+                lines += log
+            elif not self.logged:  # finished and too long for the window: the scrollback keeps it
+                self.screen._commit(log)
+                self.logged = True
+        if self.verbose or not active:
+            lines = lines[-room:]
+        self.screen.show_run((width, height), lines)
         self.shown = True
 
     def frozen(self, width: int) -> list[str]:
@@ -363,9 +346,7 @@ class Board:
         return views.render(view, width, None, color=self.color, fancy=self.fancy)
 
     def key(self, key: str) -> bool:
-        """Whether the key was one of the screen's own: V, and the scrolling."""
-        if self.screen._swallow(key):
-            return True
+        """Whether the key was one of the screen's own: V, or q closing the log."""
         if key == "v":
             self.verbose = not self.verbose
         elif key == "q" and self.verbose:
@@ -375,8 +356,9 @@ class Board:
         return True
 
     def wait(self) -> None:
-        """The finished screen stays until Enter or q."""
+        """The finished screen is printed; Enter or q goes back to the menu."""
         self.io.flush()
+        self.screen._print_board()
         size = None
         while True:
             if size != (size := (self.io.width(), self.io.height())):
@@ -387,12 +369,12 @@ class Board:
                     break
             else:
                 key = self.io.key()
-                if key == "enter" or (not self.key(key) and key == "q"):  # Enter leaves even when scrolled up
+                if key == "enter" or (not self.key(key) and key == "q"):
                     return
                 self.draw()
 
     def ask(self, question: str) -> bool:
-        self.status, self.verbose, self.screen.top = question, False, None
+        self.status, self.verbose = question, False
         self.io.flush()
         self.draw()
         while True:
@@ -507,7 +489,7 @@ class LiveRun(Progress):
 
     def _ticker(self) -> None:
         waited, stopping = 0.0, False
-        step = min(0.03, self._tick)  # short, so the wheel is followed as it turns
+        step = min(0.03, self._tick)  # short, so a key is answered at once
         while not self._halt.wait(step):
             waited += step
             with self._lock:
@@ -517,17 +499,12 @@ class LiveRun(Progress):
                     self.refresh()
 
     def _keys(self) -> bool:
-        """Every key that waits; whether the screen must be drawn anew. A scroll is painted at once, so a
-        turn of the wheel moves notch by notch and not in one jump."""
+        """Every key that waits; whether the screen must be drawn anew."""
         changed = False
         for _ in range(100):
             if not (key := self.board.io.poll()):
                 break
-            if self.board.screen._swallow(key):
-                self.board.screen._repaint()
-                changed = True
-            else:
-                changed = self.board.key(key) or changed
+            changed = self.board.key(key) or changed
         return changed
 
     def stop(self) -> None:
@@ -1139,21 +1116,16 @@ class _Screen:
         self.ansi = io.ansi()  # escape codes work: a menu is redrawn in place
         self.arrows = io.key is not None and self.ansi
         self.entered = self.said = self.too_small = False
-        # the alternate screen is one transcript: `blocks` is what no longer changes (width -> rows), `fresh`
-        # what was said since, and the rest of a frame is live
-        self.blocks: list = []
-        self.fresh: list[str] = []
-        self.notes: list[str] = []  # what the status menus said, shown under the status lines
-        self.dialog: list[str] = []  # the open dialog's latest message; never part of the transcript
-        self.top = None  # first row shown; None: the end, which follows new output
-        self.total, self.room = 0, 1  # rows of the last frame and how many of them the window showed
-        self.live: list[str] = []
-        self.anchor = None  # a row of `live` that following the end must not scroll above
-        self.follow = None  # the first row shown while following; None: the last rows
+        # finished text is printed once and belongs to the terminal; only the live area is drawn again
+        self.drawn: list[int] = []  # the cells of each live row on the terminal
+        self.headed = False  # the logo is printed
+        self.later: list[str] = []  # said while a run screen is live; printed under its finished screen
+        self.dialog: list[str] = []  # the open dialog's latest message
+        self.long: list[str] | None = None  # text too tall for the live area, so printed above it
         self.start = None  # during a main menu action: the start screen it was chosen on
-        self.board, self.split = None, None  # a run screen, and how much of `fresh` stands above it
-        self.brief = False  # the action's message is kept without a copy of the start screen
-        self.restore = None  # undoes the terminal input mode while the mouse is on
+        self.kept = False  # that start screen is printed
+        self.board = None  # a run screen
+        self.brief = False  # the action's message is printed without a copy of the start screen
         self.status = None
         self.menu = MENU
         self.size = None  # the window size the screen was last drawn for
@@ -1189,24 +1161,6 @@ class _Screen:
     def _size(self) -> tuple[int, int]:
         return self.io.width(), self.io.height()
 
-    def _swallow(self, key: str) -> bool:
-        """Whether the key only moved the view. Scrolled up, Enter returns to the end: nothing is chosen
-        unseen."""
-        if key in SCROLL_KEYS:
-            last = max(self.total - self.room, 0)
-            follow = last if self.follow is None else min(self.follow, last)
-            at = follow if self.top is None else min(self.top, last)
-            page = max(self.room - 1, 1)
-            step = {"pageup": -page, "pagedown": page, "wheelup": -3, "wheeldown": 3}
-            new = max(0, min({"home": 0, "end": follow}.get(key, at + step.get(key, 0)), last))
-            # back at the live end: reached, or passed on the way down
-            self.top = None if new == follow or (step.get(key, 0) > 0 and at < follow < new) else new
-        elif key == "enter" and self.top is not None:
-            self.top = None
-        else:
-            return False
-        return True
-
     def _rows_of(self, rows, width: int) -> list[str]:
         """(text, dimmed tail, bold) as terminal rows. A tail of None bold is wrapped, the rest is cut."""
         width = max(width - 1, 1)
@@ -1220,69 +1174,56 @@ class _Screen:
             out.append(line + (f"\x1b[2m{dim}\x1b[0m" if dim else ""))
         return out
 
-    def _keep(self, rows: list[tuple]) -> None:
-        if rows:
-            self.blocks.append(lru_cache(1)(lambda width, rows=tuple(rows): self._rows_of(rows, width)))
-
     def _said(self, lines: list[str]) -> list[tuple]:
         return [(x, "", None) for x in lines]
 
-    def _repaint(self) -> None:
-        """The same frame again, after the view moved."""
-        self._paint(self.live, anchor=self.anchor)
-
-    def _paint(self, live: list[str], alone: bool = False, anchor: int | None = None) -> None:
-        """The transcript and the live part, the window's share of them, in one write. alone: the live part
-        only, for the plea for a larger window."""
-        width, height = self.size
-        rows = ([] if alone else [row for block in self.blocks for row in block(width)]) + live
-        self.live, self.anchor, self.total = live, anchor, len(rows)
-        self.room = max(height - 1, 1)
-        last = max(self.total - self.room, 0)
-        self.follow = None if anchor is None else len(rows) - len(live) + anchor
-        follow = last if self.follow is None else min(self.follow, last)
-        if self.top is not None:
-            self.top = min(self.top, last)
-            if self.top == follow:
-                self.top = None
-        at = follow if self.top is None else self.top
-        out = "" if self.entered else ENTER_ALT
-        first, self.entered = not self.entered, True  # before the write: a failed one is still undone
-        out += CLEAR + "".join(f"\x1b[2K{row}\n" for row in rows[at:at + self.room]) + "\x1b[J"
-        self.out.write(out)
+    def _write(self, live: list[str], done: list[str] = ()) -> None:
+        """One write: back to the top of the live area, then over it the finished rows, which stay, and the
+        new live ones."""
+        width = max(self.io.width(), 1)
+        up = sum(_rows("x" * n, width) for n in self.drawn)  # a narrowed window has wrapped them
+        # before the write: an interrupted one is still erased on the way out
+        self.drawn = [views.cells(_SGR.sub("", row)) for row in live]
+        self.entered = True
+        self.out.write((f"\r\x1b[{up}A" if up else "") + "".join(f"\x1b[2K{row}\n" for row in (*done, *live))
+                       + "\x1b[J")
         self.out.flush()
-        if first:
-            self._mouse(True)
 
-    def show_run(self, size: tuple[int, int], lines: list[str], panel: str = "") -> None:
-        """A run screen under the start screen; what is said once it is up goes below it. `panel` is the
-        title of the running panel: a window too low for it and what is under it shows the panel."""
+    def _under_start(self, rows: list[str]) -> list[str]:
+        """Finished rows of a main menu action go under the start screen it was chosen on."""
+        if not self.start or self.brief or self.kept:
+            return rows
+        self.kept = True
+        return [*self._rows_of(self.start(), self.io.width()), *rows]
+
+    def _commit(self, rows: list[str]) -> None:
+        """Print rows for good: the terminal's scrollback keeps them."""
+        self._write([], self._under_start(rows))
+
+    def _paint(self, live: list[str], done: list[str] = ()) -> None:
+        """Draw the live area again. It is always lower than the window, so the cursor can get back to its
+        top and nothing scrolls away."""
+        width, height = self.size
+        if len(live) >= height:
+            live = [ENLARGE[:max(width - 1, 1)]] if height > 1 else []
+        self._write(live, done)
+
+    def show_run(self, size: tuple[int, int], lines: list[str]) -> None:
         self.size = size
-        if self.split is None:
-            self.split = len(self.fresh)
-        above = [*(self.start() if self.start else []), *self._said(self.fresh[:self.split])]
-        above = self._rows_of(above, size[0])
-        at = next((n for n, x in enumerate(lines) if panel and panel[:24] in x), None)
-        self._paint([*above, *lines, *self._rows_of(self._said(self.fresh[self.split:]), size[0])],
-                    anchor=None if at is None else len(above) + at)
+        self._paint(lines)
 
-    def _mouse(self, on: bool) -> None:
-        if on and self.restore is None and self.entered and self.io.stdout_tty():
-            self.restore = self.io.vt_input()
-            if self.restore:
-                self.out.write(MOUSE_ON)
-                self.out.flush()
-        elif not on and self.restore:
-            restore, self.restore = self.restore, None
-            try:
-                self.out.write(MOUSE_OFF)
-                self.out.flush()
-            finally:
-                restore()
+    def _print_board(self) -> None:
+        """The finished run screen, once, then what was said while it was live."""
+        if not (self.board and self.board.shown and not self.board.printed):
+            return
+        self.board.printed = True
+        width = self.io.width()
+        self._commit([*self.board.frozen(width), *self._rows_of(self._said(self.later), width)])
+        self.later = []
 
     def _draw(self, body: list[tuple], head: bool = True, *, top=(), text=(), must: bool = False) -> None:
-        """Rows are (text, dimmed tail, bold). In the alternate screen the whole frame goes out in one
-        write. Typed menus are printed and the terminal scrolls; `head` says whether with the logo."""
+        """Rows are (text, dimmed tail, bold). With single keys only the live area is drawn, in one write.
+        Typed menus are printed and the terminal scrolls; `head` says whether with the logo."""
         self.size = self._size()
         width, height = self.size
         if self.notice:
@@ -1300,33 +1241,39 @@ class _Screen:
             sys.stdout.flush()
             return
         # the status lines and the choices are never off the window; `must` keeps rows of a card above them
-        fixed = [*top, *body]
+        fixed, said = [*top, *body], [*text, *self.dialog]
         if len(self._rows_of(fixed, width)) + (3 if must else 0) > height - 1:
             self.too_small = True
             live = [(ENLARGE, "", False)]
         else:
             # a dialog of a main menu action stands where the menu was, under the status lines
             status = list(top) or (self._top(self.status) if self.start else [])
-            live = [*status, *self._said([*self.notes, *text, *self.dialog]), *body]
-        if not self.blocks:  # the first item of the transcript, chosen once by the window at launch
+            live = [*status, *self._said(said), *body]
+        done: list[str] = []
+        if not self.headed:  # printed once, chosen by the window at launch
+            self.headed = True
             folder, encoding = os.getcwd(), self.io.encoding()
             logo = header(__version__, folder, width, encoding)
-            full = len(logo) + 1 + len(self._rows_of(live, width)) < height
-
-            def head_rows(width, full=full):
-                lines = ([*header(__version__, folder, width, encoding), ""] if full
-                         else [compact_header(__version__, folder, width, encoding), ""])
-                return self._rows_of([(x, "", False) for x in lines], width)
-            self.blocks.append(lru_cache(1)(head_rows))
-        self._paint(self._rows_of(live, width), alone=self.too_small)
+            if self.too_small or len(logo) + 1 + len(self._rows_of(live, width)) >= height:
+                logo = [compact_header(__version__, folder, width, encoding)]
+            done = self._rows_of([(x, "", False) for x in (*logo, "")], width)
+        if not self.too_small and said and (said == self.long or len(self._rows_of(live, width)) >= height):
+            if said != self.long:  # too tall to draw again and again: printed once, read by scrolling
+                self.long = said
+                done += self._under_start(self._rows_of(self._said(said), width))
+            live = [*status, *body]
+        if not self.too_small and len(self._rows_of(live, width)) >= height:
+            live = body  # the status lines give way to the choices, which are never cut
+        self._paint(self._rows_of(live, width), done)
 
     def close(self) -> None:
+        """Take the live area away and leave the terminal as it was found."""
         if self.entered:
+            self.entered = False
             try:
-                self._mouse(False)
+                self._write([])  # over the live area goes nothing
             finally:
-                self.entered = False
-                self.out.write(LEAVE_ALT)
+                self.out.write(RESTORE)
                 self.out.flush()
 
     def _lines(self, text: str, keys=()) -> list[str]:
@@ -1338,8 +1285,11 @@ class _Screen:
         if not self.arrows:
             print("\n".join(lines))
             return
-        self.fresh += lines
-        del self.fresh[:-5000]  # shortcut: an agent file may print without end; kept lines of one action
+        lines = lines[-5000:]  # shortcut: an agent file may print without end; the last lines of one message
+        if self.board and self.board.shown and not self.board.printed:
+            self.later = [*self.later, *lines][-5000:]
+        else:
+            self._commit(self._rows_of(self._said(lines), self.io.width()))
 
     def _tell(self, text: str, keys=()) -> None:
         """A message of the open dialog: it takes the place of the one before."""
@@ -1349,18 +1299,16 @@ class _Screen:
         self.dialog = self._lines(text, keys)
 
     def _ask(self, prompt: str) -> str:
-        if self.arrows:
-            self.top = None
-            self._draw([], top=self._top(self.status), text=self.fresh)
-            self._mouse(False)  # a typed line must not receive the mouse
-        try:
+        if not self.arrows:
             return self.io.ask(prompt)
-        finally:
-            self._mouse(True)
+        self._draw([], top=self._top(self.status))
+        answer = self.io.ask(prompt)
+        self.drawn.append(views.cells(prompt + answer))  # the typed line is erased with the live area
+        return answer
 
     @contextmanager
     def _captured(self, keys):
-        """In the alternate screen, what a command prints would be wiped by the next frame."""
+        """What a command prints into the live area would be drawn over, and would upset the count of rows."""
         if not self.arrows:
             yield
             return
@@ -1373,16 +1321,12 @@ class _Screen:
                 self._say(buffer.getvalue().rstrip("\n"), keys)
 
     def _key(self) -> str:
-        """The next key press that is not scrolling, or "resize" when the window changes first."""
-        while True:
-            while not self.io.pending():
-                if self._size() != self.size:
-                    return "resize"
-                self.io.nap(0.1)
-            key = self.io.key()
-            if self.too_small or not self._swallow(key):
-                return key
-            self._repaint()
+        """The next key press, or "resize" when the window changes first."""
+        while not self.io.pending():
+            if self._size() != self.size:
+                return "resize"
+            self.io.nap(0.1)
+        return self.io.key()
 
     # -- choosing --
     def _main_rows(self) -> list[tuple]:
@@ -1398,7 +1342,7 @@ class _Screen:
         while True:
             brief, self.brief = self.brief and not self.arrows, False  # typed: the menu alone
             self._draw([*self._main_rows(), *self._footer(submenu=False)], head=not brief,
-                       top=() if brief else self._top(status), text=self.fresh)
+                       top=() if brief else self._top(status))
             if not self.arrows:
                 typed = self.io.ask("Choose: ").strip().lower()
                 if typed == "q":
@@ -1438,7 +1382,7 @@ class _Screen:
     def _menu(self, title: list[str], entries: list[str], status: Status | None = None, at: int = 0,
               heads: dict | None = None, text=()) -> int | None:
         """The chosen entry, or None on q. With `status` the menu has the status lines above it. `heads`
-        are lines shown before an entry, `text` what stands above the menu in the alternate screen."""
+        are lines shown before an entry, `text` what stands above the menu when single keys are read."""
         heads, digits = heads or {}, len(str(len(entries)))
         while True:
             listed, selected = [], 0
@@ -1449,13 +1393,12 @@ class _Screen:
                 mark = self.chevron if n == at else " "
                 listed.append((f"{mark} {n + 1:>{digits}}  {printable(entry)}", "", n == at))
             top = [(x, "", False) for x in title]
-            said = [*self.fresh, *text]
             if status:
-                self._draw([*top, *listed, *self._footer(submenu=True)], top=self._top(status), text=said)
+                self._draw([*top, *listed, *self._footer(submenu=True)], top=self._top(status), text=text)
             else:
                 hints = self._footer(submenu=True)[1]
                 room = self.io.height() - len(top) - (3 if self.arrows else 2)
-                self._draw([*top, *self._window(listed, selected, room), hints], head=False, text=said,
+                self._draw([*top, *self._window(listed, selected, room), hints], head=False, text=text,
                            must=bool(text))  # a confirmation is never answered unseen
             if not self.arrows:
                 typed = self.io.ask("Choose: ").strip().lower()
@@ -1915,9 +1858,8 @@ class _Screen:
                                     stream=sys.stdout if self.arrows else None)  # past the capture below
         if live:
             if not live.board.shown:  # during the preflight the dialog is closed: the start screen again
-                self.top, self.dialog = None, []
-                self._draw([*self._main_rows(), *self._footer(submenu=False), *self._said(self.fresh)],
-                           top=self._top(self.status))
+                self.dialog = []
+                self._draw([*self._main_rows(), *self._footer(submenu=False)], top=self._top(self.status))
         handler = []
 
         def on_interrupt(*_):  # once: stop; twice: stop waiting; then as usual
@@ -1962,7 +1904,7 @@ class _Screen:
             if live and live.board.shown:
                 live.board.state = live.board.status = "STOPPED"
                 live.board.pending.clear()
-                for line in (*self.fresh[-4:], failed, *saved):
+                for line in (*self.later[-4:], failed, *saved):
                     live.board.note(line.strip())
             else:
                 self._say("\n".join([failed, *saved]), keys)
@@ -2170,11 +2112,10 @@ class _Screen:
             if choice is None or choice == ("menu", len(self.menu) - 1):
                 return
             kind, n = choice
-            self.said, self.status, self.fresh, self.dialog = False, status, [], []
+            self.said, self.status, self.dialog = False, status, []
             if self.arrows and (kind == "menu" or n == 6):
                 self.start = lambda status=status: [
-                    *self._top(status), *self._said(self.notes), *self._main_rows(),
-                    *self._footer(submenu=False), ("", "", False)]
+                    *self._top(status), *self._main_rows(), *self._footer(submenu=False), ("", "", False)]
             try:
                 if kind == "status":
                     if n in (4, 5):
@@ -2200,27 +2141,17 @@ class _Screen:
             if not self.arrows:
                 if self.said:  # the next menu goes under what was said
                     print()
-            elif self.start:
+            else:
                 self._finish()
-            elif self.said:  # a status menu's answer replaces the one before it
-                self.notes, self.fresh = self.fresh, []
 
     def _finish(self) -> None:
-        """A main menu action is over: if it said or showed anything, it joins the transcript with the
-        start screen it was chosen on; if not, nothing is added."""
-        shown = self.board is not None and self.board.shown
-        if self.brief:  # the live start screen follows: only the message is kept
-            self._keep([*self._said(self.fresh), ("", "", False)])
-        elif self.said or shown:
-            split = self.split if shown else len(self.fresh)
-            self._keep([*self.start(), *self._said(self.fresh[:split])])
-            if shown:
-                self.blocks.append(lru_cache(1)(self.board.frozen))
-            self._keep([*self._said(self.fresh[split:]), ("", "", False)])
-            self.notes = []
-        self.brief = False
-        self.fresh, self.dialog = [], []
-        self.start, self.board, self.split = None, None, None
+        """An action is over. What it said or showed is printed already; a blank line ends it."""
+        self._print_board()  # one that never waited, after a failure
+        if self.kept or (self.said and self.brief):
+            self._write([], [""])
+        self.brief = self.kept = False
+        self.dialog, self.later, self.long = [], [], None
+        self.start, self.board = None, None
 
 
 def run_screen(io: Io, *, fetch, make_target, sleep) -> int:
@@ -2232,6 +2163,6 @@ def run_screen(io: Io, *, fetch, make_target, sleep) -> int:
             print()
     finally:
         screen.close()  # on every way out, errors included
-    if not screen.arrows:  # leaving the alternate screen prints nothing else
+    if not screen.arrows:  # with single keys, what was printed stays and nothing is added
         print("Bye.")
     return 0

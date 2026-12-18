@@ -17,6 +17,7 @@ from snitch.hosted import HostedRequestError
 from snitch.models import Finding, Objective, Timing, Verdict
 from snitch.reporting import load_summary
 from tests.agents import TINY, TINY_AGENT
+from tests.terminal import RESTORE, frames, ups
 from tests.test_cli import GOOD_FETCH, MODEL, Targets, clean_env, entry, fetch_of, reports
 from tests.test_cli import snitch as run_cli
 
@@ -115,7 +116,7 @@ def make_io(*answers, keys=None, tty=(True, True), **kw):
     """keys=None: the typed menu. Otherwise the arrow-key menu reads them."""
     ask = Script(*answers)
     kw = {"tick_s": 60, "width": lambda: 120, "height": lambda: 40, "encoding": lambda: "utf-8",
-          "flush": lambda: None, "pending": lambda: True, "nap": lambda s: None, "vt_input": lambda: None,
+          "flush": lambda: None, "pending": lambda: True, "nap": lambda s: None,
           "key": None if keys is None else Script(*keys), "ansi": lambda: keys is not None, **kw}
     return start_screen.Io(ask=ask, stdin_tty=lambda: tty[0], stdout_tty=lambda: tty[1], **kw), ask
 
@@ -447,20 +448,8 @@ def test_the_typed_menu_rejects_other_input(capsys):
 
 
 def shown(out):
-    """What the terminal ends up showing after the cursor moves and clears."""
-    screen, row = [], 0
-    out = out.split(start_screen.LEAVE_ALT)[0].split(start_screen.CLEAR)[-1]  # the last frame
-    for piece in re.split(r"(\x1b\[\d+A|\x1b\[J|\r|\n)", re.sub(r"\x1b\[(?:[012]m|2K)", "", out)):
-        if piece == "\n":
-            row += 1
-        elif piece == "\x1b[J":
-            del screen[row:]
-        elif piece.startswith("\x1b["):
-            row -= int(piece[2:-1])
-        elif piece and piece != "\r":
-            screen.extend([""] * (row + 1 - len(screen)))
-            screen[row] = piece
-    return "\n".join(screen)
+    """What the terminal showed, scrollback included, when the screen was last drawn."""
+    return frames(out)[-1]
 
 
 def marked(out):
@@ -484,13 +473,13 @@ def test_arrows_move_the_one_chevron(capsys, keys, at):
 def test_enter_selects_and_a_number_only_moves(capsys):
     assert "usage: snitch" not in drive(capsys, keys=["5", "q"]).out
     assert "usage: snitch run" in drive(capsys, keys=["5", "enter", "q"], height=lambda: 200).out
-    assert drive(capsys, keys=["up", "up", "enter"]).out.endswith(start_screen.LEAVE_ALT)
+    assert drive(capsys, keys=["up", "up", "enter"]).out.endswith(RESTORE)
 
 
 def test_only_screen_control_bold_and_dim_are_used(capsys):
     r = drive(capsys, keys=["down", "up", "up", "enter", "q", "q"])
     codes = re.findall(r"\x1b\[\??[0-9;]*[A-Za-z]", r.out)
-    allowed = r"\x1b\[(0m|1m|2m|H|J|2K|\?1049[hl]|\?25h)"
+    allowed = r"\x1b\[(0m|1m|2m|\d+A|J|2K|\?25h)"
     assert codes and all(re.fullmatch(allowed, c) for c in codes), set(codes)
 
 
@@ -512,8 +501,8 @@ def test_the_provider_menu_has_its_own_footer_and_ignores_left_and_right(tmp_pat
     fetch = fetch_of({"models": [entry(names[0]), entry(names[1]), entry(names[2], capabilities=())]})
     dotenv(tmp_path, **hosted_values(SNITCH_PROVIDER="ollama"))
     r = drive(capsys, keys=["up", "up", "right", "enter", "left", "right", "down", "q", "q"], fetch=fetch)
-    assert r.out.endswith(start_screen.LEAVE_ALT)
-    menu = r.out[r.out.index("Provider and model"):]
+    assert r.out.endswith(RESTORE)
+    menu =r.out[r.out.index("Provider and model"):]
     for needle in (f"1  {SUPPORTED}", "qwen2.5:7b", "local · not supported", "local · no tool support",
                    "Hosted: hosted-model at api.example", "Hosted, from another env file", "Back",
                    "↑↓ move · Enter select · numbers jump · q back"):
@@ -855,9 +844,8 @@ def test_at_most_20_reports_are_listed(tmp_path, capsys):
 def test_a_long_report_list_shows_the_part_around_the_chevron(tmp_path, capsys):
     many_reports(tmp_path, capsys, 20)
     r = drive(capsys, keys=["2", "enter", "2", "enter", *["down"] * 12, "q", "q"], height=lambda: 16)
-    drawn = r.out.split(start_screen.LEAVE_ALT)[0].split(start_screen.CLEAR)[1:]
     assert "Before report" in r.out and "more below" in r.out and "more above" in r.out
-    assert max(len(x.split("\n")) for x in drawn) <= 16
+    assert max(ups(r.out)) < 16  # what is drawn again fits the window
 
 
 def test_help(capsys):
@@ -1496,10 +1484,11 @@ def test_a_compact_header_when_the_logo_does_not_fit(tmp_path, capsys, height):
     assert lines[-1].startswith("Internal")
 
 
-@pytest.mark.parametrize("height", [1, 8, 12])
+@pytest.mark.parametrize("height", [3, 8, 12])
 def test_too_small_asks_to_enlarge(tmp_path, capsys, height):
     dotenv(tmp_path)
-    assert screen_at(capsys, height) == ["Please enlarge the window"]
+    header = start_screen.compact_header(__version__, str(tmp_path), 120, "utf-8")
+    assert screen_at(capsys, height) == [header, "", "Please enlarge the window"]
 
 
 def test_the_compact_header_is_one_line_that_fits():
@@ -1510,7 +1499,7 @@ def test_the_compact_header_is_one_line_that_fits():
 
 def test_a_hidden_menu_takes_only_q(capsys):
     r = drive(capsys, keys=["enter", "1", "enter", "q"], height=lambda: 8)
-    assert r.ask.prompts == [] and r.targets.made == [] and r.out.endswith(start_screen.LEAVE_ALT)
+    assert r.ask.prompts == [] and r.targets.made == [] and r.out.endswith(RESTORE)
 
 
 def test_a_resize_redraws_without_a_key(capsys):
@@ -1520,8 +1509,9 @@ def test_a_resize_redraws_without_a_key(capsys):
         heights[0] = 8
     r = drive(capsys, keys=["q"], height=lambda: heights[0], nap=nap,
               pending=lambda: pending.pop() if pending else True)
-    assert r.out.count(start_screen.CLEAR) == 2 and LOGO[0] in r.out
-    assert last_screen(r.out) == ["Please enlarge the window"]
+    assert len(ups(r.out)) == 2 and LOGO[0] in r.out  # drawn again, then taken away
+    assert last_screen(r.out)[-1] == "Please enlarge the window"
+    assert "What do you want to do?" not in "\n".join(last_screen(r.out))
 
 
 # ---- the typed menu keeps the terminal's own screen ----
@@ -1543,7 +1533,7 @@ def test_a_small_window_does_not_lock_the_typed_menu(capsys):
 
 def test_a_rejected_choice_is_said_with_the_next_menu(capsys):
     r = drive(capsys, "7", "q", ansi=lambda: True)
-    assert "Please choose 1-6, m, t or q." in last_screen(r.out)
+    assert "Please choose 1-6, m, t or q.\n" in r.out
 
 
 # ---- the run submenu, seed and repeats ----

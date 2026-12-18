@@ -17,6 +17,7 @@ from snitch.reporting import MarkdownReport, ObjectiveResult
 from snitch.targets import AdapterTarget, PythonImportAdapter, ollama_raw_fn
 from tests.fake_target import FakeTarget
 from tests.rep_helpers import O1, O2, SETTINGS
+from tests.terminal import frames
 from tests.test_cli import Targets, clean_env
 from tests.test_engine import CFG, Collect, atk, clean, leak_all, raiser, run
 from tests.test_s9_hosted import MSGS, answer, client_for, fake, key  # noqa: F401 - fixtures
@@ -497,10 +498,6 @@ def test_a_smoke_row_counts_its_errors():
 
 
 # ---- Task 30: both run panels from the start, a live screen ----
-def frames(out):
-    return [PLAIN.sub("", x) for x in out.split("\x1b[H")[1:]]
-
-
 def last_screen(out):
     return [x for x in frames(out) if "ENGINE:" in x][-1]
 
@@ -641,16 +638,16 @@ def test_between_the_two_runs_no_key_is_offered(capsys):
     between = next(x for x in frames(r.out) if "UNDEFENDED (COMPLETE)" in x)
     assert "Status: Preparing" in between
     assert "[Enter]" not in between and "[Ctrl+C]" not in between
-    assert "[Enter] Back" in last_screen(r.out)  # control: the finished screen offers it
+    assert "[Enter] Back" in r.out  # control: the finished screen offers it
 
 
-def test_enter_leaves_the_finished_screen_even_when_scrolled_up_and_the_footer_says_how_to_scroll(capsys):
+def test_enter_leaves_the_finished_screen_and_no_key_scrolls_it(capsys):
     screen, _ = make_io(keys=[*SMOKE_RUN, "pageup", "enter", "q", "unused"], height=lambda: 30,
                         poll=lambda: "")
     cli.main([], fetch=GOOD_FETCH, make_target=HTargets(), sleep=lambda s: None, screen=screen)
     out = PLAIN.sub("", capsys.readouterr().out)
-    assert screen.key.left == ["unused"]  # one Enter left the scrolled screen; the q then quit the menu
-    assert "[Enter] Back | [Wheel/PgUp] Scroll | Status: Finished" in out  # control: it fits at 80 columns
+    assert screen.key.left == ["unused"]  # one Enter left the finished screen; the q then quit the menu
+    assert "[V] Verbose Log | [Enter] Back | Status: Finished" in out and "Wheel" not in out
 
 
 def test_a_second_run_that_is_refused_leaves_no_waiting_panel(capsys, monkeypatch):

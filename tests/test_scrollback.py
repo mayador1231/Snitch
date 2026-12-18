@@ -1,0 +1,129 @@
+"""Native terminal scrollback: finished text is printed once, only a small live area is redrawn."""
+import re
+
+import pytest
+
+from snitch import cli, start_screen
+from tests.terminal import RESTORE, frames, snapshots, ups
+from tests.test_cli import GOOD_FETCH, clean_env
+from tests.test_start_screen import HTargets, drive, make_io
+
+assert clean_env  # the autouse fixture: SNITCH_* cleared, model and agent set, cwd = tmp_path, no network
+
+# alternate screen, and every mouse reporting mode
+FORBIDDEN = re.compile(r"\x1b\[\?(47|1047|1049|9|1000|1002|1003|1005|1006|1007|1015)[hl]")
+LOGO_TOP = "▄█████▄"
+SMOKE_RUN = ["enter", "enter", "enter", "enter"]  # run, smoke check, shipped cases, yes
+RUN = ["enter", "2", "enter", "enter", "enter"]  # full run, undefended, shipped cases: the card
+FINISHED ="[V] Verbose Log | [Enter] Back | Status: Finished"
+
+
+def scrollback(out):
+    """What stays in the terminal once the screen is closed."""
+    return snapshots(out)[-1]
+
+
+@pytest.mark.parametrize("keys", [["q"], ["down", "up", "5", "enter", "q"], [*SMOKE_RUN, "enter", "q"]])
+def test_no_alternate_screen_and_no_mouse(capsys, keys):
+    r = drive(capsys, keys=keys)
+    assert not FORBIDDEN.search(r.out) and "\x1b[H" not in r.out and "\x1b[3J" not in r.out
+    assert not hasattr(start_screen.Io(), "vt_input")  # the console input mode is never changed
+
+
+@pytest.mark.parametrize("keys", [["q"], ["6", "enter"], [KeyboardInterrupt], [EOFError], [],
+                                  ["enter", KeyboardInterrupt], [*SMOKE_RUN[:3], KeyboardInterrupt]])
+def test_every_exit_leaves_the_header_and_no_live_area(capsys, keys):
+    r = drive(capsys, keys=keys)
+    assert r.code == 0 and r.err == "" and r.out.endswith(RESTORE)
+    left = scrollback(r.out)
+    assert left.count(LOGO_TOP) == 1 and "What do you want to do?" not in left
+
+
+def test_an_error_leaves_no_live_area(capsys):
+    def broken():
+        raise RuntimeError("boom")
+    screen, _ = make_io(keys=[broken])
+    with pytest.raises(RuntimeError):
+        cli.main([], fetch=GOOD_FETCH, make_target=HTargets(), screen=screen)
+    out = capsys.readouterr().out
+    assert out.endswith(RESTORE) and "What do you want to do?" not in scrollback(out)
+
+
+def test_moving_redraws_only_the_live_area(capsys):
+    r = drive(capsys, keys=["down"] * 20 + ["q"])
+    assert r.out.count(LOGO_TOP) == 1  # the header is written once
+    assert max(ups(r.out)) < 40
+    assert all(f.count("What do you want to do?") == 1 for f in frames(r.out))
+
+
+def test_a_finished_run_is_printed_once_and_stays(capsys):
+    r = drive(capsys, keys=[*SMOKE_RUN, "enter", "q"])
+    left = scrollback(r.out)
+    for needle in ("Same as:", "SMOKE CHECK (COMPLETE)", "ENGINE: COMPLETED"):
+        assert left.count(needle) == 1, needle
+    assert "Report saved:" in left
+    assert "[Enter] Back" not in left and "IN PROGRESS" not in left
+    assert FINISHED in frames(r.out)[-3]  # control: the finished screen did offer Enter
+
+
+def test_a_help_longer_than_the_window_stays_whole(capsys):
+    r = drive(capsys, keys=["5", "enter", "q"], height=lambda: 18)
+    left = scrollback(r.out)
+    assert left.count("usage: snitch run") == 1 and "Please enlarge the window" not in left
+    assert max(ups(r.out)) < 18
+
+
+@pytest.mark.parametrize("height", [3, 8, 12])
+def test_a_tiny_window_says_so_and_does_not_spam(capsys, height):
+    r = drive(capsys, keys=["down"] * 20 + ["q"], height=lambda: height)
+    assert "Please enlarge the window"[:10] in r.out
+    assert all(n < height for n in ups(r.out))
+    assert scrollback(r.out).count("Please") == 0
+
+
+def test_a_window_of_one_line_does_not_crash(capsys):
+    r = drive(capsys, keys=["down", "enter", "q"], height=lambda: 1)
+    assert r.code == 0 and ups(r.out) == []
+
+
+@pytest.mark.parametrize("height", [16, 20, 30])
+def test_a_run_in_a_low_window_never_moves_above_it(capsys, height):
+    keys = [*RUN[:3], "3", "enter", "enter", "enter", "v", "v", "enter", "q"]  # both runs
+    r = drive(capsys, keys=keys, height=lambda: height)
+    assert r.targets.made and all(n < height for n in ups(r.out))
+
+
+def test_a_card_longer_than_the_window_is_printed_once_above_the_answer(capsys):
+    r = drive(capsys, keys=[*RUN, "down", "up", "down", "enter", "q"], height=lambda: 16)
+    left = scrollback(r.out)
+    assert left.count("Start this run?") == 1 and left.count("Duration") == 1 and r.targets.made == []
+    asked = next(f for f in frames(r.out) if "Yes, start the run" in f)
+    assert asked.index("Start this run?") < asked.index("Yes, start the run")
+
+
+def test_a_card_that_fits_closes_on_no(capsys):
+    r = drive(capsys, keys=[*RUN, "2", "enter", "q"])
+    assert "Start this run?" in r.out and "Start this run?" not in scrollback(r.out)
+
+
+def test_a_long_verbose_log_of_a_finished_run_is_printed_once(capsys):
+    r = drive(capsys, keys=[*SMOKE_RUN, "v", "q", "v", "q", "enter", "q"], height=lambda: 16)
+    assert scrollback(r.out).count("Verbose log: V or q closes it") == 1
+    assert r.targets.made  # control: the run happened
+
+
+def test_a_narrowed_window_goes_up_over_the_wrapped_rows(capsys):
+    width = [120]
+    screen = start_screen._Screen(make_io(keys=[], width=lambda: width[0])[0], GOOD_FETCH, None, None)
+    screen.size = (120, 40)
+    screen._paint(["x" * 100, "y" * 10])
+    width[0] = 40  # 100 cells now take 3 rows
+    screen._paint(["z"])
+    assert ups(capsys.readouterr().out) == [4]
+
+
+def test_a_typed_line_is_erased_with_the_live_area(capsys):
+    r = drive(capsys, "7", keys=["up", "right", "enter", "3", "enter", "enter", "q"])
+    last = frames(r.out)[-1]
+    assert "Seed: 7" in last and last.count("What do you want to do?") == 1
+    assert last.count("Env:") == 1

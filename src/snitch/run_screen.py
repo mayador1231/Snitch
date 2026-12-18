@@ -311,10 +311,21 @@ def _active(p: _Paint, a: Active) -> list[list]:
     return p.panel(a.title, body, "[ IN PROGRESS... ]", border=BLUE, tag_color=BLUE, title_color=BLUE)
 
 
+def _footer(p: _Paint, view: View) -> list[list]:
+    return [[_part(p.margin), _part(x, DIM)] for x in textwrap.wrap(view.footer, max(p.width - 2, 8))]
+
+
+def render_live(view: View, width: int, *, color: bool, fancy: bool) -> list[str]:
+    """Only what still changes: the running panel, if there is one, and the status under it."""
+    p = _Paint(width, color, fancy)
+    panel = [[_part(p.margin), *x] for x in _active(p, view.active)] if view.active else []
+    return [p.line(x) for x in [*panel, *_footer(p, view)]]
+
+
 def render(view: View, width: int, height: int | None, *, color: bool, fancy: bool) -> list[str]:
     """The run screen's lines, at their own length. A low window gives up the gaps, then the notes, then the
-    configuration panel, then the queued panel; what still does not fit is scrolled. None: nothing is given
-    up."""
+    configuration panel, then the queued panel; what still does not fit is for the caller. None: nothing is
+    given up."""
     p = _Paint(width, color, fancy)
     finished = view.state in ("COMPLETED", "STOPPED")
     header, chips = _header(p, view, finished)
@@ -324,7 +335,7 @@ def render(view: View, width: int, height: int | None, *, color: bool, fancy: bo
         config.append([])  # a single run's box keeps the height of a pair's
     full = p.panel("ENVIRONMENT & CONFIGURATION", config)
     one = [[_part(p.margin + view.summary, DIM)]]
-    footer = [[_part(p.margin), _part(x, DIM)] for x in textwrap.wrap(view.footer, max(width - 2, 8))]
+    footer = _footer(p, view)
     active = [_active(p, view.active)] if view.active else []
     waiting = [p.panel(title, [[_part(x, DIM)] for x in p.wrap(line)], "[ QUEUED / WAITING ]",
                        tag_color=DIM, title_color=DIM) for title, line in view.waiting]

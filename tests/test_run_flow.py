@@ -9,6 +9,7 @@ import pytest
 
 from snitch import cli, start_screen
 from snitch.reporting import load_summary
+from tests.terminal import frames
 from tests.test_cli import GOOD_FETCH, clean_env, reports
 from tests.test_start_screen import (
     SMOKE,
@@ -212,35 +213,10 @@ def test_the_bar_line_and_time_left():
     assert p.bar_line().startswith("[##########] 74/74 - 100%")
 
 
-# ---- the alternate screen and its viewer ----
-ENTER, LEAVE, CLEAR = start_screen.ENTER_ALT, start_screen.LEAVE_ALT, start_screen.CLEAR
+# ---- the screen ----
 LOGO_TOP = "▄█████▄"
 # menu line by number, then Enter; the four choices up to the confirmation card
 RUN = ("enter", "2", "enter", "enter", "enter")
-SHOW = ("5", "enter")
-
-
-def frames(out):
-    """Each redraw of the screen, without styling."""
-    return [re.sub(r"\x1b\[(?:[012]m|2K|J)", "", f) for f in out.split(LEAVE)[0].split(CLEAR)[1:]]
-
-
-@pytest.mark.parametrize("keys", [["q"], ["6", "enter"], [KeyboardInterrupt], [EOFError], []])
-def test_every_exit_restores_the_terminal_and_prints_nothing_else(capsys, keys):
-    r = drive(capsys, keys=keys)
-    assert r.out.startswith(ENTER + CLEAR) and r.out.count(ENTER) == 1
-    assert r.out.endswith(LEAVE) and r.out.count(LEAVE) == 1 and r.err == ""
-    assert "\x1b[?1049h" in ENTER and "\x1b[?1049l" in LEAVE
-
-
-def test_an_error_restores_the_terminal(capsys):
-    def broken():
-        raise RuntimeError("boom")
-    screen, _ = make_io(keys=[broken])
-    with pytest.raises(RuntimeError):
-        cli.main([], fetch=GOOD_FETCH, make_target=HTargets(), screen=screen)
-    out = capsys.readouterr().out
-    assert out.startswith(ENTER) and out.endswith(LEAVE)
 
 
 def test_a_changed_setting_redraws_the_status_in_place(capsys):
@@ -262,7 +238,8 @@ def test_captured_output_never_holds_the_key(capsys):
     with screen._captured(("planted-key",)):
         print("out planted-key")
         print("err planted-key", file=sys.stderr)
-    assert len(screen.fresh) == 2 and "planted-key" not in "".join(screen.fresh)
+    out = capsys.readouterr().out
+    assert "out (hidden)" in out and "err (hidden)" in out and "planted-key" not in out
 
 
 def test_a_window_too_low_for_the_card_takes_no_yes(capsys):
@@ -283,13 +260,6 @@ def test_errors_of_a_menu_run_stay_on_screen(capsys, monkeypatch):
     assert r.err == "" and "could not write" in frames(r.out)[-1]
 
 
-def test_a_long_confirmation_is_read_by_scrolling_up(capsys):
-    r = drive(capsys, keys=[*RUN, "pageup", "end", "2", "enter", "q"], height=lambda: 16)
-    *_, opened, up, back, _moved, _menu = frames(r.out)
-    assert "Duration" in opened and "Start this run?" not in opened and "Yes, start the run" in opened
-    assert "Start this run?" in up and back == opened and r.targets.made == []
-
-
 def test_the_dashboard_still_opens_the_browser(capsys, monkeypatch):
     drive(capsys, *UNDEFENDED, YES, "q")
     opened = []
@@ -304,9 +274,9 @@ def test_the_page_and_end_keys_are_read():
         assert start_screen._read_key(iter(["\xe0", code]).__next__) == name
 
 
-def test_help_says_how_to_scroll(capsys):
+def test_help_says_the_terminal_scrolls(capsys):
     r = drive(capsys, keys=["5", "enter", "q", "q"], height=lambda: 90)
-    assert "PgUp/PgDn" in r.out and "Shift and drag" in r.out
+    assert "Scroll, select and copy it as usual." in r.out and "Shift" not in r.out
 
 
 # ---- the dashboard ----
@@ -577,7 +547,8 @@ def test_only_the_latest_path_error_stands_above_the_prompt(tmp_path, capsys):
 
     def snap(answer):
         def give():
-            seen.append(capsys.readouterr().out.split("\x1b[H")[-1])
+            out = capsys.readouterr().out
+            seen.append(out.split("\x1b[J")[-2])  # the last redraw
             return answer
         return give
     keys = ["enter", "2", "enter", "enter", "2", "enter", "q", "q"]  # full run, undefended, type a path

@@ -277,18 +277,17 @@ time, it stops waiting for requests already sent and asks whether to save. `snit
 **Start runs only in folders you trust.** A folder's `.env` can name an agent file, which runs with
 your user rights once you confirm a run.
 
-The screen uses the terminal's alternate screen: your earlier terminal lines are out of sight while
-Snitch is open and come back, untouched, when you quit. From the start on, everything stays in one
-transcript: the logo, the start screen, each run's results, comparisons and Help, in order. Only the
-part that is live (the menu selection, a submenu, a running run) changes in place. A submenu or a
-prompt takes the menu's place, and `q` or `Back` brings the menu back; only a flow's result is kept.
+The screen writes into your terminal as any command does. The logo, each finished action, run results,
+comparisons and Help are printed once and stay in the scrollback, also after you quit. Only the part
+that is live (the current menu step or the running panel) is redrawn in place. A submenu or a prompt
+takes the menu's place, and `q` or `Back` brings the menu back.
 
-- Scroll with the mouse wheel, PgUp/PgDn, Home and End. Up/Down only move in menus.
-- While you are scrolled up, new output does not move the view, and Enter only returns to the end.
-- The mouse is reported to Snitch, so **hold Shift while dragging to select text**.
+- Scrolling, selecting and copying are the terminal's own; Snitch does not read the mouse.
+- Up/Down only move in menus.
+- In a window too low for the live part, a line asks you to enlarge it.
 
-The transcript is held in memory and gone after you quit; the report files stay. Where single keys
-cannot be read, or output is not a terminal, the menu is typed and everything is printed as usual.
+Where single keys cannot be read, or output is not a terminal, the menu is typed and everything is
+printed as usual.
 
 `Compare two reports` offers `Latest pair` (the newest undefended report and the newest defended one
 with its seed, repeats and attack cases) or `Pick two reports` from a table. Before must be undefended
