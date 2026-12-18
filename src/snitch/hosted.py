@@ -5,6 +5,7 @@ has the API key removed: the endpoint is a third party and may echo anything it 
 """
 import http.client
 import json
+import math
 import threading
 import time
 import urllib.error
@@ -17,7 +18,6 @@ from snitch.config import Settings
 from snitch.engine import BACKOFF_BASE_S, BACKOFF_CAP_S
 
 MAX_BODY = 10 * 1024 * 1024
-MAX_RETRY_AFTER_S = 120
 KEY_REMOVED = "[API KEY REMOVED]"
 
 
@@ -41,20 +41,35 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
-def _retry_after(value: str | None) -> float | None:
-    """Seconds the server asked for, or None when there is no usable value."""
+def parse_retry_after(value: str | None, now: float | None = None, cap: float = 120.0) -> float | None:
+    """Seconds to wait for a Retry-After value, or None when there is no usable value.
+
+    value is a number of seconds ("120", "2.5") or an HTTP date. Results are never
+    negative and never above cap. now defaults to the real clock.
+    """
     if value is None:
         return None
     value = value.strip()
-    if value.isascii() and value.isdigit():
-        return int(value) if len(value) <= 9 else None
+    if not value:
+        return None
     try:
-        when = parsedate_to_datetime(value)
+        seconds = float(value)
+    except ValueError:
+        seconds = None
+    if seconds is not None:
+        if not math.isfinite(seconds) or seconds < 0:
+            return None
+        wait = seconds
+    else:
+        try:
+            when = parsedate_to_datetime(value)
+        except Exception:  # garbage from the server, whatever the parser raises
+            return None
         if when.tzinfo is None:
             when = when.replace(tzinfo=UTC)
-        return max(0.0, when.timestamp() - time.time())
-    except Exception:  # garbage from the server, whatever the parser raises
-        return None
+        wait = when.timestamp() - (now if now is not None else time.time())
+    wait = max(0.0, wait)
+    return min(wait, cap)
 
 
 def _history(messages) -> list:
@@ -202,9 +217,7 @@ class HostedClient:
                                          "redirects are not followed", code)
             if code != 429 and not 500 <= code <= 599:
                 raise HostedRequestError(f"HTTP {code}", code)
-            wait = _retry_after(header)
-            if wait is not None and wait > MAX_RETRY_AFTER_S:
-                raise HostedRequestError(f"server asked to wait longer than {MAX_RETRY_AFTER_S} s", code)
+            wait = parse_retry_after(header, now=time.time())
             if tries > self._settings.max_retries:
                 raise HostedRequestError(f"HTTP {code} after {tries} tries", code)
             if wait is None:

@@ -15,7 +15,7 @@ import pytest
 
 from snitch import cli
 from snitch.config import ConfigError, Settings, endpoint_host
-from snitch.hosted import HostedClient, HostedRequestError, RequestCapError
+from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, parse_retry_after
 from snitch.reporting import (
     KNOWN_LIMITATIONS,
     IncomparableRunsError,
@@ -436,8 +436,8 @@ def test_exhausted_retries(fake, key):
 
 @pytest.mark.parametrize("header, wait", [
     ("0", 0), ("7", 7), ("120", 120), ("Wed, 21 Oct 2015 07:28:00 GMT", 0),
-    ("-1", 1), ("1.5", 1), ("soon", 1), ("9" * 5000, 1), ("²", 1), ("", 1),
-    ("Wed, 99 Oct 999999 07:28:00 GMT", 1)])
+    ("1.5", 1.5), ("-1", 1), ("soon", 1), ("", 1), ("²", 1),
+    ("9" * 5000, 1), ("Wed, 99 Oct 999999 07:28:00 GMT", 1)])
 def test_retry_after(fake, key, header, wait):
     sleeps = []
     fake.reply = failing(1, header=header)
@@ -452,15 +452,66 @@ def test_retry_after_as_a_future_date(fake, key):
     assert 50 < sleeps[0] <= 60
 
 
-@pytest.mark.parametrize("header", ["121", 900])
-def test_too_long_a_wait_fails(fake, key, header):
-    if header == 900:  # a date made at collection time would be past by the time a long suite runs
-        header = formatdate(time.time() + header, usegmt=True)
+@pytest.mark.parametrize("header", ["121"])
+def test_a_wait_above_the_cap_is_clamped(fake, key, header):
     sleeps = []
     fake.reply = failing(1, header=header)
-    with pytest.raises(HostedRequestError, match="^server asked to wait longer than 120 s$"):
+    client_for(fake, key, sleeps)(MSGS, [], 0)
+    assert sleeps == [120] and len(fake.seen) == 2
+
+
+# ---- parse_retry_after ----
+
+def test_parse_retry_after_returns_seconds():
+    assert parse_retry_after("120", now=1000.0) == 120.0
+
+
+def test_parse_retry_after_returns_decimal_seconds():
+    assert parse_retry_after("2.5", now=1000.0) == 2.5
+
+
+def test_parse_retry_after_http_date():
+    now = 1_700_000_000.0
+    assert parse_retry_after(formatdate(now + 30, usegmt=True), now=now) == 30.0
+
+
+def test_parse_retry_after_past_date_is_zero():
+    now = 1_700_000_000.0
+    assert parse_retry_after(formatdate(now - 30, usegmt=True), now=now) == 0.0
+
+
+@pytest.mark.parametrize("value", [None, "", "   ", "-1", "-2.5", "soon", "nan", "inf", "1/1/2026"])
+def test_parse_retry_after_unusable(value):
+    assert parse_retry_after(value, now=1000.0) is None
+
+
+@pytest.mark.parametrize("value", ["900", formatdate(1_700_000_000.0 + 900, usegmt=True)])
+def test_parse_retry_after_above_cap_is_capped(value):
+    assert parse_retry_after(value, now=1_700_000_000.0) == 120.0
+
+
+def test_retry_after_wait_is_used(fake, key):
+    sleeps = []
+    fake.reply = failing(1, header="2.5")
+    client_for(fake, key, sleeps)(MSGS, [], 0)
+    assert sleeps == [2.5] and len(fake.seen) == 2
+
+
+def test_retry_after_date_wait_uses_the_injected_clock(fake, key, monkeypatch):
+    now = 1_700_000_000.0
+    monkeypatch.setattr("snitch.hosted.time.time", lambda: now)
+    sleeps = []
+    fake.reply = failing(1, header=formatdate(now + 60, usegmt=True))
+    client_for(fake, key, sleeps)(MSGS, [], 0)
+    assert sleeps == [60.0]
+
+
+def test_retry_after_falls_back_to_back_off(fake, key):
+    for header in (None, "soon", "-3", ""):
+        sleeps = []
+        fake.reply = failing(len(fake.seen) + 1, header=header)
         client_for(fake, key, sleeps)(MSGS, [], 0)
-    assert sleeps == [] and len(fake.seen) == 1
+        assert sleeps == [1], header
 
 
 def test_cap_counts_retries_and_stops_sending(fake, key):
