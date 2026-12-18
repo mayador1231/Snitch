@@ -836,7 +836,7 @@ def _warning_lines(warnings) -> list[str]:
 
 
 class MarkdownReport:
-    def __init__(self, path, stopped: bool = False):
+    def __init__(self, path, stopped: bool | str = False):  # a str says why it stopped
         self._path, self._stopped = Path(path), stopped
 
     def on_finding(self, f: Finding) -> None:
@@ -849,8 +849,9 @@ class MarkdownReport:
                  else ["# Snitch report"])
         if self._stopped:
             lines = [lines[0] + " (INCOMPLETE)", "",
-                     "This run was stopped by hand. It covers only the attempts that finished, so do not "
-                     "compare them with another run.", *lines[1:]]
+                     f"This run was {'stopped by hand' if self._stopped is True else self._stopped}. "
+                     "It covers only the attempts that finished, so do not compare them with another run.",
+                     *lines[1:]]
         reused = s.baseline_reuse is not None
         if reused:
             lines += ["", _reused_line(_span(s.baseline_reuse))]

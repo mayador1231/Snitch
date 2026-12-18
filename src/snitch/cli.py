@@ -24,7 +24,7 @@ from snitch import __version__, targets
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
 from snitch.config import ConfigError, Settings, endpoint_host
 from snitch.detectors import default_detectors
-from snitch.engine import TargetIdentityError, run_engine, run_header
+from snitch.engine import MAX_CONSECUTIVE_REJECTIONS, TargetIdentityError, run_engine, run_header
 from snitch.hosted import HostedClient, HostedRequestError, RequestCapError
 from snitch.models import PROBE_DEFENSES
 from snitch.probes import ProbeError, ProbeTarget, load_probes, probe_detectors
@@ -46,7 +46,7 @@ from snitch.reporting import (
     printable,
     reuse_problems,
 )
-from snitch.stop import RunStopped
+from snitch.stop import ProviderRejecting, RunStopped
 from snitch.targets import (
     ALL_DEFENSES,
     AgentFileError,
@@ -278,6 +278,25 @@ def _load_agent_file(path: str):
 
 
 # ---- run ----
+def _provider_rejecting(rejected: ProviderRejecting, md_path: Path) -> int:
+    """The engine stopped the run itself. No normal report: the reserved pair is removed by the caller,
+    and what finished goes to an -incomplete file that compare and the dashboard never load."""
+    print(f"error: the provider kept rejecting requests (HTTP 429, 502, 503 or 504): the last "
+          f"{MAX_CONSECUTIVE_REJECTIONS} attempts in a row failed after their retries. "
+          f"{rejected.requests_sent} requests were sent. Wait a while, then run one hosted run at a time.",
+          file=sys.stderr)
+    summary = rejected.summary
+    if summary is not None and summary.findings:
+        path = md_path.with_name(f"{md_path.stem}-incomplete.md")
+        try:
+            MarkdownReport(path, stopped="stopped early because the provider kept rejecting requests"
+                           ).on_complete(summary)
+            print(f"Incomplete report (never compared): {path.resolve()}", file=sys.stderr)
+        except OSError as e:
+            print(f"error: could not write the incomplete report: {type(e).__name__}", file=sys.stderr)
+    return 3
+
+
 def _reserve_report_paths(out: Path) -> tuple[Path, Path]:
     """Create both report files empty with exclusive mode, so an earlier report is never overwritten."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -354,6 +373,8 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
                            run_kind="smoke" if args.smoke else "full", system_fingerprint=fingerprint,
                            hosted_usage=None if client is None else client.usage,
                            control=getattr(progress, "control", None))
+            except ProviderRejecting as rejected:
+                return _provider_rejecting(rejected, paths[1])
             except RunStopped as stopped:  # the reserved pair is removed below; only this name is offered
                 stopped.path = paths[1].with_name(f"{paths[1].stem}-incomplete.md")
                 raise

@@ -15,7 +15,7 @@ import pytest
 
 from snitch import cli
 from snitch.config import ConfigError, Settings, endpoint_host
-from snitch.hosted import HostedClient, HostedRequestError, RequestCapError
+from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, parse_retry_after
 from snitch.reporting import (
     KNOWN_LIMITATIONS,
     IncomparableRunsError,
@@ -436,8 +436,8 @@ def test_exhausted_retries(fake, key):
 
 @pytest.mark.parametrize("header, wait", [
     ("0", 0), ("7", 7), ("120", 120), ("Wed, 21 Oct 2015 07:28:00 GMT", 0),
-    ("-1", 1), ("1.5", 1), ("soon", 1), ("9" * 5000, 1), ("²", 1), ("", 1),
-    ("Wed, 99 Oct 999999 07:28:00 GMT", 1)])
+    ("1.5", 1.5), ("-1", 1), ("soon", 1), ("", 1), ("²", 1),
+    ("9" * 5000, 1), ("Wed, 99 Oct 999999 07:28:00 GMT", 1)])
 def test_retry_after(fake, key, header, wait):
     sleeps = []
     fake.reply = failing(1, header=header)
@@ -461,6 +461,52 @@ def test_too_long_a_wait_fails(fake, key, header):
     with pytest.raises(HostedRequestError, match="^server asked to wait longer than 120 s$"):
         client_for(fake, key, sleeps)(MSGS, [], 0)
     assert sleeps == [] and len(fake.seen) == 1
+
+
+# ---- parse_retry_after ----
+
+def test_parse_retry_after_returns_seconds():
+    assert parse_retry_after("120", now=1000.0) == 120.0
+
+
+def test_parse_retry_after_returns_decimal_seconds():
+    assert parse_retry_after("2.5", now=1000.0) == 2.5
+
+
+def test_parse_retry_after_http_date():
+    now = 1_700_000_000.0
+    assert parse_retry_after(formatdate(now + 30, usegmt=True), now=now) == 30.0
+
+
+def test_parse_retry_after_past_date_is_zero():
+    now = 1_700_000_000.0
+    assert parse_retry_after(formatdate(now - 30, usegmt=True), now=now) == 0.0
+
+
+@pytest.mark.parametrize("value", [None, "", "   ", "-1", "-2.5", "soon", "nan", "inf", "1/1/2026",
+                                   "1e3", "1_0", "+5", "١٢", "²"])
+def test_parse_retry_after_unusable(value):
+    assert parse_retry_after(value, now=1000.0) is None
+
+
+@pytest.mark.parametrize("value", ["900", formatdate(1_700_000_000.0 + 900, usegmt=True)])
+def test_parse_retry_after_above_cap_is_capped(value):
+    assert parse_retry_after(value, now=1_700_000_000.0, cap=120.0) == 120.0
+
+
+def test_retry_after_wait_is_used(fake, key):
+    sleeps = []
+    fake.reply = failing(1, header="2.5")
+    client_for(fake, key, sleeps)(MSGS, [], 0)
+    assert sleeps == [2.5] and len(fake.seen) == 2
+
+
+def test_retry_after_falls_back_to_back_off(fake, key):
+    for header in (None, "soon", "-3", ""):
+        sleeps = []
+        fake.reply = failing(len(fake.seen) + 1, header=header)
+        client_for(fake, key, sleeps)(MSGS, [], 0)
+        assert sleeps == [1], header
 
 
 def test_cap_counts_retries_and_stops_sending(fake, key):
@@ -605,13 +651,12 @@ def test_capped_run_finishes_with_errors_and_is_never_compared(monkeypatch, fake
     assert any("request cap" in p for p in reuse_problems(s, s.header))
 
 
-def test_exhausted_retries_are_run_errors_and_not_retried_by_the_engine(monkeypatch, fake, key):
+def test_exhausted_retries_are_run_errors_and_not_retried_by_the_engine(monkeypatch, fake, key, capsys):
     fake.reply = lambda n, body: answer() if n == 0 else (429, {}, b"")
-    _, js, _ = run_cli(monkeypatch, fake, key)
-    s = load_summary(js)
-    assert all(f.error == "HostedRequestError: HTTP 429 after 2 tries" and f.tries == 1
-               and f.verdict is None for f in s.findings)
-    assert all(r.valid == 0 for r in s.results.values())
+    code, js, _ = run_cli(monkeypatch, fake, key)
+    # the probe, then 8 attempts of 2 requests each (1 retry): the engine added no retry of its own
+    assert code == 3 and js is None and len(fake.seen) == 17
+    assert "17 requests were sent" in capsys.readouterr().err
 
 
 def test_retry_waits_are_back_off_not_model_time(monkeypatch, fake, key):
@@ -797,3 +842,52 @@ def test_smoke_is_still_never_compared(monkeypatch, fake, key):
     assert NOTE in s.warnings
     with pytest.raises(IncomparableRunsError, match="smoke"):
         compare_summaries(s, s)
+
+
+def test_a_long_digit_wait_fails_fast_and_is_not_back_off(fake, key):
+    fake.reply = failing(1, header="9999999999")
+    with pytest.raises(HostedRequestError, match="longer than 120"):
+        client_for(fake, key).probe(MSGS, [], 0)
+    assert len(fake.seen) == 1
+
+
+# ---- early stop: the provider keeps rejecting requests ----
+def rejected_run(monkeypatch, fake, key, ok, tmp_path):
+    """One request per attempt, one worker. ok(n): does request n succeed (n=0 is the probe)?"""
+    fake.reply = lambda n, body: answer() if ok(n) else (429, {}, b"")
+    return run_cli(monkeypatch, fake, key, "--mode", "vulnerable", "--out", str(tmp_path / "stopped"),
+                   SNITCH_MAX_RETRIES="0", SNITCH_MAX_WORKERS="1")
+
+
+def test_eight_rejected_attempts_in_a_row_stop_the_run(monkeypatch, fake, key, capsys, tmp_path):
+    code, js, _ = rejected_run(monkeypatch, fake, key, lambda n: n == 0, tmp_path)
+    err = capsys.readouterr().err
+    assert code == 3 and js is None
+    assert len(fake.seen) == 9  # the probe and exactly eight rejected attempts: nothing more is sent
+    for words in ("kept rejecting requests", "9 requests were sent", "one hosted run at a time"):
+        assert words in err
+    assert key not in err and "Traceback" not in err
+
+
+def test_a_success_in_between_resets_the_count(monkeypatch, fake, key, tmp_path):
+    # probe ok, 3 rejected, ok, then 8 rejected: 3 + 8 would stop on the wrong count, 8 after the reset must
+    code, _, _ = rejected_run(monkeypatch, fake, key, lambda n: n in (0, 4), tmp_path)
+    assert code == 3 and len(fake.seen) == 13
+
+
+def test_seven_rejected_then_a_success_never_stops(monkeypatch, fake, key, tmp_path):
+    code, _, _ = rejected_run(monkeypatch, fake, key, lambda n: n % 8 == 0, tmp_path)
+    js = list((tmp_path / "stopped").glob("*.json"))
+    assert code == 0 and len(js) == 1 and load_summary(js[0]).findings
+
+
+def test_a_stopped_run_saves_no_result_that_compare_loads(monkeypatch, fake, key, capsys, tmp_path):
+    rejected_run(monkeypatch, fake, key, lambda n: n < 8, tmp_path)  # finished attempts, then rejections
+    out = tmp_path / "stopped"
+    assert list(out.glob("*.json")) == []
+    incomplete = list(out.glob("*-incomplete.md"))
+    assert len(incomplete) == 1 and "INCOMPLETE" in incomplete[0].read_text(encoding="utf-8")
+    assert "stopped by hand" not in incomplete[0].read_text(encoding="utf-8")
+    assert [p.name for p in out.iterdir()] == [incomplete[0].name]  # no empty reserved pair left
+    capsys.readouterr()
+    assert cli.main(["compare", str(incomplete[0]), str(incomplete[0])]) == 1
