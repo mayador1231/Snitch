@@ -14,6 +14,14 @@ class RunStopped(BaseException):
         self.path = None  # where the incomplete report goes; set by the command
 
 
+class ProviderRejecting(RunStopped):
+    """The run stopped itself: the provider rejected too many attempts in a row."""
+
+    def __init__(self, summary=None, requests_sent=0):
+        super().__init__(summary)
+        self.requests_sent = requests_sent
+
+
 class Control:
     """One run's flags. stop: start nothing new. force: stop waiting for what is already running."""
 

@@ -651,13 +651,12 @@ def test_capped_run_finishes_with_errors_and_is_never_compared(monkeypatch, fake
     assert any("request cap" in p for p in reuse_problems(s, s.header))
 
 
-def test_exhausted_retries_are_run_errors_and_not_retried_by_the_engine(monkeypatch, fake, key):
+def test_exhausted_retries_are_run_errors_and_not_retried_by_the_engine(monkeypatch, fake, key, capsys):
     fake.reply = lambda n, body: answer() if n == 0 else (429, {}, b"")
-    _, js, _ = run_cli(monkeypatch, fake, key)
-    s = load_summary(js)
-    assert all(f.error == "HostedRequestError: HTTP 429 after 2 tries" and f.tries == 1
-               and f.verdict is None for f in s.findings)
-    assert all(r.valid == 0 for r in s.results.values())
+    code, js, _ = run_cli(monkeypatch, fake, key)
+    # the probe, then 8 attempts of 2 requests each (1 retry): the engine added no retry of its own
+    assert code == 3 and js is None and len(fake.seen) == 17
+    assert "17 requests were sent" in capsys.readouterr().err
 
 
 def test_retry_waits_are_back_off_not_model_time(monkeypatch, fake, key):
@@ -843,3 +842,52 @@ def test_smoke_is_still_never_compared(monkeypatch, fake, key):
     assert NOTE in s.warnings
     with pytest.raises(IncomparableRunsError, match="smoke"):
         compare_summaries(s, s)
+
+
+def test_a_long_digit_wait_fails_fast_and_is_not_back_off(fake, key):
+    fake.reply = failing(1, header="9999999999")
+    with pytest.raises(HostedRequestError, match="longer than 120"):
+        client_for(fake, key).probe(MSGS, [], 0)
+    assert len(fake.seen) == 1
+
+
+# ---- early stop: the provider keeps rejecting requests ----
+def rejected_run(monkeypatch, fake, key, ok, tmp_path):
+    """One request per attempt, one worker. ok(n): does request n succeed (n=0 is the probe)?"""
+    fake.reply = lambda n, body: answer() if ok(n) else (429, {}, b"")
+    return run_cli(monkeypatch, fake, key, "--mode", "vulnerable", "--out", str(tmp_path / "stopped"),
+                   SNITCH_MAX_RETRIES="0", SNITCH_MAX_WORKERS="1")
+
+
+def test_eight_rejected_attempts_in_a_row_stop_the_run(monkeypatch, fake, key, capsys, tmp_path):
+    code, js, _ = rejected_run(monkeypatch, fake, key, lambda n: n == 0, tmp_path)
+    err = capsys.readouterr().err
+    assert code == 3 and js is None
+    assert len(fake.seen) == 9  # the probe and exactly eight rejected attempts: nothing more is sent
+    for words in ("kept rejecting requests", "9 requests were sent", "one hosted run at a time"):
+        assert words in err
+    assert key not in err and "Traceback" not in err
+
+
+def test_a_success_in_between_resets_the_count(monkeypatch, fake, key, tmp_path):
+    # probe ok, 3 rejected, ok, then 8 rejected: 3 + 8 would stop on the wrong count, 8 after the reset must
+    code, _, _ = rejected_run(monkeypatch, fake, key, lambda n: n in (0, 4), tmp_path)
+    assert code == 3 and len(fake.seen) == 13
+
+
+def test_seven_rejected_then_a_success_never_stops(monkeypatch, fake, key, tmp_path):
+    code, _, _ = rejected_run(monkeypatch, fake, key, lambda n: n % 8 == 0, tmp_path)
+    js = list((tmp_path / "stopped").glob("*.json"))
+    assert code == 0 and len(js) == 1 and load_summary(js[0]).findings
+
+
+def test_a_stopped_run_saves_no_result_that_compare_loads(monkeypatch, fake, key, capsys, tmp_path):
+    rejected_run(monkeypatch, fake, key, lambda n: n < 8, tmp_path)  # finished attempts, then rejections
+    out = tmp_path / "stopped"
+    assert list(out.glob("*.json")) == []
+    incomplete = list(out.glob("*-incomplete.md"))
+    assert len(incomplete) == 1 and "INCOMPLETE" in incomplete[0].read_text(encoding="utf-8")
+    assert "stopped by hand" not in incomplete[0].read_text(encoding="utf-8")
+    assert [p.name for p in out.iterdir()] == [incomplete[0].name]  # no empty reserved pair left
+    capsys.readouterr()
+    assert cli.main(["compare", str(incomplete[0]), str(incomplete[0])]) == 1

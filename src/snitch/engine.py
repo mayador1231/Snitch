@@ -3,6 +3,7 @@
 It knows cases, a target, detectors and listeners only through their interfaces, so adding any of
 them never needs an edit here.
 """
+import threading
 import time
 import urllib.error
 from collections.abc import Callable
@@ -27,6 +28,9 @@ from snitch.probes import objective_of, probe_controls
 from snitch.reporting import ReportHub, build_header, build_probe_header
 
 BACKOFF_BASE_S, BACKOFF_CAP_S = 1, 30
+# the run stops itself after this many attempts in a row that the provider rejected (after their retries)
+MAX_CONSECUTIVE_REJECTIONS = 8
+REJECTED_STATUSES = frozenset({429, 502, 503, 504})
 POSITIVE_CONTROL_REPEATS = 3  # whatever the run's repeats are
 
 
@@ -190,6 +194,23 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                             ollama_version, run_kind, system_fingerprint)
     canaries = CanaryPair.generate()
     hub = ReportHub(listeners)
+    control = control or stop.Control()  # so that the engine can stop its own run
+    rejections, tripped, tally_lock = [0], threading.Event(), threading.Lock()
+
+    def tally(error=None):
+        """An attempt ended. Rejected by the provider: count it. Anything else breaks the streak."""
+        try:
+            status = getattr(error, "status", None)
+        except Exception:  # an odd error object must not crash the attempt
+            status = None
+        with tally_lock:
+            if status in REJECTED_STATUSES:
+                rejections[0] += 1
+                if rejections[0] >= MAX_CONSECUTIVE_REJECTIONS:
+                    tripped.set()
+                    control.stop.set()  # no attempt and no request starts after this
+            else:
+                rejections[0] = 0
     control_requests = _control_requests(attacks)
 
     def make_jobs(r):
@@ -254,11 +275,13 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                     sleep(min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** (tries - 1)))
                     backoff_ns += time.perf_counter_ns() - asleep
         except Exception as e:
+            tally(e)
             lost, steps = _lost_count(e), _step_count(e, "snitch_steps")
             flags = {"unreadable_canary": _flag(e, "snitch_unreadable_canary"),
                      "email_before_error": _flag(e, "snitch_email_before_error")}
             results.extend(failed(objective, e, lost, steps, **flags) for objective in job.objectives)
             return timed()
+        tally()
         steps = _step_count(response, "steps")
         for objective in job.objectives:
             try:
@@ -341,8 +364,11 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         pool.shutdown(wait=not forced, cancel_futures=control is not None)
     run_wall_ms = elapsed_ms(started)
     hosted = None if hosted_usage is None else hosted_usage()
-    if stopped:
-        raise stop.RunStopped(hub.partial(header, positive, run_wall_ms, hosted))
+    if stopped or tripped.is_set():
+        summary = hub.partial(header, positive, run_wall_ms, hosted)
+        if tripped.is_set():
+            raise stop.ProviderRejecting(summary, 0 if hosted is None else hosted["requests_sent"])
+        raise stop.RunStopped(summary)
     summary = hub.complete(header, positive, run_wall_ms, hosted)
     if listener_failures is not None:
         listener_failures.extend(hub.failures)
