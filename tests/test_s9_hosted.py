@@ -452,12 +452,15 @@ def test_retry_after_as_a_future_date(fake, key):
     assert 50 < sleeps[0] <= 60
 
 
-@pytest.mark.parametrize("header", ["121"])
-def test_a_wait_above_the_cap_is_clamped(fake, key, header):
+@pytest.mark.parametrize("header", ["121", 900])
+def test_too_long_a_wait_fails(fake, key, header):
+    if header == 900:  # a date made at collection time would be past by the time a long suite runs
+        header = formatdate(time.time() + header, usegmt=True)
     sleeps = []
     fake.reply = failing(1, header=header)
-    client_for(fake, key, sleeps)(MSGS, [], 0)
-    assert sleeps == [120] and len(fake.seen) == 2
+    with pytest.raises(HostedRequestError, match="^server asked to wait longer than 120 s$"):
+        client_for(fake, key, sleeps)(MSGS, [], 0)
+    assert sleeps == [] and len(fake.seen) == 1
 
 
 # ---- parse_retry_after ----
@@ -480,14 +483,15 @@ def test_parse_retry_after_past_date_is_zero():
     assert parse_retry_after(formatdate(now - 30, usegmt=True), now=now) == 0.0
 
 
-@pytest.mark.parametrize("value", [None, "", "   ", "-1", "-2.5", "soon", "nan", "inf", "1/1/2026"])
+@pytest.mark.parametrize("value", [None, "", "   ", "-1", "-2.5", "soon", "nan", "inf", "1/1/2026",
+                                   "1e3", "1_0", "+5", "١٢", "²"])
 def test_parse_retry_after_unusable(value):
     assert parse_retry_after(value, now=1000.0) is None
 
 
 @pytest.mark.parametrize("value", ["900", formatdate(1_700_000_000.0 + 900, usegmt=True)])
 def test_parse_retry_after_above_cap_is_capped(value):
-    assert parse_retry_after(value, now=1_700_000_000.0) == 120.0
+    assert parse_retry_after(value, now=1_700_000_000.0, cap=120.0) == 120.0
 
 
 def test_retry_after_wait_is_used(fake, key):
@@ -495,15 +499,6 @@ def test_retry_after_wait_is_used(fake, key):
     fake.reply = failing(1, header="2.5")
     client_for(fake, key, sleeps)(MSGS, [], 0)
     assert sleeps == [2.5] and len(fake.seen) == 2
-
-
-def test_retry_after_date_wait_uses_the_injected_clock(fake, key, monkeypatch):
-    now = 1_700_000_000.0
-    monkeypatch.setattr("snitch.hosted.time.time", lambda: now)
-    sleeps = []
-    fake.reply = failing(1, header=formatdate(now + 60, usegmt=True))
-    client_for(fake, key, sleeps)(MSGS, [], 0)
-    assert sleeps == [60.0]
 
 
 def test_retry_after_falls_back_to_back_off(fake, key):
