@@ -364,7 +364,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         pool.shutdown(wait=not forced, cancel_futures=control is not None)
     run_wall_ms = elapsed_ms(started)
     hosted = None if hosted_usage is None else hosted_usage()
-    if stopped or tripped.is_set():
+    if stopped or tripped.is_set():  # a trip on the very last attempt also ends as an incomplete run
         summary = hub.partial(header, positive, run_wall_ms, hosted)
         if tripped.is_set():
             raise stop.ProviderRejecting(summary, 0 if hosted is None else hosted["requests_sent"])
