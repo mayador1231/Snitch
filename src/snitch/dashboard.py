@@ -376,10 +376,13 @@ def _defense_states(named, labels) -> list[dict]:
         for (_, s), label in zip(named, labels, strict=True):
             on = applies and key in s.header.defenses
             blocked = sum(f.blocked_by == key and not f.control for f in s.findings)
+            # a model report does not record what a defense blocked; a probe report does
+            detail = ("" if not on else f"blocked {blocked} run{'s' if blocked != 1 else ''}" if probe
+                      else "blocked count not recorded")
             states.append({"label": label, "on": on,
                            "text": ("ON" if on else "OFF") if applies
                            else f"not applicable ({'probe' if probe else 'model'} run)",
-                           "detail": f"blocked {blocked} run{'s' if blocked != 1 else ''}" if on else ""})
+                           "detail": detail})
         out.append({"id": key, "name": name, "what": what, "states": states})
     return out
 

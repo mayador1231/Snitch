@@ -110,3 +110,17 @@ def test_text_check_an_empty_chart_column_and_the_two_grey_segments_are_told_apa
     t = template_text()
     assert 'c.excluded === null ? "no valid attempts" : c.excluded' in t
     assert ".stack .unmeasured { background: repeating-linear-gradient(" in t
+
+
+def test_a_model_report_shows_no_blocked_count_for_an_enabled_defense():
+    d = data_of(summary(defenses=()), summary(defenses=("D1", "D3")))
+    d3 = next(x for x in d["defenses"] if x["id"] == "D3")
+    assert [s["detail"] for s in d3["states"]] == ["", "blocked count not recorded"]
+    assert "blocked 0" not in str([s["detail"] for x in d["defenses"] for s in x["states"]])
+
+
+def test_the_sidebar_item_is_just_defenses():
+    page = template_text()
+    nav = re.search(r"<nav .*?</nav>", page, re.S).group(0)
+    assert 'aria-label="Defenses"' in nav and "D1-D3" not in page
+    assert 'defenses: "Defenses"' in page
