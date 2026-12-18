@@ -264,8 +264,8 @@ def load_attack_set(spec: str | None, cases_dir: str = ""):
     spec = DEFAULT_ATTACKS if spec is None else spec
     if spec == case_sets.BUILT_IN:
         return load_attacks(shipped_folder("attacks"))
-    if (folders := case_sets.local_sets(cases_dir).get(spec)) is not None:
-        return load_attacks(folders)
+    if Path(spec).name == spec and (folders := case_sets.local_sets(cases_dir).get(spec)) is not None:
+        return load_attacks(folders)  # only a bare name is a set: a broken sets.yaml cannot block a path
     if not Path(spec).exists():
         names = ", ".join([case_sets.BUILT_IN, *case_sets.local_sets(cases_dir)])
         raise CaseFileError(f"{spec}: not a set name ({names}) and no such file or folder")

@@ -60,7 +60,8 @@ def local_sets(cases_dir: str) -> dict[str, list[Path]]:
         raise CaseFileError(f"SNITCH_CASES_DIR {root}: not a folder")
     sets = _named_sets(root)
     for folder in sorted(root.iterdir(), key=lambda p: p.name):
-        if folder.name != ".git" and folder.name not in sets and _has_cases(folder):
+        inside = folder.resolve().is_relative_to(root.resolve())  # a link pointing outside is not a set
+        if folder.name != ".git" and folder.name not in sets and inside and _has_cases(folder):
             sets[folder.name] = [folder]
     if BUILT_IN in sets:
         raise CaseFileError(f"{root}: a set named {BUILT_IN!r} clashes with the built-in placeholder set")

@@ -201,3 +201,20 @@ def test_a_checkout_holds_no_attack_case_files_except_the_demo_placeholders():
     assert sorted(p.name for p in attack_files) == ["example_o1.yaml", "example_o2.yaml", "example_o3.yaml"]
     assert all("<<PLACEHOLDER" in p.read_text("utf-8") for p in attack_files)
     assert not (repo / "src" / "snitch" / "cases" / "attack_sets").exists()
+
+
+def test_a_broken_sets_yaml_does_not_block_a_path(root):
+    sets_yaml(root, "core: [nope]\n")
+    assert ids(cli.load_attack_set(str(root / "attacks-o2"), str(root))) == ["b_one"]
+    with pytest.raises(CaseFileError, match="is missing"):
+        cli.load_attack_set("core", str(root))  # control: a bare name does read it
+
+
+def test_a_link_out_of_the_cases_dir_is_not_a_set(root, tmp_path):
+    outside = tmp_path / "outside"
+    case(outside, "x_one", "o1")
+    try:
+        (root / "linked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot create a symbolic link here")
+    assert "linked" not in case_sets.local_sets(str(root))
