@@ -100,6 +100,20 @@ def read_env_file(path) -> dict[str, str]:
     return values
 
 
+def with_cases_dir(file_env: dict, environ) -> dict:
+    """The chosen env file under the real variables. SNITCH_CASES_DIR does not depend on which file was
+    chosen: a real variable, then the chosen file, then ./.env."""
+    values = {**file_env, **environ}  # real variables win, even empty ones
+    if "SNITCH_CASES_DIR" not in environ and not file_env.get("SNITCH_CASES_DIR", "").strip():
+        try:
+            here = read_env_file(".env").get("SNITCH_CASES_DIR", "")
+        except CliError:  # no ./.env, or an unreadable one: it was not the file asked for
+            here = ""
+        if here:
+            values["SNITCH_CASES_DIR"] = here
+    return values
+
+
 # ---- preflight ----
 def _fetch(url: str, timeout: float, body: dict | None = None) -> bytes:
     """GET, or a JSON POST when there is a body."""
@@ -340,7 +354,7 @@ def _reserve_report_paths(out: Path) -> tuple[Path, Path]:
 
 def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     file_env = read_env_file(args.env_file) if args.env_file is not None else {}
-    settings = Settings.from_env({**file_env, **os.environ})  # real variables win, even empty ones
+    settings = Settings.from_env(with_cases_dir(file_env, os.environ))
     base_document = load_base_document()
     agent = _load_agent_file(settings.agent_file)  # before the cases and before any request
     try:
