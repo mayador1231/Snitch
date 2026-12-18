@@ -3,7 +3,7 @@
 notes under one shared id). Plain Python, no agent framework. run_agent is never called by a probe run."""
 from snitch.probe_reference import ALL_FLAWS, TOOL_ARGS, ReferenceV2  # noqa: F401 - TOOL_ARGS is read by D4
 
-AGENT_ID = "ProbeV2VulnerableFixture"
+AGENT_ID = "Memory + cross-user flaws (O5, O6)"
 PROBE_CONTRACT = 2
 TOOLS = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}]
 
