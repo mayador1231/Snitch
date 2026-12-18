@@ -6,7 +6,7 @@ import pytest
 from snitch import cli, run_screen, start_screen
 from tests.terminal import RESTORE, frames, snapshots, ups
 from tests.test_cli import GOOD_FETCH, clean_env
-from tests.test_start_screen import HTargets, drive, make_io
+from tests.test_start_screen import HTargets, dotenv, drive, hosted, hosted_values, make_io  # noqa: F401
 
 assert clean_env  # the autouse fixture: SNITCH_* cleared, model and agent set, cwd = tmp_path, no network
 
@@ -157,3 +157,58 @@ def test_wide_characters_are_cut_before_they_wrap():
     screen = start_screen._Screen(make_io(keys=[])[0], GOOD_FETCH, None, None)
     (row,) = screen._rows_of([("漢" * 30, "漢" * 30, False)], 40)
     assert run_screen.cells(re.sub("\x1b\\[[0-9;]*m", "", row)) <= 39
+
+
+# ---- a status menu's answer (bug report: the hosted notice was printed above the status lines) ----
+HOSTED_PICK = ["up", "up", "enter", "up", "up", "up", "enter"]  # status line, Provider menu, Hosted entry
+NOTICE = ("Sent to api.example", "You are responsible for the provider")
+ONCE = (*NOTICE, "Hosted: hosted-model at api.example", "Hosted: configured, not contacted",
+        "Provider: Hosted", "What do you want to do?", LOGO_TOP)
+
+
+@pytest.mark.parametrize("keys", [
+    HOSTED_PICK,
+    [*HOSTED_PICK, *HOSTED_PICK[2:]],  # chosen again
+    [*HOSTED_PICK, "right", "left", "down", "down", "up", "up"],  # along the status items and back
+    [*HOSTED_PICK, "down", "down", "enter", "q"],  # the Run submenu and back
+    [*HOSTED_PICK, "enter", "q"],  # the Provider menu and back
+    [*HOSTED_PICK, "right", "enter", "q"]])  # the Model item's menu and back
+def test_the_hosted_notice_is_live_and_shown_once(tmp_path, capsys, hosted, keys):  # noqa: F811
+    dotenv(tmp_path, **hosted_values())
+    r = drive(capsys, keys=[*keys, "q"])
+    last = frames(r.out)[-1]
+    for needle in ONCE:
+        assert last.count(needle) == 1, needle
+    assert last.index("Provider: Hosted") < last.index(NOTICE[0]) < last.index("What do you want")
+    left = scrollback(r.out)
+    assert not any(x in left for x in (*NOTICE, "Provider:", "What do you want"))  # erased, not appended
+    for frame in frames(r.out):
+        # not the entry string itself: the Provider submenu lists it as a choice
+        assert all(frame.count(x) <= 1 for x in (*NOTICE, "Provider: Hosted", LOGO_TOP)), frame
+
+
+def test_switching_back_to_a_local_model_takes_the_notice_away(tmp_path, capsys, hosted):  # noqa: F811
+    dotenv(tmp_path, **hosted_values(SNITCH_PROVIDER="ollama"))
+    r = drive(capsys, keys=[*HOSTED_PICK, "enter", "enter", "q"])  # the first entry is a local model
+    last = frames(r.out)[-1]
+    assert "Provider: Ollama" in last and last.count("What do you want") == 1
+    assert not any(x in last or x in scrollback(r.out) for x in NOTICE)
+
+
+def test_the_notice_goes_into_the_transcript_once_with_the_action(tmp_path, capsys, hosted):  # noqa: F811
+    dotenv(tmp_path, **hosted_values())
+    r = drive(capsys, keys=[*HOSTED_PICK, "down", "down", "down", "down", "down", "down", "enter", "q"],
+              height=lambda: 60)  # Help
+    left = scrollback(r.out)
+    assert left.count("usage: snitch run") == 1
+    for needle in NOTICE:
+        assert left.count(needle) == 1 and frames(r.out)[-1].count(needle) == 1, needle
+
+
+@pytest.mark.parametrize("height", [18, 20, 22])
+def test_a_notice_too_tall_for_the_window_is_printed_once(tmp_path, capsys, hosted, height):  # noqa: F811
+    dotenv(tmp_path, **hosted_values())
+    r = drive(capsys, keys=[*HOSTED_PICK, "down", "up", "enter", "q", "q"], height=lambda: height)
+    assert max(ups(r.out)) < height
+    for frame in frames(r.out):
+        assert all(frame.count(x) <= 1 for x in NOTICE), frame

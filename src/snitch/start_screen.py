@@ -1120,6 +1120,8 @@ class _Screen:
         self.drawn: list[int] = []  # the cells of each live row on the terminal
         self.headed = False  # the logo is printed
         self.later: list[str] = []  # said while a run screen is live; printed under its finished screen
+        self.notes: list[str] = []  # a status menu's answer: live under the status lines until replaced
+        self.answer: list[str] | None = None  # what the running status menu has said so far
         self.dialog: list[str] = []  # the open dialog's latest message
         self.long: list[str] | None = None  # text too tall for the live area, so printed above it
         self.start = None  # during a main menu action: the start screen it was chosen on
@@ -1196,7 +1198,8 @@ class _Screen:
         if not self.start or self.brief or self.kept:
             return rows
         self.kept = True
-        return [*self._rows_of(self.start(), self.io.width()), *rows]
+        above, self.notes = self.start(), []  # the copy holds the notes: they are not drawn live again
+        return [*self._rows_of(above, self.io.width()), *rows]
 
     def _commit(self, rows: list[str]) -> None:
         """Print rows for good: the terminal's scrollback keeps them."""
@@ -1223,7 +1226,8 @@ class _Screen:
         self._commit([*self.board.frozen(width), *self._rows_of(self._said(self.later), width)])
         self.later = []
 
-    def _draw(self, body: list[tuple], head: bool = True, *, top=(), text=(), must: bool = False) -> None:
+    def _draw(self, body: list[tuple], head: bool = True, *, top=(), text=(), must: bool = False,
+              main: bool = False) -> None:
         """Rows are (text, dimmed tail, bold). With single keys only the live area is drawn, in one write.
         Typed menus are printed and the terminal scrolls; `head` says whether with the logo."""
         self.size = self._size()
@@ -1243,7 +1247,8 @@ class _Screen:
             sys.stdout.flush()
             return
         # the status lines and the choices are never off the window; `must` keeps rows of a card above them
-        fixed, said = [*top, *body], [*text, *self.dialog]
+        fixed, dialog = [*top, *body], [*text, *self.dialog]
+        said = [*self.notes, *dialog]
         if len(self._rows_of(fixed, width)) + (3 if must else 0) > height - 1:
             self.too_small = True
             live = [(ENLARGE, "", False)]
@@ -1251,6 +1256,8 @@ class _Screen:
             # a dialog of a main menu action stands where the menu was, under the status lines
             status = list(top) or (self._top(self.status) if self.start else [])
             live = [*status, *self._said(said), *body]
+            if self.notes and not main and len(self._rows_of(live, width)) >= height:
+                said, live = dialog, [*status, *self._said(dialog), *body]  # back with the main menu
         done: list[str] = []
         if not self.headed:  # printed once, chosen by the window at launch
             self.headed = True
@@ -1261,8 +1268,10 @@ class _Screen:
             done = self._rows_of([(x, "", False) for x in (*logo, "")], width)
         if not self.too_small and said and (said == self.long or len(self._rows_of(live, width)) >= height):
             if said != self.long:  # too tall to draw again and again: printed once, read by scrolling
-                self.long = said
-                done += self._under_start(self._rows_of(self._said(said), width))
+                done += self._under_start([])  # first: it takes the notes with it
+                said = [*self.notes, *dialog]
+                done += self._rows_of(self._said(said), width)
+                self.long, self.notes = dialog, []
             live = [*status, *body]
             if must and len(self._rows_of(live, width)) + 3 >= height:
                 live = body  # the printed card ends right above the answer, never off the window
@@ -1290,7 +1299,9 @@ class _Screen:
             print("\n".join(lines))
             return
         lines = lines[-5000:]  # shortcut: an agent file may print without end; the last lines of one message
-        if self.board and self.board.shown and not self.board.printed:
+        if self.answer is not None:
+            self.answer = [*self.answer, *lines][-5000:]
+        elif self.board and self.board.shown and not self.board.printed:
             self.later = [*self.later, *lines][-5000:]
         else:
             self._commit(self._rows_of(self._said(lines), self.io.width()))
@@ -1350,7 +1361,7 @@ class _Screen:
         while True:
             brief, self.brief = self.brief and not self.arrows, False  # typed: the menu alone
             self._draw([*self._main_rows(), *self._footer(submenu=False)], head=not brief,
-                       top=() if brief else self._top(status))
+                       top=() if brief else self._top(status), main=True)
             if not self.arrows:
                 typed = self.io.ask("Choose: ").strip().lower()
                 if typed == "q":
@@ -1475,6 +1486,7 @@ class _Screen:
             return
         kind, *rest = actions[picked]
         if kind == "local":
+            self.notes = []  # a hosted notice no longer describes what would run
             name, tools = rest
             if not tools:
                 self._say(f"{name} does not report tool support, so it cannot be chosen.", plan.keys)
@@ -2123,7 +2135,10 @@ class _Screen:
             self.said, self.status, self.dialog = False, status, []
             if self.arrows and (kind == "menu" or n == 6):
                 self.start = lambda status=status: [
-                    *self._top(status), *self._main_rows(), *self._footer(submenu=False), ("", "", False)]
+                    *self._top(status), *self._said(self.notes), *self._main_rows(),
+                    *self._footer(submenu=False), ("", "", False)]
+            elif self.arrows:
+                self.answer = []
             try:
                 if kind == "status":
                     if n in (4, 5):
@@ -2150,6 +2165,7 @@ class _Screen:
                 if self.said:  # the next menu goes under what was said
                     print()
             else:
+                self.notes, self.answer = self.answer or self.notes, None
                 self._finish()
 
     def _finish(self) -> None:
