@@ -723,7 +723,7 @@ def resolve(session: Session, environ: dict) -> Plan:
             values = cli.read_env_file(path)
         except cli.CliError as e:  # names the path and line only
             problem, path = str(e), None
-    base = {**values, **environ}
+    base = cli.with_cases_dir(values, environ)
     hosted = (session.provider or base.get("SNITCH_PROVIDER", "ollama")) == HOSTED
     chosen = {"SNITCH_PROVIDER": session.provider, "SNITCH_MODEL": session.model,
               "SNITCH_AGENT_FILE": session.agent_file, "SNITCH_SEED": session.seed,
@@ -871,6 +871,7 @@ class Status:
     items: list[str]
     hint: str
     ready: bool
+    deferred: bool = False  # only the provider is not ready: a run says so at its confirmation
 
 
 def _side_by_side(*checks) -> list:
@@ -960,14 +961,15 @@ def check_status(plan: Plan, fetch) -> Status:
             or ollama_hint or model_hint or target_hint or note
             or ("No .env file here; using the environment." if plan.dotenv == "MISSING" else ""))
     reachable = hosted or remote or (ollama, model) == ("OK", "OK")
-    ready = not plan.outside and settings is not None and target != "MISSING" and reachable
+    configured = not plan.outside and settings is not None and target != "MISSING"
     items = [f"Provider: {'Hosted' if hosted else 'Ollama'} {ollama}",
              " ".join(filter(None, ("Model:", name, model))),
              " ".join(filter(None, ("Target:", identifier, target))),
              f"Env: {plan.dotenv}",
              *_run_items(settings),
              "Reports: UNKNOWN" if count is None else f"Reports: {count} found"]
-    return Status([_hide(i, plan.keys) for i in items], _hide(hint, plan.keys), ready)
+    return Status([_hide(i, plan.keys) for i in items], _hide(hint, plan.keys), configured and reachable,
+                  configured and not reachable)
 
 
 def _run_items(settings: Settings | None) -> list[str]:
@@ -1055,6 +1057,17 @@ def _no_yaml(folder: str) -> str:
     return f"No .yaml files in {folder} or its subfolders."
 
 
+def _set_entry(name: str, cases_dir: str) -> str:
+    """A set in the attack cases menu, with its number of cases."""
+    try:
+        n = len(cli.load_attack_set(name, cases_dir))
+        count = f"{n} case{'' if n == 1 else 's'}"
+    except (CaseFileError, OSError):  # choosing it says why
+        count = "cannot be loaded"
+    note = "built-in placeholders, " if name == case_sets.BUILT_IN else ""
+    return f"{name} ({note}{count})"
+
+
 def _why_not_second(first, folder: str | None, cases_dir: str = "") -> str:
     """Why the defended run of a pair must not follow this undefended one; "" when it may."""
     if first is None:
@@ -1139,6 +1152,7 @@ class _Screen:
         self.follow = None  # the first row shown while following; None: the last rows
         self.start = None  # during a main menu action: the start screen it was chosen on
         self.board, self.split = None, None  # a run screen, and how much of `fresh` stands above it
+        self.brief = False  # the action's message is kept without a copy of the start screen
         self.restore = None  # undoes the terminal input mode while the mouse is on
         self.status = None
         self.menu = MENU
@@ -1382,8 +1396,9 @@ class _Screen:
     def _main_choice(self, status: Status):
         """("menu", line), ("status", item's place) or None to quit."""
         while True:
-            self._draw([*self._main_rows(), *self._footer(submenu=False)], top=self._top(status),
-                       text=self.fresh)
+            brief, self.brief = self.brief and not self.arrows, False  # typed: the menu alone
+            self._draw([*self._main_rows(), *self._footer(submenu=False)], head=not brief,
+                       top=() if brief else self._top(status), text=self.fresh)
             if not self.arrows:
                 typed = self.io.ask("Choose: ").strip().lower()
                 if typed == "q":
@@ -1632,31 +1647,32 @@ class _Screen:
     def _attacks(self, status: Status, keys, cases_dir: str = ""):
         """(words for the card, extra arguments, cases, set name or folder; None for demo) or None."""
         while True:
-            try:
-                names = list(case_sets.local_sets(cases_dir))  # sets.yaml order, then alphabetical
+            try:  # sets.yaml order, or without that file the folders
+                names = list(case_sets.local_sets(cases_dir, named_only=True))
             except CaseFileError as e:
                 self._tell(f"Cannot use the local case sets: {str(e).rstrip('.')}.", keys)
                 names = []
+            names = names or [case_sets.BUILT_IN]  # demo is offered only when there is no local set
             recent = self.session.recent
-            entries = ["demo (built-in placeholders)", *names]
+            entries = [_set_entry(name, cases_dir) for name in names]
             if recent:
                 entries.append(_hide(f"Recent: {Path(recent[0]).name} ({recent[1]} cases)", keys))
             entries += ["Another folder (path)", "Back"]
-            picked = self._menu(["Attack cases"], entries, status, at=1 if names else 0)
+            picked = self._menu(["Attack cases"], entries, status)
             if picked is None or picked == len(entries) - 1:
                 return None
-            if picked == 0:
-                cases = cli.load_attack_set("demo")
-                return f"{len(cases)}, shipped examples", [], cases, None
-            if picked <= len(names):
+            if picked < len(names):
+                name = names[picked]
+                if name == case_sets.BUILT_IN:
+                    cases = cli.load_attack_set(name)
+                    return f"{len(cases)}, shipped examples", [], cases, None
                 try:
-                    cases = cli.load_attack_set(names[picked - 1], cases_dir)
+                    cases = cli.load_attack_set(name, cases_dir)
                 except (CaseFileError, OSError) as e:
-                    self._tell(f"Cannot use set {names[picked - 1]}: {str(e).rstrip('.')}.", keys)
+                    self._tell(f"Cannot use set {name}: {str(e).rstrip('.')}.", keys)
                     continue
-                return f"{len(cases)}, {names[picked - 1]}", ["--attacks", names[picked - 1]], cases, \
-                    names[picked - 1]
-            if recent and picked == len(names) + 1:
+                return f"{len(cases)}, {name}", ["--attacks", name], cases, name
+            if recent and picked == len(names):
                 loaded = self._load_cases(recent[0], keys)
             else:
                 loaded = self._typed_cases(keys)
@@ -1695,7 +1711,7 @@ class _Screen:
         if plan.refusal and not plan.outside:
             self._say(f"Not started: {plan.refusal}", plan.keys)
             return
-        if not status.ready:
+        if not status.ready and not status.deferred:
             self._say(f"Not ready: {status.hint}")
             return
         picked = self._choose_run(status, plan)
@@ -1729,6 +1745,13 @@ class _Screen:
             self._say(command)
             self._say("Not started: the Ollama address is not this machine. Run the command yourself.")
             return
+        if not status.ready:  # the provider was not: ask again here, it may have been started since
+            now = check_status(plan, self.fetch)
+            if not now.ready:
+                self.brief = True
+                advice = "\nStart Ollama, or choose another provider with the left and right arrows"
+                self._say(f"Not ready: {now.hint}{advice if now.deferred else ''}", plan.keys)
+                return
         benign = load_benign_tasks(cli.shipped_folder("benign"))
         attempts = planned_attempts(attacks, benign, settings.repeats, kind)
         card = _card(settings, kind, words, cases, attempts, len(runs))
@@ -2186,13 +2209,16 @@ class _Screen:
         """A main menu action is over: if it said or showed anything, it joins the transcript with the
         start screen it was chosen on; if not, nothing is added."""
         shown = self.board is not None and self.board.shown
-        if self.said or shown:
+        if self.brief:  # the live start screen follows: only the message is kept
+            self._keep([*self._said(self.fresh), ("", "", False)])
+        elif self.said or shown:
             split = self.split if shown else len(self.fresh)
             self._keep([*self.start(), *self._said(self.fresh[:split])])
             if shown:
                 self.blocks.append(lru_cache(1)(self.board.frozen))
             self._keep([*self._said(self.fresh[split:]), ("", "", False)])
             self.notes = []
+        self.brief = False
         self.fresh, self.dialog = [], []
         self.start, self.board, self.split = None, None, None
 

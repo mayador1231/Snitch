@@ -146,6 +146,16 @@ def test_a_hosted_choice_prints_no_second_screen(tmp_path, capsys, hosted):  # n
     assert "Sent to api.example" in last and last.count(MENU_TITLE) == 1 and last.count(LOGO_TOP) == 1
 
 
+def test_a_not_ready_run_adds_only_its_message(capsys):
+    def unreachable(url, timeout, body=None):
+        raise OSError("connection refused")
+    r, _ = session(capsys, ["enter", "enter", "enter", "q"], fetch=unreachable)
+    last = "\n".join(screens(r.out)[-1])
+    assert last.count("Start Ollama, or choose another provider") == 1
+    assert last.count(MENU_TITLE) == 1 and last.count(LOGO_TOP) == 1
+    assert last.index("Not ready:") < last.index(MENU_TITLE) and "Ollama MISSING" in last
+
+
 def test_a_cancelled_action_adds_nothing(capsys):
     r, _ = session(capsys, ["enter", "q", "q"])
     assert screens(r.out)[-1] == screens(r.out)[0]

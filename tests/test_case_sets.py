@@ -1,11 +1,12 @@
 """Local attack case sets (SNITCH_CASES_DIR, discovery, sets.yaml). Synthetic folders only: the real
 attack wording is not in this repository and these tests never read it."""
+import os
 import re
 from pathlib import Path
 
 import pytest
 
-from snitch import case_sets, cli
+from snitch import case_sets, cli, start_screen
 from snitch.attacks import CaseFileError
 from snitch.config import ConfigError, Settings
 from snitch.models import Objective
@@ -148,30 +149,79 @@ def test_run_takes_a_local_set_name_and_reports_its_cases(tmp_path, capsys, monk
 
 
 # ---- the start screen menu ----
-def test_the_menu_offers_demo_the_local_sets_and_another_folder(tmp_path, capsys, root):
-    sets_yaml(root, "core: [attacks]\n")
+def offered(out):
+    """The entries of the (last) attack cases menu, as typed menus print them."""
+    block = out[out.rindex("Attack cases"):]
+    return re.findall(r"^\S? +\d+  (.+?)\s*$", block[:block.index("Back") + 4], re.M)
+
+
+def test_with_sets_yaml_the_menu_shows_only_its_sets_with_counts_and_no_demo(tmp_path, capsys, root):
+    sets_yaml(root, "core: [attacks]\ncore+o2: [attacks, attacks-o2]\nencoding: [attacks/encoding]\n")
     dotenv(tmp_path, SNITCH_CASES_DIR=root)
-    r = drive(capsys, *FULL, "1", "6", "q")
-    for n, name in enumerate(("demo (built-in placeholders)", "core", "attacks", "attacks-o2",
-                              "Another folder (path)", "Back"), 1):
-        assert f"{n}  {name}" in r.out, name
+    r = drive(capsys, *FULL, "1", "5", "q")
+    assert offered(r.out) == ["core (2 cases)", "core+o2 (3 cases)", "encoding (1 case)",
+                              "Another folder (path)", "Back"]
 
 
-def test_without_a_cases_dir_the_menu_is_demo_another_folder_back(capsys):
+def test_without_sets_yaml_the_menu_shows_the_folders_and_no_demo(tmp_path, capsys, root):
+    dotenv(tmp_path, SNITCH_CASES_DIR=root)
+    r = drive(capsys, *FULL, "1", "4", "q")
+    assert offered(r.out) == ["attacks (2 cases)", "attacks-o2 (1 case)", "Another folder (path)", "Back"]
+
+
+@pytest.mark.parametrize("local", ["none", "empty"])
+def test_without_a_local_set_the_menu_offers_demo(tmp_path, capsys, local):
+    if local == "empty":
+        (tmp_path / "nothing").mkdir()
+        dotenv(tmp_path, SNITCH_CASES_DIR=tmp_path / "nothing")
     r = drive(capsys, *FULL, "1", "3", "q")
-    assert "1  demo (built-in placeholders)" in r.out and "2  Another folder (path)" in r.out
-    assert "3  Back" in r.out
+    assert offered(r.out) == ["demo (built-in placeholders, 3 cases)", "Another folder (path)", "Back"]
 
 
-@pytest.mark.parametrize("pick,words,count", [("1", "3, shipped examples", 3), ("2", "2, core", 2),
-                                              ("3", "1, attacks-o2", 1)])
+@pytest.mark.parametrize("pick,words,count", [("1", "2, core", 2), ("2", "1, attacks-o2", 1)])
 def test_a_chosen_set_runs_and_the_command_names_it(tmp_path, capsys, root, pick, words, count):
     sets_yaml(root, "core: [attacks]\nattacks-o2: [attacks-o2]\n")
     dotenv(tmp_path, SNITCH_CASES_DIR=root)
     r = drive(capsys, *FULL, "1", pick, YES, "q")
     (s,) = saved(tmp_path)
     assert len(s.header.attack_ids) == count and f"Cases      {words}" in r.out
-    assert ("--attacks" in r.same_as()) == (pick != "1")
+    assert "--attacks" in r.same_as()
+
+
+# ---- where SNITCH_CASES_DIR comes from ----
+@pytest.mark.parametrize("real,chosen,here,expected", [
+    ("real", "chosen", "here", "real"),
+    (None, "chosen", "here", "chosen"),
+    (None, None, "here", "here"),
+    (None, "", "here", "here"),  # .env.example leaves the line empty
+    ("", "chosen", "here", ""),  # a real variable wins even when empty
+    (None, None, None, None),
+])
+def test_the_precedence_of_the_cases_dir(tmp_path, monkeypatch, real, chosen, here, expected):
+    monkeypatch.chdir(tmp_path)
+    if here is not None:
+        dotenv(tmp_path, SNITCH_CASES_DIR=here)
+    file_env = {} if chosen is None else {"SNITCH_CASES_DIR": chosen}
+    environ = {} if real is None else {"SNITCH_CASES_DIR": real}
+    assert cli.with_cases_dir(file_env, environ).get("SNITCH_CASES_DIR") == expected
+
+
+def test_an_unreadable_dotenv_does_not_stop_another_env_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_bytes(b"not a setting\n")
+    assert cli.with_cases_dir({"A": "1"}, {}) == {"A": "1"}
+
+
+def test_another_env_file_keeps_the_local_sets_in_the_menu_and_on_the_command_line(
+        tmp_path, capsys, monkeypatch, root):
+    from tests.test_cli import Targets, snitch  # noqa: PLC0415
+    dotenv(tmp_path, SNITCH_CASES_DIR=root)
+    other = dotenv(tmp_path, "other.env", SNITCH_REPEATS="1")
+    plan = start_screen.resolve(start_screen.Session(hosted_file=str(other)), dict(os.environ))
+    assert plan.settings.cases_dir == str(root)
+    monkeypatch.chdir(tmp_path)
+    assert snitch("run", "--mode", "vulnerable", "--env-file", str(other), "--attacks", "attacks-o2",
+                  "--out", "o", targets=Targets()) == 0
 
 
 def test_the_first_local_set_is_preselected_and_without_one_demo_is(tmp_path, capsys, root):

@@ -264,8 +264,34 @@ def test_a_missing_part_has_its_word_and_hint_and_blocks_the_run(tmp_path, capsy
     set_env(monkeypatch, changes)
     s = status(fetch)
     assert word in s.items and hint in s.hint and not s.ready
-    r = drive(capsys, "1", "q", fetch=fetch)
-    assert "Not ready:" in r.out and r.targets.made == [] and not (tmp_path / "reports").exists()
+    r = drive(capsys, *SMOKE, "q", fetch=fetch)
+    assert "Not ready:" in r.out and "Start this run?" not in r.out and r.targets.made == []
+    assert not (tmp_path / "reports").exists()
+
+
+START_OLLAMA = "Start Ollama, or choose another provider with the left and right arrows"
+
+
+def test_a_provider_that_is_not_ready_is_told_at_the_confirmation(tmp_path, capsys):
+    r = drive(capsys, *SMOKE, "q", fetch=unreachable)
+    before, after = r.out.split(START_OLLAMA)
+    assert "Attack cases" in before and "Not ready: Ollama does not answer" in before
+    assert "Start this run?" not in r.out and r.targets.made == [] and not (tmp_path / "reports").exists()
+    # the menu comes back without the logo and the status lines
+    assert "What do you want to do?" in after and LOGO[0] not in after and "Provider: Ollama" not in after
+
+
+def test_a_provider_started_during_the_choices_runs(capsys):
+    up = []
+
+    def fetch(url, timeout, body=None):
+        return (GOOD_FETCH if up else unreachable)(url, timeout, body)
+
+    def start():
+        up.append(True)
+        return "1"  # the shipped cases
+    r = drive(capsys, "1", "1", start, YES, "q", fetch=fetch)
+    assert "Not ready:" not in r.out and len(r.targets.made) == 1
 
 
 @pytest.mark.parametrize("source", ['AGENT_ID = "a" + "b"\n', "def f(:\n", "x = 1\n", 'AGENT_ID = " "\n',

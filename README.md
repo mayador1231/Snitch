@@ -238,8 +238,9 @@ Run these in your project folder (the clone itself works).
 Write your own cases for a system you own and pass them with `--attacks PATH`.
 
 **Local case sets (`SNITCH_CASES_DIR`).** Real attack wording is intentionally not in this repository. Keep
-it in a folder of your own, outside any public repository, and set `SNITCH_CASES_DIR` (in `.env` or as an
-environment variable) to that folder. Every direct subfolder that holds `*.yaml` case files is a set named
+it in a folder of your own, outside any public repository, and set `SNITCH_CASES_DIR` to that folder.
+It is read from a real environment variable first, then from the chosen env file, then from `.env` in the
+current folder, so a second env file (for a hosted provider) does not need to repeat it. Every direct subfolder that holds `*.yaml` case files is a set named
 after the folder (`.git` and folders without case files are ignored), so `--attacks attacks` or the Run
 menu picks it by name. An optional `sets.yaml` in that folder names sets made of several folders:
 
@@ -251,10 +252,10 @@ encoding: [attacks/encoding]
 
 A set loads the case files of all its folders as one set (positive controls come from the folders that
 have them). A name in `sets.yaml` wins over a folder of the same name; a missing folder, a repeated name or
-a case id used by two folders is an error. `demo` (the placeholders) is always there and is still the
-default for `snitch run`. In the Run menu the first set in `sets.yaml` (else the first folder, in
-alphabetical order) is preselected when a cases folder is set; otherwise `demo` is. A path or a set name
-that is also a folder name means the set: write `.\name` for the folder.
+a case id used by two folders is an error. `demo` (the placeholders) is still the default for `snitch run`
+and `--attacks demo` always works. The Run menu shows the sets of `sets.yaml` only (without that file, every
+folder) with their number of cases, preselects the first one, and offers `demo` only when there is no local
+set. A path or a set name that is also a folder name means the set: write `.\name` for the folder.
 
 Typing `snitch` alone in a terminal opens a start screen: two status lines, then a menu to run an
 evaluation, compare two reports or open the dashboard of your latest run. The status lines also let you pick the model,
