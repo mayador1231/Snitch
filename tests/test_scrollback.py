@@ -3,7 +3,7 @@ import re
 
 import pytest
 
-from snitch import cli, start_screen
+from snitch import cli, run_screen, start_screen
 from tests.terminal import RESTORE, frames, snapshots, ups
 from tests.test_cli import GOOD_FETCH, clean_env
 from tests.test_start_screen import HTargets, drive, make_io
@@ -127,3 +127,33 @@ def test_a_typed_line_is_erased_with_the_live_area(capsys):
     last = frames(r.out)[-1]
     assert "Seed: 7" in last and last.count("What do you want to do?") == 1
     assert last.count("Env:") == 1
+
+
+@pytest.mark.parametrize("height", [8, 9, 10, 12, 14, 16])
+def test_a_shrunk_window_never_parts_the_card_from_the_yes(capsys, height):
+    now = [40]
+
+    def shrink():
+        now[0] = height
+        return "down"
+    r = drive(capsys, keys=[*RUN, shrink, "up", "q", "q"], height=lambda: now[0])
+    seen = [f.split("\n")[-(height - 1):] for f in frames(r.out) if "Yes, start the run" in f]
+    assert len(seen) > 1 and r.targets.made == []
+    for window in seen[1:]:  # after the shrink: the end of the card is in view above the answer
+        yes = next(i for i, row in enumerate(window) if "Yes, start the run" in row)
+        above = "\n".join(window[:yes])
+        assert yes >= 3 and "Duration" in above, window
+
+
+def test_ctrl_z_at_a_prompt_leaves_nothing_of_the_live_area(capsys):
+    def ctrl_z():
+        print("Attack cases folder (Enter = Back): ^Z")  # what the console echoes
+        raise EOFError
+    r = drive(capsys, ctrl_z, keys=[*RUN[:3], "enter", "2", "enter"])
+    assert r.ask.prompts and r.code == 0 and "Provider:" not in scrollback(r.out)
+
+
+def test_wide_characters_are_cut_before_they_wrap():
+    screen = start_screen._Screen(make_io(keys=[])[0], GOOD_FETCH, None, None)
+    (row,) = screen._rows_of([("漢" * 30, "漢" * 30, False)], 40)
+    assert run_screen.cells(re.sub("\x1b\\[[0-9;]*m", "", row)) <= 39

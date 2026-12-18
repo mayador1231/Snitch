@@ -1169,7 +1169,9 @@ class _Screen:
             if bold is None:
                 out += _wrapped(line, width)
                 continue
-            line, dim = line[:width], dim[:max(width - len(line), 0)]
+            # cut by cells: a wide character must not wrap the row
+            cut = views._cut([(line, None, None), (dim, None, None)], width)
+            line, dim = cut[0][0], cut[1][0] if len(cut) > 1 else ""
             line = f"\x1b[1m{line}\x1b[0m" if bold else line
             out.append(line + (f"\x1b[2m{dim}\x1b[0m" if dim else ""))
         return out
@@ -1262,6 +1264,8 @@ class _Screen:
                 self.long = said
                 done += self._under_start(self._rows_of(self._said(said), width))
             live = [*status, *body]
+            if must and len(self._rows_of(live, width)) + 3 >= height:
+                live = body  # the printed card ends right above the answer, never off the window
         if not self.too_small and len(self._rows_of(live, width)) >= height:
             live = body  # the status lines give way to the choices, which are never cut
         self._paint(self._rows_of(live, width), done)
@@ -1302,7 +1306,11 @@ class _Screen:
         if not self.arrows:
             return self.io.ask(prompt)
         self._draw([], top=self._top(self.status))
-        answer = self.io.ask(prompt)
+        try:
+            answer = self.io.ask(prompt)
+        except EOFError:  # Ctrl+Z Enter: the line is ended and has to be erased as well
+            self.drawn.append(views.cells(prompt))
+            raise
         self.drawn.append(views.cells(prompt + answer))  # the typed line is erased with the live area
         return answer
 
