@@ -392,7 +392,7 @@ def test_the_screen(capsys, tmp_path, monkeypatch):
                    "› 1  Run an evaluation     chosen model · rough duration · asks first\n"
                    "  2  Compare two reports   before / after\n"
                    "  3  Open the dashboard    latest run\n"
-                   "  4  Probes                agent file · D4 to D6 · no model\n"
+                   "  4  Probes                tools, memory, sessions · no model · O4 to O6\n"
                    "  5  Help\n"
                    "  6  Quit\n"
                    "\n"
@@ -802,7 +802,7 @@ def test_the_dashboard_is_written_from_the_picked_report(tmp_path, capsys, monke
     assert r.same_as().startswith("Same as: snitch view reports") and "Dashboard written:" in r.out
 
 
-@pytest.mark.parametrize("choice", [("2", "1"), ("2", "2"), ("3", "1"), ("3", "2")])
+@pytest.mark.parametrize("choice", [("2", "1"), ("2", "2"), ("3", "1", "1"), ("3", "1", "2")])
 def test_no_reports_runs_nothing(tmp_path, capsys, choice):
     r = drive(capsys, *choice, "q")
     assert "No reports yet. Run an evaluation first." in r.out and not (tmp_path / "reports").exists()
@@ -1556,7 +1556,7 @@ def test_a_smoke_check_says_it_uses_one_repeat(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("item,title", [(("up", "right"), "Keep 0"), (("up", "right", "right"), "Keep 0"),
-                                        (("up", "left"), "Latest run")])
+                                        (("up", "left"), "One run")])
 def test_enter_on_a_second_row_item_acts(capsys, item, title):
     r = drive(capsys, keys=[*item, "enter", "q", "q"])
     assert title in r.out

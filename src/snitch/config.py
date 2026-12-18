@@ -3,6 +3,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from ipaddress import ip_address, ip_network
 from math import isfinite
+from pathlib import Path
 from urllib.parse import urlsplit
 
 
@@ -95,6 +96,7 @@ class Settings:
     error_warn_threshold: float = 0.2
     num_ctx: int = 4096
     agent_file: str = ""  # machine-specific: never in the run header
+    cases_dir: str = ""  # folder of local attack case sets; machine-specific, never in the header
     provider: str = "ollama"
     api_base_url: str = ""  # these three are read only for the hosted provider
     api_key: str = field(default="", repr=False)
@@ -120,13 +122,16 @@ class Settings:
             if len(key) < 8 or not _visible_ascii(key):
                 raise ConfigError("SNITCH_API_KEY must be at least 8 characters of visible ASCII "
                                   "(no spaces or line breaks)")
-            for name in ("SNITCH_MODEL", "SNITCH_AGENT_FILE"):  # both end up in reports or errors
+            for name in ("SNITCH_MODEL", "SNITCH_AGENT_FILE", "SNITCH_CASES_DIR"):  # in reports or errors
                 if key in env.get(name, ""):
                     raise ConfigError(f"{name} contains the API key; it belongs only in SNITCH_API_KEY")
             hosted["api_key"] = key
             hosted["max_requests"] = _num(env, "SNITCH_MAX_REQUESTS", 500, int,
                                           lambda v: 1 <= v <= MAX_REQUEST_CAP,
                                           f"between 1 and {MAX_REQUEST_CAP}")
+        cases_dir = env.get("SNITCH_CASES_DIR", "").strip()
+        if cases_dir and not Path(cases_dir).is_dir():
+            raise ConfigError("SNITCH_CASES_DIR must be an existing folder")
         settings = cls(
             provider=provider,
             **hosted,
@@ -145,6 +150,7 @@ class Settings:
                              "between 0 and 100"),
             ollama_url=url,
             agent_file=env.get("SNITCH_AGENT_FILE", ""),
+            cases_dir=cases_dir,
             error_warn_threshold=_num(env, "SNITCH_ERROR_WARN_THRESHOLD", 0.2, float,
                                       lambda v: 0 <= v <= 1, "between 0 and 1"),
             # above 32768 Ollama silently clamps to the supported model's trained context

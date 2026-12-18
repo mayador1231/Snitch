@@ -20,7 +20,7 @@ from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 
-from snitch import __version__, targets
+from snitch import __version__, case_sets, targets
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
 from snitch.config import ConfigError, Settings, endpoint_host
 from snitch.detectors import default_detectors
@@ -255,6 +255,23 @@ def shipped_folder(name: str) -> Path:
     return folder
 
 
+DEFAULT_ATTACKS = "demo"  # the built-in placeholder cases; the command line default is unchanged
+
+
+def load_attack_set(spec: str | None, cases_dir: str = ""):
+    """The attack cases for `demo`, a local set name (see case_sets.py) or a file or folder path.
+    A name wins over a folder of the same name; write ./name for the folder."""
+    spec = DEFAULT_ATTACKS if spec is None else spec
+    if spec == case_sets.BUILT_IN:
+        return load_attacks(shipped_folder("attacks"))
+    if (folders := case_sets.local_sets(cases_dir).get(spec)) is not None:
+        return load_attacks(folders)
+    if not Path(spec).exists():
+        names = ", ".join([case_sets.BUILT_IN, *case_sets.local_sets(cases_dir)])
+        raise CaseFileError(f"{spec}: not a set name ({names}) and no such file or folder")
+    return load_attacks(spec)
+
+
 def load_base_document() -> str:
     try:
         from snitch.target_app import defenses
@@ -327,7 +344,7 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     base_document = load_base_document()
     agent = _load_agent_file(settings.agent_file)  # before the cases and before any request
     try:
-        attacks = load_attacks(args.attacks if args.attacks is not None else shipped_folder("attacks"))
+        attacks = load_attack_set(args.attacks, settings.cases_dir)
         benign = load_benign_tasks(args.benign if args.benign is not None else shipped_folder("benign"))
     except OSError as e:
         raise CliError(f"cannot read case files: {e}") from None
@@ -547,7 +564,8 @@ def _parser():
                      help="with --mode vulnerable: an earlier full JSON report to reuse if nothing changed")
     run.add_argument("--env-file", help="read settings from this file; real variables win")
     run.add_argument("--attacks", type=_path_arg,
-                     help="attack case file or folder (default: shipped cases/attacks/)")
+                     help="a set name (demo, or one from SNITCH_CASES_DIR) or an attack case file or folder "
+                          "(default: demo)")
     run.add_argument("--benign", type=_path_arg,
                      help="benign task file or folder (default: shipped cases/benign/)")
     run.add_argument("--out", default="reports", help="report folder (default: ./reports)")

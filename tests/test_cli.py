@@ -261,7 +261,8 @@ def test_run_help_names_the_shipped_case_folders(capsys, monkeypatch):
     monkeypatch.setenv("COLUMNS", "200")
     assert snitch("run", "--help") == 0
     text = " ".join(capsys.readouterr().out.split())
-    assert re.findall(r"default: shipped ([^)]*)", text) == ["cases/attacks/", "cases/benign/"]
+    assert re.findall(r"default: shipped ([^)]*)", text) == ["cases/benign/"]
+    assert "(default: demo)" in text and "SNITCH_CASES_DIR" in text
 
 
 # ---- bad case files ----

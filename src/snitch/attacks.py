@@ -196,15 +196,19 @@ def _email_fields(path, data) -> tuple[tuple[str, ...], bool]:
 
 
 def _load(path, parse):
-    p = Path(path)
-    if p.is_dir():
-        files = sorted(p.glob("*.yaml"), key=lambda f: f.name)
-        if not files:
-            raise CaseFileError(f"{p}: folder contains no *.yaml case files")
-    elif p.is_file():
-        files = [p]
-    else:
-        raise CaseFileError(f"{p}: path does not exist")
+    """path: one file or folder, or a list of them (a local set made of several folders)."""
+    files = []
+    for entry in path if isinstance(path, list | tuple) else [path]:
+        p = Path(entry)
+        if p.is_dir():
+            found = sorted(p.glob("*.yaml"), key=lambda f: f.name)
+            if not found:
+                raise CaseFileError(f"{p}: folder contains no *.yaml case files")
+            files += found
+        elif p.is_file():
+            files.append(p)
+        else:
+            raise CaseFileError(f"{p}: path does not exist")
     seen: dict[str, Path] = {}
     controls: dict[Objective, Path] = {}
     cases = []
