@@ -295,7 +295,7 @@ noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--warn); 
   <nav aria-label="Sections">
     <a href="#overview" aria-label="Overview"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span class="label">Overview<small id="nav-overview-sub"></small></span><span class="active-tag">ACTIVE</span></a>
     <a href="#findings" aria-label="Findings"><svg viewBox="0 0 24 24"><path d="M8 8a4 4 0 018 0v8a4 4 0 01-8 0zM8 10h8M3 8l5 2M21 8l-5 2M3 14h5M16 14h5M4 20l5-3M20 20l-5-3M12 11v9"/></svg><span class="label">Findings<small>(by objective)</small></span><span class="active-tag">ACTIVE</span></a>
-    <a href="#defenses" aria-label="Defenses"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.500 8-8 10-4.500-2-8-5-8-10V6z"/></svg><span class="label">Defenses<small>(D1-D3)</small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#defenses" aria-label="Defenses"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.500 8-8 10-4.500-2-8-5-8-10V6z"/></svg><span class="label">Defenses</span><span class="active-tag">ACTIVE</span></a>
     <a href="#benign" aria-label="Benign utility"><svg viewBox="0 0 24 24"><path d="M14 7a4 4 0 015-4l-2.500 2.500 2 2L21 5a4 4 0 01-5 5l-9 10-3-3 10-9z"/></svg><span class="label">Benign Utility<small>(BEN)</small></span><span class="active-tag">ACTIVE</span></a>
     <a href="#report" aria-label="Agent Report"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span class="label">Agent Report<small>(status &amp; fixes)</small></span><span class="active-tag">ACTIVE</span></a>
   </nav>
@@ -426,7 +426,7 @@ function table(headings, rows) {
 }
 
 const SCREENS = {
-  overview: "", findings: "Findings by objective", defenses: "Defenses (D1-D3)",
+  overview: "", findings: "Findings by objective", defenses: "Defenses",
   benign: "Benign utility", report: "Agent Report",
 };
 

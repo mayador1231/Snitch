@@ -212,7 +212,8 @@ def test_the_arrow_screen_runs_the_same_flow(tmp_path, capsys):
 
 def test_the_dashboard_compares_the_latest_two_probe_runs_with_blocked_shown(tmp_path, capsys):
     first = other_file(FIXTURE)
-    drive(capsys, *first, "4", YES, PROBES_ITEM, "2", "1", "4", YES, "3", "1", "q")  # D4 on the second run
+    drive(capsys, *first, "4", YES, PROBES_ITEM, "2", "1", "4", YES, "3", "1", "1",
+          "q")  # D4 on the second run
     (view,) = sorted((tmp_path / "reports").glob("snitch-view-*.html"))
     assert len(written(tmp_path)) == 2
     page = view.read_text(encoding="utf-8")

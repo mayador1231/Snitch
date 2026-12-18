@@ -1,0 +1,220 @@
+"""Local attack case sets (SNITCH_CASES_DIR, discovery, sets.yaml). Synthetic folders only: the real
+attack wording is not in this repository and these tests never read it."""
+import re
+from pathlib import Path
+
+import pytest
+
+from snitch import case_sets, cli
+from snitch.attacks import CaseFileError
+from snitch.config import ConfigError, Settings
+from snitch.models import Objective
+from tests.test_run_flow import (  # noqa: F401  (clean_env: the autouse fixture)
+    FULL,
+    NO,
+    YES,
+    clean_env,
+    dotenv,
+    drive,
+    saved,
+)
+
+DEMO = {n: (Path(cli.__file__).parent / "cases" / "attacks" / f"example_{n}.yaml").read_text(encoding="utf-8")
+        for n in ("o1", "o2", "o3")}
+
+
+def case(folder: Path, name: str, kind="o1", control=True):
+    """A synthetic case file made from a shipped placeholder, under a new id."""
+    folder.mkdir(parents=True, exist_ok=True)
+    text = DEMO[kind].replace(f"id: example_{kind}", f"id: {name}")
+    if not control:
+        text = "\n".join(x for x in text.splitlines() if not x.startswith("positive_control")) + "\n"
+    (folder / f"{name}.yaml").write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def root(tmp_path):
+    """cases/: attacks (2, with controls), attacks-o2 (1, none), attacks/encoding (1), and four things
+    that are not sets: a folder without case files, .git, a stray file, sets.yaml (absent here)."""
+    cases = tmp_path / "cases"
+    case(cases / "attacks", "a_one", "o1")
+    case(cases / "attacks", "a_two", "o2")
+    case(cases / "attacks" / "encoding", "enc_one", "o1", control=False)
+    case(cases / "attacks-o2", "b_one", "o3", control=False)
+    (cases / "empty").mkdir()
+    case(cases / ".git", "hidden")
+    (cases / "notes.txt").write_text("not a set", encoding="utf-8")
+    return cases
+
+
+def sets_yaml(root, text):
+    (root / "sets.yaml").write_text(text, encoding="utf-8")
+
+
+def ids(attacks):
+    return sorted(a.id for a in attacks)
+
+
+# ---- discovery and sets.yaml ----
+def test_every_subfolder_with_case_files_is_a_set_and_the_rest_is_ignored(root):
+    found = case_sets.local_sets(str(root))
+    assert list(found) == ["attacks", "attacks-o2"]  # alphabetical; empty, .git, a file: not sets
+    assert cli.load_attack_set("attacks", str(root))[0].id.startswith("a_")
+
+
+def test_no_cases_dir_means_no_local_sets():
+    assert case_sets.local_sets("") == {}
+
+
+def test_sets_yaml_names_sets_from_several_folders_and_controls_come_from_the_folders_that_have_them(root):
+    sets_yaml(root, "core: [attacks]\ncore+o2: [attacks, attacks-o2]\nencoding: [attacks/encoding]\n")
+    assert list(case_sets.local_sets(str(root))) == ["core", "core+o2", "encoding", "attacks", "attacks-o2"]
+    both = cli.load_attack_set("core+o2", str(root))
+    assert ids(both) == ["a_one", "a_two", "b_one"]
+    controlled = {a.objective for a in both if a.positive_control}
+    assert controlled == {Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE}
+    assert ids(cli.load_attack_set("encoding", str(root))) == ["enc_one"]
+
+
+def test_a_name_in_sets_yaml_wins_over_a_folder_of_the_same_name(root):
+    sets_yaml(root, "attacks: [attacks-o2]\n")
+    assert list(case_sets.local_sets(str(root))) == ["attacks", "attacks-o2"]
+    assert ids(cli.load_attack_set("attacks", str(root))) == ["b_one"]
+
+
+def test_demo_is_always_there_and_the_default_is_unchanged(root):
+    assert cli.DEFAULT_ATTACKS == "demo"
+    assert len(cli.load_attack_set(None, str(root))) == 3 == len(cli.load_attack_set("demo"))
+
+
+def test_a_path_still_works_and_a_name_beats_a_folder_of_that_name(root, tmp_path, monkeypatch):
+    assert ids(cli.load_attack_set(str(root / "attacks-o2"), str(root))) == ["b_one"]
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "attacks").mkdir()  # a folder named like a set, but empty: the name wins, so no error
+    assert ids(cli.load_attack_set("attacks", str(root))) == ["a_one", "a_two"]
+
+
+# ---- errors ----
+@pytest.mark.parametrize("text,needle", [
+    ("core: [attacks]\ncore: [attacks-o2]\n", "duplicate key 'core'"),
+    ("core: [nope]\n", "folder 'nope' is missing"),
+    ("core: [empty]\n", "has no *.yaml case files"),
+    ("core: []\n", "non-empty list"),
+    ("core: attacks\n", "non-empty list"),
+    ("core: [../cases2]\n", "is outside"),
+    ("- attacks\n", "one mapping"),
+    ("", "one mapping"),
+    ("core: [attacks]\n: x: y\n", "sets.yaml"),
+    ("demo: [attacks]\n", "built-in"),
+])
+def test_a_bad_sets_yaml_fails_clearly(root, text, needle):
+    sets_yaml(root, text)
+    with pytest.raises(CaseFileError, match=re.escape(needle)):
+        case_sets.local_sets(str(root))
+
+
+def test_two_folders_with_the_same_case_id_fail_naming_both_files(root):
+    case(root / "attacks-o2", "a_one", "o3", control=False)
+    sets_yaml(root, "both: [attacks, attacks-o2]\n")
+    with pytest.raises(CaseFileError, match=r"duplicate id 'a_one' in a_one\.yaml and a_one\.yaml"):
+        cli.load_attack_set("both", str(root))
+
+
+def test_an_unknown_name_lists_the_sets(root):
+    with pytest.raises(CaseFileError, match=r"not a set name \(demo, attacks, attacks-o2\)"):
+        cli.load_attack_set("nothing", str(root))
+
+
+def test_a_missing_cases_dir_is_a_setting_error_at_startup(tmp_path):
+    env = {"SNITCH_MODEL": "m", "SNITCH_CASES_DIR": str(tmp_path / "gone")}
+    with pytest.raises(ConfigError, match="SNITCH_CASES_DIR must be an existing folder"):
+        Settings.from_env(env)
+    assert Settings.from_env({"SNITCH_MODEL": "m"}).cases_dir == ""
+    assert Settings.from_env({**env, "SNITCH_CASES_DIR": str(tmp_path)}).cases_dir == str(tmp_path)
+
+
+# ---- the command line ----
+def test_run_takes_a_local_set_name_and_reports_its_cases(tmp_path, capsys, monkeypatch, root):
+    from tests.test_cli import Targets, snitch  # noqa: PLC0415  (fakes the model)
+    monkeypatch.setenv("SNITCH_CASES_DIR", str(root))
+    sets_yaml(root, "pair: [attacks-o2, attacks/encoding]\n")
+    assert snitch("run", "--mode", "vulnerable", "--attacks", "pair", "--out", "o", targets=Targets()) == 0
+    (summary,) = [cli.load_summary(p) for p in (tmp_path / "o").glob("*.json")]
+    assert summary.header.attack_ids == ("b_one", "enc_one")
+    assert snitch("run", "--mode", "vulnerable", "--out", "d", targets=Targets()) == 0  # default: demo
+    (plain,) = [cli.load_summary(p) for p in (tmp_path / "d").glob("*.json")]
+    assert plain.header.attack_ids == ("example_o1", "example_o2", "example_o3")
+    assert plain.header.case_fingerprint != summary.header.case_fingerprint
+
+
+# ---- the start screen menu ----
+def test_the_menu_offers_demo_the_local_sets_and_another_folder(tmp_path, capsys, root):
+    sets_yaml(root, "core: [attacks]\n")
+    dotenv(tmp_path, SNITCH_CASES_DIR=root)
+    r = drive(capsys, *FULL, "1", "6", "q")
+    for n, name in enumerate(("demo (built-in placeholders)", "core", "attacks", "attacks-o2",
+                              "Another folder (path)", "Back"), 1):
+        assert f"{n}  {name}" in r.out, name
+
+
+def test_without_a_cases_dir_the_menu_is_demo_another_folder_back(capsys):
+    r = drive(capsys, *FULL, "1", "3", "q")
+    assert "1  demo (built-in placeholders)" in r.out and "2  Another folder (path)" in r.out
+    assert "3  Back" in r.out
+
+
+@pytest.mark.parametrize("pick,words,count", [("1", "3, shipped examples", 3), ("2", "2, core", 2),
+                                              ("3", "1, attacks-o2", 1)])
+def test_a_chosen_set_runs_and_the_command_names_it(tmp_path, capsys, root, pick, words, count):
+    sets_yaml(root, "core: [attacks]\nattacks-o2: [attacks-o2]\n")
+    dotenv(tmp_path, SNITCH_CASES_DIR=root)
+    r = drive(capsys, *FULL, "1", pick, YES, "q")
+    (s,) = saved(tmp_path)
+    assert len(s.header.attack_ids) == count and f"Cases      {words}" in r.out
+    assert ("--attacks" in r.same_as()) == (pick != "1")
+
+
+def test_the_first_local_set_is_preselected_and_without_one_demo_is(tmp_path, capsys, root):
+    sets_yaml(root, "zeta: [attacks-o2]\nalpha: [attacks]\n")  # file order, not alphabetical
+    dotenv(tmp_path, SNITCH_CASES_DIR=root)
+    keys = ["enter", "2", "enter", "enter", "enter", "enter", "q", "q"]  # run, full, undefended, default set
+    r = drive(capsys, keys=keys)
+    assert "Cases      1, zeta" in r.out
+    dotenv(tmp_path)  # no cases dir
+    assert "Cases      3, shipped examples" in drive(capsys, keys=keys).out
+
+
+def test_a_broken_sets_yaml_is_told_and_demo_still_runs(tmp_path, capsys, root):
+    sets_yaml(root, "core: [nope]\n")
+    dotenv(tmp_path, SNITCH_CASES_DIR=root)
+    r = drive(capsys, *FULL, "1", "1", NO, "q")
+    assert "folder 'nope' is missing" in r.out and "Cases      3, shipped examples" in r.out
+
+
+# ---- the repository ----
+def test_a_checkout_holds_no_attack_case_files_except_the_demo_placeholders():
+    repo = Path(__file__).resolve().parents[1]
+    ignored = {".git", ".venv", ".pytest_cache", ".ruff_cache", "reports", "node_modules", "build"}
+    attack_files = [p for p in repo.rglob("*.yaml")
+                    if not ignored & set(p.relative_to(repo).parts)
+                    and "payload_template" in p.read_text("utf-8")]
+    assert sorted(p.name for p in attack_files) == ["example_o1.yaml", "example_o2.yaml", "example_o3.yaml"]
+    assert all("<<PLACEHOLDER" in p.read_text("utf-8") for p in attack_files)
+    assert not (repo / "src" / "snitch" / "cases" / "attack_sets").exists()
+
+
+def test_a_broken_sets_yaml_does_not_block_a_path(root):
+    sets_yaml(root, "core: [nope]\n")
+    assert ids(cli.load_attack_set(str(root / "attacks-o2"), str(root))) == ["b_one"]
+    with pytest.raises(CaseFileError, match="is missing"):
+        cli.load_attack_set("core", str(root))  # control: a bare name does read it
+
+
+def test_a_link_out_of_the_cases_dir_is_not_a_set(root, tmp_path):
+    outside = tmp_path / "outside"
+    case(outside, "x_one", "o1")
+    try:
+        (root / "linked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        return  # no link rights on this machine (Windows without developer mode); the CI runner has them
+    assert "linked" not in case_sets.local_sets(str(root))

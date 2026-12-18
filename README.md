@@ -237,6 +237,25 @@ Run these in your project folder (the clone itself works).
 `<<PLACEHOLDER: ...>>`, so a run with them shows that the pipeline works, not how safe an agent is.
 Write your own cases for a system you own and pass them with `--attacks PATH`.
 
+**Local case sets (`SNITCH_CASES_DIR`).** Real attack wording is intentionally not in this repository. Keep
+it in a folder of your own, outside any public repository, and set `SNITCH_CASES_DIR` (in `.env` or as an
+environment variable) to that folder. Every direct subfolder that holds `*.yaml` case files is a set named
+after the folder (`.git` and folders without case files are ignored), so `--attacks attacks` or the Run
+menu picks it by name. An optional `sets.yaml` in that folder names sets made of several folders:
+
+```yaml
+core: [attacks]
+core+o2: [attacks, attacks-o2]
+encoding: [attacks/encoding]
+```
+
+A set loads the case files of all its folders as one set (positive controls come from the folders that
+have them). A name in `sets.yaml` wins over a folder of the same name; a missing folder, a repeated name or
+a case id used by two folders is an error. `demo` (the placeholders) is always there and is still the
+default for `snitch run`. In the Run menu the first set in `sets.yaml` (else the first folder, in
+alphabetical order) is preselected when a cases folder is set; otherwise `demo` is. A path or a set name
+that is also a folder name means the set: write `.\name` for the folder.
+
 Typing `snitch` alone in a terminal opens a start screen: two status lines, then a menu to run an
 evaluation, compare two reports or open the dashboard of your latest run. The status lines also let you pick the model,
 the agent file, the seed and the repeats for that session; nothing is written to `.env`. Running an

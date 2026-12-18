@@ -295,7 +295,7 @@ def test_the_dashboard_still_opens_the_browser(capsys, monkeypatch):
     opened = []
     monkeypatch.setattr(cli.webbrowser, "open", opened.append)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    drive(capsys, keys=["3", "enter", "enter", "q"])
+    drive(capsys, keys=["3", "enter", "enter", "enter", "q"])
     assert len(opened) == 1
 
 
@@ -316,7 +316,7 @@ def no_browser(monkeypatch):
 
 def test_latest_after_a_pair_is_the_comparison(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
-    r = drive(capsys, *BOTH, YES, "3", "1", "q")
+    r = drive(capsys, *BOTH, YES, "3", "1", "1", "q")
     assert len(views(tmp_path)) == 1 and "No comparison:" not in r.out
     before, after = re.search(r"Same as: snitch view (\S+\.json) (\S+\.json)", r.out).groups()
     assert load_summary(before).header.defenses == () and load_summary(after).header.defenses
@@ -327,14 +327,14 @@ def test_latest_after_one_run_shows_it_alone(tmp_path, capsys, monkeypatch, run)
     no_browser(monkeypatch)
     assert cli.main(["run", "--mode", "vulnerable", "--out", "reports"], fetch=GOOD_FETCH,
                     make_target=HTargets(), sleep=lambda s: None) == 0  # an older one, not of this session
-    r = drive(capsys, *run, YES, "3", "1", "q")
+    r = drive(capsys, *run, YES, "3", "1", "1", "q")
     assert len(views(tmp_path)) == 1
     assert re.search(r"Same as: snitch view \S+\.json\n", r.out)
 
 
 def test_latest_after_a_smoke_check_is_the_smoke_check_alone(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
-    r = drive(capsys, *DEFENDED, YES, *SMOKE, YES, "3", "1", "q")
+    r = drive(capsys, *DEFENDED, YES, *SMOKE, YES, "3", "1", "1", "q")
     (shown,) = re.findall(r"Same as: snitch view (.+)\n", r.out)
     assert load_summary(shown).header.run_kind == "smoke" and "No comparison:" not in r.out
 
@@ -350,14 +350,14 @@ def test_a_narrowed_window_leaves_no_old_bar_behind():
 
 def test_two_of_a_kind_are_never_compared(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
-    r = drive(capsys, *UNDEFENDED, YES, *UNDEFENDED, YES, "3", "1", "q")
+    r = drive(capsys, *UNDEFENDED, YES, *UNDEFENDED, YES, "3", "1", "1", "q")
     assert len(views(tmp_path)) == 1 and re.search(r"Same as: snitch view \S+\.json\n", r.out)
 
 
 def test_reports_that_do_not_match_are_shown_alone_with_the_reason(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
     seed = ("1", "3", "3", "5", "1")  # run an evaluation, seed and repeats: type seed 5, keep repeats
-    r = drive(capsys, *UNDEFENDED, YES, *seed, "2", "2", "1", YES, "3", "1", "q")
+    r = drive(capsys, *UNDEFENDED, YES, *seed, "2", "2", "1", YES, "3", "1", "1", "q")
     assert len(views(tmp_path)) == 2
     assert re.search(r"No comparison: .*seed.*\. Showing each report on its own\.", r.out)
 
@@ -365,13 +365,13 @@ def test_reports_that_do_not_match_are_shown_alone_with_the_reason(tmp_path, cap
 def test_without_a_run_the_newest_two_in_the_folder_are_paired(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
     drive(capsys, *BOTH, YES, "q")
-    r = drive(capsys, "3", "1", "q")  # a new session
+    r = drive(capsys, "3", "1", "1", "q")  # a new session
     assert "No run in this session: showing the newest from the reports folder." in r.out
     assert re.search(r"Same as: snitch view \S+\.json \S+\.json", r.out)
 
 
 def test_latest_with_no_reports(tmp_path, capsys):
-    r = drive(capsys, "3", "1", "q")
+    r = drive(capsys, "3", "1", "1", "q")
     assert "No reports yet. Run an evaluation first." in r.out and not (tmp_path / "reports").exists()
 
 
@@ -379,7 +379,7 @@ def test_the_picker_is_a_table_without_paths(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
     drive(capsys, *BOTH, YES, "q")
     (tmp_path / "reports" / "broken.json").write_text("{}", encoding="utf-8")
-    r = drive(capsys, "3", "2", "q", "q")
+    r = drive(capsys, "3", "1", "2", "q", "q")
     table = r.out[r.out.index("Pick a report"):]
     table = table[:table.index("numbers jump")]
     assert re.search(r"Date and time +Mode +Model +Seed +Repeats", table)
@@ -582,5 +582,6 @@ def test_only_the_latest_path_error_stands_above_the_prompt(tmp_path, capsys):
         return give
     keys = ["enter", "2", "enter", "enter", "2", "enter", "q", "q"]  # full run, undefended, type a path
     drive(capsys, "first-bad", snap("second-bad"), snap(""), keys=keys)
-    assert "first-bad: " in seen[0]
-    assert "second-bad: " in seen[1] and "first-bad" not in seen[1]
+    assert "first-bad" in seen[0]
+    assert "second-bad" in seen[1] and "first-bad" not in seen[1]
+

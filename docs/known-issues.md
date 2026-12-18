@@ -15,6 +15,10 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 
 ## Command line (`src/snitch/cli.py`)
 
+- Local case sets (`src/snitch/case_sets.py`, `SNITCH_CASES_DIR`): the real attack wording is not in the repository. A set name beats a folder of the same name in `--attacks`. Acceptable: write `.\name` for the folder. A broken `sets.yaml` also fails `--attacks PATH`, because the sets are read first; fix or move the file.
+- The report does not record a set's name, only the case ids and the fingerprint, so `compare` refuses different sets but a report cannot say which set it used.
+- `.git` is the only folder skipped by name; any other folder with `*.yaml` files directly in it is a set, so keep other YAML out of the cases folder.
+
 - A user:password in the Ollama URL is hidden from messages but not supported, so preflight fails with the "Is it running?" message. Acceptable: the local Ollama server v0.1 targets needs no login, and it fails safe.
 - Preflight's render-only probe checks how the prompt is written, not which model it is or how it behaves: another model whose template writes both tools as JSON lines and a `<tool_call>` line passes, although only `qwen2.5-7b-jsonfix` is supported. The probe renders one short message, so it says nothing about long prompts or documents. It expects the tags on their own lines, so a working template that wrote them differently would be refused. The truncation probe that follows the render-only probe sends one over-long digit prompt: it checks that Ollama refuses an over-long prompt, not that a given document fits. Acceptable: the report header records the model tag and digest, and a refusal is loud.
 - The probe still accepts a tools section that also holds an extra tool or a garbled extra line: it only looks for each offered tool among the lines. Acceptable: it checks that the offered tools are written correctly, not that nothing else is there.

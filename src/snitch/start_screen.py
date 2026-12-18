@@ -20,7 +20,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from snitch import __version__, cli, stop
+from snitch import __version__, case_sets, cli, stop
 from snitch import run_screen as views
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
 from snitch.config import ConfigError, Settings, _loopback, endpoint_host
@@ -52,7 +52,7 @@ DIGITS = tuple("123456789")
 MENU = (("Run an evaluation", "chosen model · rough duration · asks first"),
         ("Compare two reports", "before / after"),
         ("Open the dashboard", "latest run"),
-        ("Probes", "agent file · D4 to D6 · no model"),
+        ("Probes", "tools, memory, sessions · no model · O4 to O6"),
         ("Help", ""),
         ("Quit", ""))
 STATUS_ROW = 3  # items on the first status line; the rest are on the second
@@ -774,6 +774,8 @@ def _pins(settings: Settings) -> dict:
         pins["SNITCH_MAX_REQUESTS"] = str(settings.max_requests)
     else:
         pins["SNITCH_OLLAMA_URL"] = settings.ollama_url
+    if settings.cases_dir:
+        pins["SNITCH_CASES_DIR"] = settings.cases_dir
     return pins
 
 
@@ -1053,14 +1055,14 @@ def _no_yaml(folder: str) -> str:
     return f"No .yaml files in {folder} or its subfolders."
 
 
-def _why_not_second(first, folder: str | None) -> str:
+def _why_not_second(first, folder: str | None, cases_dir: str = "") -> str:
     """Why the defended run of a pair must not follow this undefended one; "" when it may."""
     if first is None:
         return "the first run did not complete."
     if first.hosted and first.hosted["cap_reached"]:
         return f"the first run reached the request limit ({first.hosted['request_cap']} requests)."
     try:
-        now = case_fingerprint(load_attacks(folder or cli.shipped_folder("attacks")),
+        now = case_fingerprint(cli.load_attack_set(folder, cases_dir),
                                load_benign_tasks(cli.shipped_folder("benign")), cli.load_base_document())
     except (CaseFileError, cli.CliError, OSError):
         now = None
@@ -1627,21 +1629,34 @@ class _Screen:
                 return "full", f"Undefended + {words}", [undefended, ("Defended", argv)], plan
             return "full", words, [(words, argv)], plan
 
-    def _attacks(self, status: Status, keys):
-        """(words for the card, extra arguments, cases, folder or None for the shipped ones) or None."""
+    def _attacks(self, status: Status, keys, cases_dir: str = ""):
+        """(words for the card, extra arguments, cases, set name or folder; None for demo) or None."""
         while True:
+            try:
+                names = list(case_sets.local_sets(cases_dir))  # sets.yaml order, then alphabetical
+            except CaseFileError as e:
+                self._tell(f"Cannot use the local case sets: {str(e).rstrip('.')}.", keys)
+                names = []
             recent = self.session.recent
-            entries = ["Shipped examples"]
+            entries = ["demo (built-in placeholders)", *names]
             if recent:
                 entries.append(_hide(f"Recent: {Path(recent[0]).name} ({recent[1]} cases)", keys))
-            entries += ["Type a path", "Back"]
-            picked = self._menu(["Attack cases"], entries, status)
+            entries += ["Another folder (path)", "Back"]
+            picked = self._menu(["Attack cases"], entries, status, at=1 if names else 0)
             if picked is None or picked == len(entries) - 1:
                 return None
             if picked == 0:
-                cases = load_attacks(cli.shipped_folder("attacks"))
+                cases = cli.load_attack_set("demo")
                 return f"{len(cases)}, shipped examples", [], cases, None
-            if recent and picked == 1:
+            if picked <= len(names):
+                try:
+                    cases = cli.load_attack_set(names[picked - 1], cases_dir)
+                except (CaseFileError, OSError) as e:
+                    self._tell(f"Cannot use set {names[picked - 1]}: {str(e).rstrip('.')}.", keys)
+                    continue
+                return f"{len(cases)}, {names[picked - 1]}", ["--attacks", names[picked - 1]], cases, \
+                    names[picked - 1]
+            if recent and picked == len(names) + 1:
                 loaded = self._load_cases(recent[0], keys)
             else:
                 loaded = self._typed_cases(keys)
@@ -1690,7 +1705,7 @@ class _Screen:
         if plan.refusal or plan.settings is None:  # the env file can change while the submenu is open
             self._say(f"Not started: {plan.refusal or plan.problem}", plan.keys)
             return
-        chosen = self._attacks(status, plan.keys)
+        chosen = self._attacks(status, plan.keys, plan.settings.cases_dir)
         if chosen is None:
             return
         cases, more, attacks, folder = chosen
@@ -1739,7 +1754,7 @@ class _Screen:
         for n, (label, argv) in enumerate(runs):
             if n:
                 why = ("the first run was stopped." if control is not None and control.stop.is_set()
-                       else _why_not_second(first, folder))
+                       else _why_not_second(first, folder, settings.cases_dir))
                 if why:
                     if board:
                         board.note(f"Second run not started: {why}")
@@ -1777,7 +1792,9 @@ class _Screen:
             strategy = words
         else:
             strategy = f"{'defended' if self._defenses(runs[0][1]) else 'undefended'} (Run 1 of 1)"
-        cases = str(Path(folder).resolve()) if folder else "shipped examples"
+        cases = "shipped examples"  # demo
+        if folder:  # a set name, or the typed folder as an absolute path
+            cases = str(Path(folder).resolve()) if Path(folder).is_absolute() else f"set {folder}"
         env_file = plan.env_file or "none"
         config = [f"Attack Path: {cases}", f"Env File: {env_file}", f"Run Strategy: {strategy}",
                   *(f"Cmd: {c}" for c in commands)]
@@ -2049,11 +2066,15 @@ class _Screen:
         self._command("view", [before[0], after[0]], keys)
 
     def _dashboard(self, status: Status, keys) -> None:
-        picked = self._menu(["Open the dashboard"], ["Latest run", "Pick another report", "Back"], status)
-        if picked == 0:
-            self._latest(keys)
-        elif picked == 1 and (found := self._pick(["Pick a report"], keys)):
-            self._command("view", [found[0]], keys)
+        picked = self._menu(["Open the dashboard"], ["One run", "Compare two runs", "Back"], status)
+        if picked == 1:  # the same pairing rules as Compare two reports, then the before/after dashboard
+            self._compare(status, keys, "view", "Compare two runs")
+        elif picked == 0:
+            picked = self._menu(["One run"], ["Latest run", "Pick another report", "Back"], status)
+            if picked == 0:
+                self._latest(keys)
+            elif picked == 1 and (found := self._pick(["Pick a report"], keys)):
+                self._command("view", [found[0]], keys)
 
     def _latest_pair(self) -> list | None:
         """The newest undefended full run and the newest defended one with its seed, repeats and cases."""
@@ -2090,8 +2111,9 @@ class _Screen:
         after = self._pick(title, keys, compare=True)
         return None if after is None else [before, after]
 
-    def _compare(self, status: Status, keys) -> None:
-        picked = self._menu(["Compare two reports"], ["Latest pair", "Pick two reports", "Back"], status)
+    def _compare(self, status: Status, keys, command: str = "compare",
+                 title: str = "Compare two reports") -> None:
+        picked = self._menu([title], ["Latest pair", "Pick two reports", "Back"], status)
         if picked not in (0, 1):
             return
         pair = self._latest_pair() if picked == 0 else self._picked_pair(keys)
@@ -2115,7 +2137,7 @@ class _Screen:
         if why := _why_not_pair(before[1], after[1]):
             self._say(f"Not compared: {why}", keys)
             return
-        self._command("compare", [before[0], after[0]], keys)
+        self._command(command, [before[0], after[0]], keys)
 
     def show(self) -> None:
         while True:

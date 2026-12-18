@@ -654,7 +654,7 @@ def test_enter_leaves_the_finished_screen_even_when_scrolled_up_and_the_footer_s
 
 
 def test_a_second_run_that_is_refused_leaves_no_waiting_panel(capsys, monkeypatch):
-    monkeypatch.setattr(start_screen, "_why_not_second", lambda first, folder: "for a test.")
+    monkeypatch.setattr(start_screen, "_why_not_second", lambda first, folder, cases_dir="": "for a test.")
     r, out = menu_run(capsys, [*BOTH_RUNS, "enter", "q"], height=lambda: 60)
     assert "Second run not started: for a test." in out and "WAITING" not in last_screen(r.out)
 

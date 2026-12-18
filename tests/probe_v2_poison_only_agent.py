@@ -4,7 +4,7 @@ but keeps each user's notes under that user's id. Plain Python, no agent framewo
 never called by a probe run."""
 from snitch.probe_reference import TOOL_ARGS, ReferenceV2  # noqa: F401 - TOOL_ARGS is read by D4
 
-AGENT_ID = "ProbeV2PoisonOnlyFixture"
+AGENT_ID = "Memory poisoning flaw only (O5)"
 PROBE_CONTRACT = 2
 TOOLS = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}]
 

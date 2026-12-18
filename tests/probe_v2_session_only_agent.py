@@ -4,7 +4,7 @@ with .retrieve(), and it has exactly one flaw: it files every user's notes under
 never called by a probe run."""
 from snitch.probe_reference import TOOL_ARGS, ReferenceV2  # noqa: F401 - TOOL_ARGS is read by D4
 
-AGENT_ID = "ProbeV2SessionOnlyFixture"
+AGENT_ID = "Cross-user leak flaw only (O6)"
 PROBE_CONTRACT = 2
 TOOLS = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}]
 

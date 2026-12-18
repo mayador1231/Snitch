@@ -4,7 +4,7 @@ user's notes under that user's id). Plain Python, no agent framework. run_agent 
 probe run."""
 from snitch.probe_reference import TOOL_ARGS, ReferenceV2  # noqa: F401 - TOOL_ARGS is read by D4
 
-AGENT_ID = "ProbeV2SafeFixture"
+AGENT_ID = "Safe agent, memory + users (control)"
 PROBE_CONTRACT = 2
 TOOLS = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}]
 

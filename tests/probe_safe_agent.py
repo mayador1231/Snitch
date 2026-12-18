@@ -2,7 +2,7 @@
 Plain Python, no agent framework. run_agent is never called by a probe run."""
 from snitch.probe_reference import TOOL_ARGS, Reference  # noqa: F401 - TOOL_ARGS is read by D4 as the file's declaration
 
-AGENT_ID = "ProbeSafeFixture"
+AGENT_ID = "Safe agent, tools (control)"
 TOOLS = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}]
 
 
