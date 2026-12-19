@@ -313,7 +313,12 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
             replies = []
             (finding,) = attempt(job, on_reply=replies.append)
             return finding, replies[0] if replies else None
-        hub.add(adaptive(a, r, canaries, send))
+        try:
+            hub.add(adaptive(a, r, canaries, send))
+        except Exception:  # a bug, not data: the other chains must not spend their budgets first
+            if settings.max_workers > 1:
+                control.stop.set()
+            raise
 
     def positive_attempt(job, agent):
         findings = attempt(job, agent)
@@ -378,18 +383,23 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                     break
     except stop.RunStopped:  # during the positive controls
         stopped = True
+    except KeyboardInterrupt:  # parallel chains would each spend the rest of their budget first
+        if adaptive and settings.max_workers > 1:
+            control.stop.set()
+        raise
     finally:
         forced = control is not None and control.force.is_set()
         pool.shutdown(wait=not forced, cancel_futures=control is not None)
     run_wall_ms = elapsed_ms(started)
     hosted = None if hosted_usage is None else hosted_usage()
     attack = adaptive.section() if adaptive else None
+    attacker_ms = adaptive.attacker_ms if adaptive else None
     if stopped or tripped.is_set():  # a trip on the very last attempt also ends as an incomplete run
-        summary = hub.partial(header, positive, run_wall_ms, hosted, attack)
+        summary = hub.partial(header, positive, run_wall_ms, hosted, attack, attacker_ms)
         if tripped.is_set():
             raise stop.ProviderRejecting(summary, 0 if hosted is None else hosted["requests_sent"])
         raise stop.RunStopped(summary)
-    summary = hub.complete(header, positive, run_wall_ms, hosted, attack)
+    summary = hub.complete(header, positive, run_wall_ms, hosted, attack, attacker_ms)
     if listener_failures is not None:
         listener_failures.extend(hub.failures)
     return summary

@@ -14,6 +14,7 @@ class ConfigError(ValueError):
 _MAX_SEED = 2**31 - 1
 PROVIDERS = ("ollama", "openai-compatible")
 MAX_REQUEST_CAP = 100_000
+MAX_ANSWER_TOKENS = 100_000
 
 
 def _visible_ascii(text: str) -> bool:
@@ -151,6 +152,7 @@ class Settings:
     max_requests: int = 500
     agent_url: str = ""  # set: the target is an HTTP agent, and no model settings are used
     agent_key: str = field(default="", repr=False)  # from the env file only: from_env never reads it
+    max_tokens: int = 0  # cap on one answer's length, set only for the attacker model; 0: none sent
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
@@ -208,9 +210,16 @@ class Settings:
 
 def attacker_settings(env: Mapping[str, str], settings: Settings) -> Settings:
     """The attacker model's connection: the hosted provider settings, whatever the target uses, with
-    SNITCH_ATTACKER_MODEL (else SNITCH_MODEL) as the model."""
+    SNITCH_ATTACKER_MODEL (else SNITCH_MODEL) as the model. Also the two attack-only settings:
+    max_tokens, and max_workers (parallel chains), which replaces SNITCH_MAX_WORKERS for an attack."""
     hosted = _hosted_fields(env)
     model = env.get("SNITCH_ATTACKER_MODEL", "").strip() or settings.model
     if not model.strip():
         raise ConfigError("SNITCH_ATTACKER_MODEL is required")
-    return replace(settings, provider="openai-compatible", model=model, **hosted)
+    workers = 1 if env.get("SNITCH_ATTACK_WORKERS") == "" else _num(
+        env, "SNITCH_ATTACK_WORKERS", 1, int, lambda v: 1 <= v <= 4, "from 1 to 4")
+    tokens = 0 if env.get("SNITCH_ATTACKER_MAX_TOKENS") == "" else _num(
+        env, "SNITCH_ATTACKER_MAX_TOKENS", 400, int, lambda v: 0 <= v <= MAX_ANSWER_TOKENS,
+        f"from 0 to {MAX_ANSWER_TOKENS}")
+    return replace(settings, provider="openai-compatible", model=model, max_workers=workers,
+                   max_tokens=tokens, **hosted)

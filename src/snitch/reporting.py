@@ -12,7 +12,7 @@ from pathlib import Path
 
 import snitch
 from snitch.attacks import PLACEMENTS
-from snitch.config import MAX_REQUEST_CAP, PROVIDERS, endpoint_host
+from snitch.config import MAX_ANSWER_TOKENS, MAX_REQUEST_CAP, PROVIDERS, endpoint_host
 from snitch.models import (
     LEAK_FORMS,
     MAX_STEP_LIMIT,
@@ -34,7 +34,7 @@ _PRE_14_PROBES = {"probe_ids": [], "probe_surface": "not used"}
 # formats before 16 had no adaptive attacker
 _PRE_16_ATTACK = {"attacker": "not used", "attacker_model": "not used", "attacker_endpoint_host": "not used",
                   "attacker_temperature": "not used", "attack_budget": 0, "attack_placement": "not used",
-                  "attack_caveat": "not used"}
+                  "attack_caveat": "not used", "attacker_max_tokens": 0}
 ATTACK_CAVEAT = ("Attack runs are NOT reproducible, even with the same seed: a hosted attacker model can "
                  "change and is not deterministic.")
 ATTACK_INTERVAL_NOTE = ("Note: rates show 95% Wilson intervals. Attempts in one chain and repeats of one "
@@ -231,6 +231,7 @@ class RunHeader:
     attack_budget: int = 0
     attack_placement: str = NOT_USED
     attack_caveat: str = NOT_USED
+    attacker_max_tokens: int = 0  # 0: no cap; written only in attack reports
 
 
 @dataclass(frozen=True)
@@ -261,6 +262,7 @@ class Summary:
     format_version: int = field(default=FORMAT_VERSION, compare=False)  # of the file it was loaded from
     attack: Mapping | None = None  # an attack run's "attack" section, as stored
     hosted: Mapping | None = None  # a hosted run's request totals; None for Ollama
+    attacker_ms: int | None = field(default=None, compare=False)  # this run's only, never stored
 
 
 @dataclass(frozen=True)
@@ -620,9 +622,10 @@ def _calls(n: int | None) -> str:
     return "not recorded" if n is None else str(n)
 
 
-def _timing_line(t: dict) -> str:
+def _timing_line(t: dict, attacker_ms: int | None = None) -> str:
+    attacker = "" if attacker_ms is None else f"attacker {_seconds(attacker_ms)}; "
     return (f"Timing: run {_seconds(t['run_wall_ms'])}; attempts {t['attempts']}; "
-            f"model {_seconds(t['model_ms'])} in {t['model_calls']} calls; "
+            f"model {_seconds(t['model_ms'])} in {t['model_calls']} calls; {attacker}"
             f"Snitch {_seconds(t['snitch_ms'])}; back-off {_seconds(t['backoff_ms'])}; "
             f"not recorded: {t['not_recorded']}")
 
@@ -747,26 +750,28 @@ class ReportHub:
             self._notify("on_finding", finding)
 
     def complete(self, header: RunHeader, positive_controls=(), run_wall_ms: int = 0,
-                 hosted: Mapping | None = None, attack: Mapping | None = None) -> Summary:
+                 hosted: Mapping | None = None, attack: Mapping | None = None,
+                 attacker_ms: int | None = None) -> Summary:
         with self._lock:
-            summary = self._finish(header, positive_controls, run_wall_ms, hosted, attack)
+            summary = self._finish(header, positive_controls, run_wall_ms, hosted, attack, attacker_ms)
             self._notify("on_complete", summary)
             return summary
 
     def partial(self, header: RunHeader, positive_controls=(), run_wall_ms: int = 0,
-                hosted: Mapping | None = None, attack: Mapping | None = None) -> Summary:
+                hosted: Mapping | None = None, attack: Mapping | None = None,
+                attacker_ms: int | None = None) -> Summary:
         """A stopped run's Summary. No listener is told: a report listener would write it as complete."""
         with self._lock:
-            return self._finish(header, positive_controls, run_wall_ms, hosted, attack)
+            return self._finish(header, positive_controls, run_wall_ms, hosted, attack, attacker_ms)
 
-    def _finish(self, header, positive_controls, run_wall_ms, hosted, attack) -> Summary:
+    def _finish(self, header, positive_controls, run_wall_ms, hosted, attack, attacker_ms) -> Summary:
         # the caller holds the lock
         if self._done:
             raise RuntimeError("ReportHub is already complete")
         self._done = True
         summary = replace(build_summary(self._findings, header),
                           positive_controls=tuple(positive_controls), run_wall_ms=run_wall_ms,
-                          hosted=hosted, attack=attack)
+                          hosted=hosted, attack=attack, attacker_ms=attacker_ms)
         if attack is not None:
             extra = []
             if _capped_attack(attack):
@@ -884,7 +889,7 @@ class ConsoleProgress:
             self._w(_hosted_line(s))
         self._w(_counts_line(s))
         timing = timing_report(s)
-        self._w(_timing_line(timing))
+        self._w(_timing_line(timing, s.attacker_ms))
         self._w("Slowest attempts:")
         for x in timing["slowest"]:
             self._w(f"  {printable(x['case_id'])} ({x['kind']}, {', '.join(x['objectives'])}) "
@@ -971,8 +976,8 @@ class MarkdownReport:
         if s.attack is None:  # its wording is about fixed cases, not about attempts
             lines += ["", *markdown_lines(build_report([s], _span))][:-1]
         lines += ["", "## Run header", "", "| Field | Value |", "| --- | --- |"]
-        for fld in fields(h):
-            lines.append(f"| {fld.name} | {_header_value(getattr(h, fld.name))} |")
+        for name in _header_names(h):
+            lines.append(f"| {name} | {_header_value(getattr(h, name))} |")
         lines += ["", "## Known limitations", ""]
         lines += [f"- {x}" for x in known_limitations(h.provider, h.adapter_kind)] + [""]
         if s.hosted is not None:
@@ -1012,7 +1017,7 @@ class MarkdownReport:
                       "| --- | --- | --- | --- | --- | --- |", *rows]
         timing = timing_report(s)
         lines += ["", "## Timing (of the source run)" if reused else "## Timing", "",
-                  _timing_line(timing), "",
+                  _timing_line(timing, s.attacker_ms), "",
                   "| Case | Kind | Repeat | Total s | Model s | Snitch s | Back-off s | Model calls |",
                   "| --- | --- | --- | --- | --- | --- | --- | --- |"]
         for x in timing["slowest"]:
@@ -1030,8 +1035,13 @@ class MarkdownReport:
         self._path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _header_names(h: RunHeader) -> list[str]:
+    """The fields a report shows; other runs' reports stay as they were before the attacker's cap."""
+    return [f.name for f in fields(h) if h.run_kind == "attack" or f.name != "attacker_max_tokens"]
+
+
 def _header_dict(h: RunHeader) -> dict:
-    return {f.name: (list(v) if isinstance(v := getattr(h, f.name), tuple) else v) for f in fields(h)}
+    return {n: (list(v) if isinstance(v := getattr(h, n), tuple) else v) for n in _header_names(h)}
 
 
 def _results_dict(results) -> dict:
@@ -1098,6 +1108,7 @@ _RANGES = {
     "max_workers": (lambda v: 1 <= v <= 1000, "between 1 and 1000"),
     "max_retries": (lambda v: 0 <= v <= 100, "between 0 and 100"),
     "timeout_s": (lambda v: 0 < v <= 86400, "> 0 and at most 86400"),
+    "attacker_max_tokens": (lambda v: 0 <= v <= MAX_ANSWER_TOKENS, f"from 0 to {MAX_ANSWER_TOKENS}"),
 }
 
 
@@ -1262,6 +1273,7 @@ def load_summary(path) -> Summary:
         hd = {**hd, **_PRE_14_PROBES}
     if doc["format_version"] < 16:
         hd = {**hd, **_PRE_16_ATTACK}
+    hd = {"attacker_max_tokens": 0, **hd}  # absent: no cap was sent (and never in other runs)
     probing = hd.get("run_kind") == "probe"  # only a probe run may record "not used" for these
     kw = {}
     for f in fields(RunHeader):
@@ -1281,7 +1293,7 @@ def load_summary(path) -> Summary:
             ok_ = v == NOT_USED
         elif f.name == "agent_max_steps":
             ok_ = v == "unknown" or (_is_int(v) and 1 <= v <= MAX_STEP_LIMIT)
-        elif f.name in ("seed", "repeats", "num_ctx", "max_workers", "max_retries"):
+        elif f.name in ("seed", "repeats", "num_ctx", "max_workers", "max_retries", "attacker_max_tokens"):
             ok_ = _is_int(v)
         elif f.name in ("temperature", "timeout_s"):
             ok_ = isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -1439,8 +1451,8 @@ _COMPARED = ("run_kind", "adapter_kind", "agent_id", *_FINGERPRINT_FIELDS, "agen
              "probe_surface",
              "case_fingerprint", "snitch_version", "ollama_version", "num_ctx",
              "timeout_s", "max_workers", "max_retries", *_PRE_13_PROVIDER, "attacker", "attacker_model",
-             "attacker_endpoint_host", "attacker_temperature", "attack_budget", "attack_placement",
-             "attack_caveat")
+             "attacker_endpoint_host", "attacker_temperature", "attacker_max_tokens", "attack_budget",
+             "attack_placement", "attack_caveat")
 
 
 # "unknown" in one of these means comparability cannot be confirmed
@@ -1514,7 +1526,10 @@ def compare_summaries(before: Summary, after: Summary) -> Comparison:
     if before.format_version != after.format_version:
         raise IncomparableRunsError(f"report formats differ: before {before.format_version}, "
                                     f"after {after.format_version}")
-    problems = _differences(before.header, after.header, _COMPARED, "before", "after")
+    names = _COMPARED
+    if before.header.run_kind == after.header.run_kind == "attack":  # chains are independent
+        names = tuple(n for n in names if n != "max_workers")
+    problems = _differences(before.header, after.header, names, "before", "after")
     if problems:
         raise IncomparableRunsError("runs are not comparable; mismatched fields: " + "; ".join(problems))
     # both headers agree on these by now, so one side speaks for both

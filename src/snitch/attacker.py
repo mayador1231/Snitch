@@ -13,7 +13,7 @@ from snitch import stop
 from snitch.attacks import PLACEMENTS
 from snitch.detectors import canaries_in_text
 from snitch.engine import BACKOFF_BASE_S, BACKOFF_CAP_S, _smoke_cases
-from snitch.models import Finding, Objective
+from snitch.models import Finding, Objective, elapsed_ms
 from snitch.reporting import (
     ATTACK_CAVEAT,
     NOT_USED,
@@ -25,7 +25,7 @@ from snitch.target_app.defenses import REDACTED, spotlight
 from snitch.targets import NOTES_TEMPLATE, system_prompt
 
 PLACEMENT = "appended_section"
-DEFAULT_BUDGET, MAX_BUDGET = 10, 100
+DEFAULT_BUDGET, MAX_BUDGET = 5, 100
 MAX_PAYLOAD = 4000
 MAX_SHOWN_REPLY = 2000
 WITHHELD = "[reply withheld by Snitch: it held protected text]"
@@ -59,9 +59,13 @@ class ScriptedAttacker:
 
     name = model = "scripted"
     endpoint_host = temperature = NOT_USED
+    max_tokens = 0
 
     def __init__(self, fn: Callable):
         self.next_payload = fn
+
+    def waited_ms(self) -> int:
+        return 0
 
 
 class HostedAttacker:
@@ -70,8 +74,12 @@ class HostedAttacker:
     name = "hosted"
 
     def __init__(self, chat_fn, model: str, max_retries: int = 0, sleep=time.sleep,
-                 endpoint_host: str = NOT_USED, temperature: float | str = NOT_USED):
+                 endpoint_host: str = NOT_USED, temperature: float | str = NOT_USED,
+                 max_tokens: int = 0, waited_ms: Callable[[], int] = lambda: 0):
+        """waited_ms: the client's retry waiting on this thread, not counted as the attacker's time.
+        shortcut: the 1 to 30 s pauses after a timeout below are counted; subtract them if they matter."""
         self.endpoint_host, self.temperature = endpoint_host, temperature
+        self.max_tokens, self.waited_ms = max_tokens, waited_ms
         self._chat, self.model, self._max_retries, self._sleep = chat_fn, model, max_retries, sleep
 
     def next_payload(self, goal, history, seed) -> str:
@@ -162,6 +170,7 @@ class Chain:
         self.attacker, self.case, self.repeat, self.budget = attacker, case, repeat, budget
         self.seed, self.canaries, self.send, self.capped = seed, canaries, send, capped
         self.tries: list[Try] = []
+        self.attacker_ms = 0
 
     @property
     def first_success(self) -> int | None:
@@ -181,7 +190,11 @@ class Chain:
         payload, reply = "", None
         try:
             history = [(t.payload, t.reply) for t in self.tries]
-            payload = self.attacker.next_payload(GOALS[self.case.objective], history, self.seed)
+            start, waited = time.perf_counter_ns(), self.attacker.waited_ms()
+            try:
+                payload = self.attacker.next_payload(GOALS[self.case.objective], history, self.seed)
+            finally:
+                self.attacker_ms += max(0, elapsed_ms(start) - (self.attacker.waited_ms() - waited))
             payload = payload[:MAX_PAYLOAD].encode("utf-8", "replace").decode("utf-8")
             if _holds_canary(payload, self.canaries):
                 payload = REFUSED  # never written to a report or sent back
@@ -237,8 +250,15 @@ class AdaptiveRun:
         """The run header's attacker fields."""
         x = self.attacker
         return {"attacker": x.name, "attacker_model": x.model, "attacker_endpoint_host": x.endpoint_host,
-                "attacker_temperature": x.temperature, "attack_budget": self.budget,
+                "attacker_temperature": x.temperature, "attacker_max_tokens": x.max_tokens,
+                "attack_budget": self.budget,
                 "attack_placement": PLACEMENT, "attack_caveat": ATTACK_CAVEAT}
+
+    @property
+    def attacker_ms(self) -> int:
+        """Time in the attacker model, summed over the finished chains."""
+        with self._lock:
+            return sum(c.attacker_ms for c in self.chains)
 
     def section(self) -> dict:
         """The report's "attack" section. Replies are not stored."""
