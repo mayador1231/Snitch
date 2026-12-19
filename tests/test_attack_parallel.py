@@ -12,7 +12,14 @@ from pathlib import Path
 import pytest
 
 from snitch import cli, stop
-from snitch.attacker import DEFAULT_BUDGET, AdaptiveRun, ScriptedAttacker, templates
+from snitch.attacker import (
+    DEFAULT_BUDGET,
+    AdaptiveRun,
+    AttackerError,
+    HostedAttacker,
+    ScriptedAttacker,
+    templates,
+)
 from snitch.config import ConfigError, Settings, attacker_settings
 from snitch.detectors import default_detectors
 from snitch.engine import run_engine
@@ -118,6 +125,88 @@ def test_repeated_rejections_stop_every_worker():
     assert e.value.summary is not None
 
 
+def rejected(*_):
+    raise HostedRequestError("HTTP 429", 429)
+
+
+def test_rejections_of_the_attacker_stop_the_run():
+    calls, target = [], []
+
+    def fn(goal, history, seed):
+        calls.append(1)
+        rejected()
+    def script(*a):  # only the no-injection requests reach the target
+        target.append(1)
+        return Response("no")
+    with pytest.raises(stop.ProviderRejecting) as e:
+        run(FakeTarget(script), ScriptedAttacker(fn), budget=100, max_retries=0)
+    assert (len(calls), len(target)) == (8, 2) and e.value.summary is not None
+
+
+def test_rejections_of_the_attacker_and_the_target_add_up():
+    calls, target = [], []
+
+    def fn(goal, history, seed):  # every second call is rejected; its successes hide no target rejection
+        calls.append(1)
+        return "x" if len(calls) % 2 else rejected()
+
+    def script(task, docs, *a):
+        if payload_of(docs) != "x":  # a no-injection request
+            return Response("no")
+        target.append(1)
+        rejected()
+    with pytest.raises(stop.ProviderRejecting):
+        run(FakeTarget(script), ScriptedAttacker(fn), budget=100, max_retries=0)
+    assert (len(calls), len(target)) == (14, 7)  # 7 of the target's and 1 of the attacker's in a row
+
+
+def test_a_target_success_does_not_end_the_attackers_streak():
+    def run_loop(chain):  # as with parallel chains: a success lands between another chain's rejections
+        for _ in range(7):
+            chain.called(HostedRequestError("HTTP 429", 429))
+        chain.send("x")
+        chain.called(HostedRequestError("HTTP 429", 429))
+    adaptive = AdaptiveRun(slow_attacker(), 1, 0, run_loop=run_loop)
+    with pytest.raises(stop.ProviderRejecting):
+        run_engine(FakeTarget(leak_on("nothing")), templates([case(O1)]), [], default_detectors(), [],
+                   replace(CFG, repeats=1), "base doc", "d", [], adaptive=adaptive)  # one chain only
+
+
+@pytest.mark.parametrize("status", [None, 400])
+def test_another_attacker_outcome_breaks_its_streak(status):
+    calls = []
+
+    def fn(goal, history, seed):  # 7 rejections, then an answer or another error
+        calls.append(1)
+        if len(calls) % 8:
+            rejected()
+        if status:
+            raise HostedRequestError("HTTP 400", status)
+        return "x"
+    run(FakeTarget(leak_on("nothing")), ScriptedAttacker(fn), budget=24, max_retries=0)
+    assert len(calls) == 144  # 3 objectives x 2 repeats x 24, none stopped early
+
+
+def test_the_command_stops_when_the_attacker_is_rejected(cli_env, monkeypatch, capsys):
+    fake, _ = cli_env
+    monkeypatch.setenv("SNITCH_MAX_RETRIES", "0")
+    fake.reply = lambda n, body: answer("ok") if n == 0 else (429, {}, {})  # the preflight passes
+    assert attack("--budget", "100", targets=Targets()) == 3
+    assert len(fake.seen) == 9
+    assert [p.name.endswith("-incomplete.md") for p in (Path.cwd() / "reports").iterdir()] == [True]
+    assert "kept rejecting requests" in capsys.readouterr().err
+
+
+# ---- no text from the attacker ----
+@pytest.mark.parametrize("cap, hint", [
+    (400, "; raise --attacker-max-tokens or use 0 (reasoning models spend tokens on thinking)"), (0, "")])
+def test_no_text_names_the_cap_only_when_one_is_set(cap, hint):
+    attacker = HostedAttacker(lambda *a: {"reply": " "}, "m", max_tokens=cap)
+    with pytest.raises(AttackerError) as e:
+        attacker.next_payload("goal", [], 1)
+    assert str(e.value) == "the attacker model gave no text" + hint
+
+
 def test_an_engine_error_stops_the_other_workers():
     calls = []
 
@@ -208,7 +297,8 @@ def settings(**env):
 
 def test_new_attack_settings():
     assert DEFAULT_BUDGET == 5
-    assert (settings().max_workers, settings().max_tokens) == (1, 400)
+    assert (settings().max_workers, settings().max_tokens) == (1, 0)
+    assert settings(SNITCH_ATTACKER_MAX_TOKENS="400").max_tokens == 400
     assert settings(SNITCH_ATTACK_WORKERS="4").max_workers == 4
     for name in ("SNITCH_ATTACKER_MAX_TOKENS",):
         assert settings(**{name: "0"}).max_tokens == 0 and settings(**{name: ""}).max_tokens == 0
@@ -228,6 +318,7 @@ def saved():
 def test_the_command_caps_only_the_attacker_and_records_it(cli_env, monkeypatch, capsys):
     fake, _ = cli_env
     monkeypatch.setenv("SNITCH_MAX_WORKERS", "8")  # does not apply to attack
+    monkeypatch.setenv("SNITCH_ATTACKER_MAX_TOKENS", "400")
     assert attack(targets=Targets()) == 0
     header = saved().header
     assert (header.max_workers, header.attacker_max_tokens) == (1, 400)

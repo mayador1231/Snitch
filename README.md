@@ -128,7 +128,7 @@ snitch attack --attacker hosted --mode vulnerable --budget 2
 
 - A full run can take long, because every attempt is one attacker call and one agent run: use a small budget first. The default is 5 attempts per objective per repeat (`--budget`, up to 100).
 - `--workers N` (or `SNITCH_ATTACK_WORKERS`, 1 to 4, default 1) runs chains in parallel; the attempts inside a chain stay in order. After an HTTP 429 with `Retry-After`, all workers wait. `compare` accepts attack runs that differ only in this.
-- `--attacker-max-tokens N` (or `SNITCH_ATTACKER_MAX_TOKENS`, default 400, 0 for none) caps the attacker's answer. `compare` refuses runs that differ in it.
+- `--attacker-max-tokens N` (or `SNITCH_ATTACKER_MAX_TOKENS`, default 0, meaning no cap) caps the attacker's answer. A reasoning model spends the cap on thinking and may then return no text. `compare` refuses runs that differ in it.
 - The attacker uses `SNITCH_API_BASE_URL`, `SNITCH_API_KEY` and `SNITCH_ATTACKER_MODEL` (else `SNITCH_MODEL`), whatever the target uses. You must type `yes` before anything is sent.
 - It never gets the canaries, the agent's instructions, the private notes, the defenses or the case wording. Replies that hold them are withheld from it. This filter cannot catch a paraphrase or every encoding.
 - The report gives success within k attempts for each objective. **Attack runs are not reproducible, even with the same seed**, and `compare` never compares one with a `run` report.
