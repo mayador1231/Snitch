@@ -673,7 +673,7 @@ def test_no_other_ruff_config_file(tmp_path):
 
 def test_dev_dependencies_pin_ruff():
     assert pyproject()["project"]["optional-dependencies"] == {
-        "dev": ["pytest", "pytest-xdist", "ruff==0.17.6"]}
+        "dev": ["pytest", "pytest-xdist", "ruff==0.17.6"], "graph": ["langgraph"]}
 
 
 def ignore_source(path, root=ROOT):

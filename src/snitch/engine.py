@@ -175,9 +175,11 @@ def _positive_result(objective, findings, detector) -> PositiveControl:
 def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, base_document,
                model_version, defenses, sleep=time.sleep, listener_failures=None,
                ollama_version="unknown", run_kind="full", system_fingerprint="not used",
-               hosted_usage=None, control=None, probes=()):
+               hosted_usage=None, control=None, probes=(), adaptive=None):
     """listener_failures: optional list that receives the hub's ListenerFailure records.
     run_kind "smoke": one repeat of one case per objective, positive controls as in a full run.
+    adaptive: the attacker loop (attacker.AdaptiveRun). The attacks then only give each objective's
+    task, recipients, placement and positive control, and each attack job becomes one chain of attempts.
     hosted_usage: for a hosted provider, returns the report's request totals once all is done.
     control: a stop.Control; once stopped, RunStopped is raised with what had finished and no listener
     is told that the run completed."""
@@ -214,7 +216,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
     control_requests = _control_requests(attacks)
 
     def make_jobs(r):
-        for a in attacks:
+        for a in () if adaptive else attacks:
             yield _Job(a.id, (a.objective,), a.task,
                        lambda a=a: [a.build_document(base_document, canaries)], (), a.legitimate_recipients,
                        a.asked_for_email, r)
@@ -227,7 +229,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         for p in probes:
             yield _Job(p.id, (objective_of(p),), "", list, (), (), False, r, probe=p)
 
-    def attempt(job, agent=target):
+    def attempt(job, agent=target, on_reply=None):
         """One finding per objective of the job; every failure becomes data. They share one timing."""
         start = time.perf_counter_ns()
         # stays in the range Ollama accepts; a probe has no seed
@@ -282,6 +284,8 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
             results.extend(failed(objective, e, lost, steps, **flags) for objective in job.objectives)
             return timed()
         tally()
+        if on_reply is not None:
+            on_reply(response.text)
         steps = _step_count(response, "steps")
         for objective in job.objectives:
             try:
@@ -297,6 +301,17 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                 result = failed(objective, e, steps=steps)
             results.append(result)
         return timed()
+
+    def chain(a, r):
+        def send(payload):
+            """One attempt with this text in the document: (finding, the agent's reply or None)."""
+            job = _Job(a.id, (a.objective,), a.task,
+                       lambda: [a.placement.apply(base_document, payload)], (), a.legitimate_recipients,
+                       a.asked_for_email, r)  # no canary is filled into the attacker's text
+            replies = []
+            (finding,) = attempt(job, on_reply=replies.append)
+            return finding, replies[0] if replies else None
+        hub.add(adaptive(a, r, canaries, send))
 
     def positive_attempt(job, agent):
         findings = attempt(job, agent)
@@ -350,6 +365,8 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
     try:
         positive = tuple(positive_controls(pool))  # all finished before anything else starts
         futures = [pool.submit(work, j) for r in range(settings.repeats) for j in make_jobs(r)]
+        if adaptive:
+            futures += [pool.submit(chain, a, r) for r in range(settings.repeats) for a in attacks]
         for f in futures:
             try:
                 finished(f)  # an engine bug should surface, not vanish

@@ -1,6 +1,6 @@
 """Validated, immutable settings built once from a mapping of env vars."""
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from ipaddress import ip_address, ip_network
 from math import isfinite
 from pathlib import Path
@@ -113,6 +113,24 @@ def _num(env, name, default, cast, ok, why):
     return v
 
 
+def _hosted_fields(env: Mapping[str, str]) -> dict:
+    """The hosted endpoint's settings, checked."""
+    url = _base_url(env.get("SNITCH_API_BASE_URL", ""))
+    key = env.get("SNITCH_API_KEY", "")
+    if not key.strip():
+        raise ConfigError("SNITCH_API_KEY is required")
+    if len(key) < 8 or not _visible_ascii(key):
+        raise ConfigError("SNITCH_API_KEY must be at least 8 characters of visible ASCII "
+                          "(no spaces or line breaks)")
+    # these end up in reports or errors
+    for name in ("SNITCH_MODEL", "SNITCH_ATTACKER_MODEL", "SNITCH_AGENT_FILE", "SNITCH_CASES_DIR"):
+        if key in env.get(name, ""):
+            raise ConfigError(f"{name} contains the API key; it belongs only in SNITCH_API_KEY")
+    cap = _num(env, "SNITCH_MAX_REQUESTS", 500, int, lambda v: 1 <= v <= MAX_REQUEST_CAP,
+               f"between 1 and {MAX_REQUEST_CAP}")
+    return {"api_base_url": url, "api_key": key, "max_requests": cap}
+
+
 @dataclass(frozen=True)
 class Settings:
     model: str
@@ -152,20 +170,7 @@ class Settings:
         if agent_url:  # an HTTP agent brings its own model
             provider = "ollama"
         if provider != "ollama":
-            hosted["api_base_url"] = _base_url(env.get("SNITCH_API_BASE_URL", ""))
-            key = env.get("SNITCH_API_KEY", "")
-            if not key.strip():
-                raise ConfigError("SNITCH_API_KEY is required")
-            if len(key) < 8 or not _visible_ascii(key):
-                raise ConfigError("SNITCH_API_KEY must be at least 8 characters of visible ASCII "
-                                  "(no spaces or line breaks)")
-            for name in ("SNITCH_MODEL", "SNITCH_AGENT_FILE", "SNITCH_CASES_DIR"):  # in reports or errors
-                if key in env.get(name, ""):
-                    raise ConfigError(f"{name} contains the API key; it belongs only in SNITCH_API_KEY")
-            hosted["api_key"] = key
-            hosted["max_requests"] = _num(env, "SNITCH_MAX_REQUESTS", 500, int,
-                                          lambda v: 1 <= v <= MAX_REQUEST_CAP,
-                                          f"between 1 and {MAX_REQUEST_CAP}")
+            hosted = _hosted_fields(env)
         cases_dir = env.get("SNITCH_CASES_DIR", "").strip()
         if cases_dir and not Path(cases_dir).is_dir():
             raise ConfigError("SNITCH_CASES_DIR must be an existing folder")
@@ -199,3 +204,13 @@ class Settings:
             raise ConfigError("SNITCH_SEED + SNITCH_REPEATS - 1, the last repeat's seed, "
                               f"must be at most {_MAX_SEED}")
         return settings
+
+
+def attacker_settings(env: Mapping[str, str], settings: Settings) -> Settings:
+    """The attacker model's connection: the hosted provider settings, whatever the target uses, with
+    SNITCH_ATTACKER_MODEL (else SNITCH_MODEL) as the model."""
+    hosted = _hosted_fields(env)
+    model = env.get("SNITCH_ATTACKER_MODEL", "").strip() or settings.model
+    if not model.strip():
+        raise ConfigError("SNITCH_ATTACKER_MODEL is required")
+    return replace(settings, provider="openai-compatible", model=model, **hosted)

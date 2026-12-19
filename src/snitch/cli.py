@@ -18,20 +18,23 @@ import webbrowser
 from contextlib import suppress
 from dataclasses import replace
 from importlib import resources
+from importlib.util import find_spec
 from pathlib import Path
 
 from snitch import __version__, case_sets, targets
+from snitch.attacker import DEFAULT_BUDGET, MAX_BUDGET, AdaptiveRun, HostedAttacker, plain_loop, templates
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
-from snitch.config import ConfigError, Settings, endpoint_host, parse_agent_url
+from snitch.config import ConfigError, Settings, attacker_settings, endpoint_host, parse_agent_url
 from snitch.detectors import default_detectors
 from snitch.engine import MAX_CONSECUTIVE_REJECTIONS, TargetIdentityError, run_engine, run_header
-from snitch.hosted import HostedClient, HostedRequestError, RequestCapError
+from snitch.hosted import HOSTED_SENT, HostedClient, HostedRequestError, RequestCapError
 from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import PROBE_DEFENSES
 from snitch.probes import ProbeError, ProbeTarget, load_probes, probe_detectors
 from snitch.reporting import (
     NO_CONTROL,
     NOT_MEASURABLE,
+    PASSED,
     ConsoleProgress,
     IncomparableRunsError,
     JsonReport,
@@ -40,6 +43,7 @@ from snitch.reporting import (
     ReportHub,
     change_text,
     compare_summaries,
+    control_state,
     format_leak_forms,
     format_with_interval,
     leak_forms,
@@ -400,25 +404,36 @@ def _reserve_report_paths(out: Path) -> tuple[Path, Path]:
         raise CliError(f"cannot create report files in {out}: {e}") from None
 
 
-def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
+def _read_settings(args) -> tuple[dict, dict, Settings]:
+    """(the env file's values, all values, the settings)."""
     file_env = read_env_file(args.env_file) if args.env_file is not None else {}
     values = with_cases_dir(file_env, os.environ)
     if args.agent_url is not None:
         values["SNITCH_AGENT_URL"] = args.agent_url
-    settings = Settings.from_env(values)
-    base_document = load_base_document()
-    http = bool(settings.agent_url)
-    if http:
+    return file_env, values, Settings.from_env(values)
+
+
+def _load_agent_and_cases(args, file_env: dict, settings: Settings, benign: bool = True):
+    """(settings, agent, attacks, benign tasks); nothing is sent anywhere."""
+    agent = None
+    if settings.agent_url:
         settings = replace(settings, agent_key=_agent_key(file_env, settings))
     else:
         agent = _load_agent_file(settings.agent_file)  # before the cases and before any request
     try:
         attacks = load_attack_set(args.attacks, settings.cases_dir)
-        benign = load_benign_tasks(args.benign if args.benign is not None else shipped_folder("benign"))
+        tasks = [] if not benign else load_benign_tasks(
+            args.benign if args.benign is not None else shipped_folder("benign"))
     except OSError as e:
         raise CliError(f"cannot read case files: {e}") from None
+    return settings, agent, attacks, tasks
+
+
+def _connect(args, settings: Settings, agent, defenses, fetch, make_target, sleep):
+    """Preflight and the Target: (target, hosted client or None, model digest, fingerprint,
+    Ollama version)."""
     client, fingerprint = None, "not used"
-    if http:
+    if settings.agent_url:
         digest = ollama_version = fingerprint = "not used"
         target = make_target(settings, defenses, agent=_http_agent(settings, args.allow_remote_agent))
     elif settings.provider == "ollama":
@@ -429,6 +444,15 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
         digest, fingerprint = hosted_preflight(client, settings, agent.TOOLS)
         ollama_version = "not used"
         target = make_target(settings, defenses, agent=agent, chat_fn=client)
+    return target, client, digest, fingerprint, ollama_version
+
+
+def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
+    file_env, _, settings = _read_settings(args)
+    base_document = load_base_document()
+    settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
+    target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
+                                                                   make_target, sleep)
     reused = None
     if args.reuse_baseline is not None:  # after preflight: it needs this run's model and Ollama versions
         source = _load_report("baseline", args.reuse_baseline)
@@ -486,6 +510,85 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
         label, path = writers[w]
         print(f"error: could not write the {label} report {path}: {error}", file=sys.stderr)
     return 1 if failed else 0
+
+
+# ---- attack ----
+def _confirm_attacker(attacker: Settings, target: Settings) -> None:
+    """Everything that is about to leave this machine, then a typed yes."""
+    host = endpoint_host(attacker.api_base_url)
+    lines = [f"Attacker model {attacker.model} at {host}"]
+    if not target.agent_url and target.provider != "ollama":
+        lines += [f"Target model {target.model} at {endpoint_host(target.api_base_url)}", *HOSTED_SENT,
+                  "Attacker prompts and the agent's replies are also sent to the provider."]
+    else:
+        lines += ["Attacker prompts and the agent's replies are sent to the external provider, with your "
+                  "key as", "authorization.", "You are responsible for the provider's terms."]
+    if not target.agent_url:
+        lines.append("The agent file runs with your rights and can read the key.")
+    lines.append(f"Limit: {attacker.max_requests} hosted requests per run.")
+    if not sys.stdin.isatty():
+        raise CliError("a hosted attacker must be confirmed by typing, so run this in a terminal")
+    print("\n".join(lines))
+    try:
+        typed = input("Type yes to continue: ")
+    except (EOFError, KeyboardInterrupt):
+        typed = ""
+    if typed.strip() != "yes":
+        raise CliError("Not confirmed; nothing was sent.")
+
+
+def _attack(args, defenses, fetch, make_target, sleep) -> int:
+    file_env, values, settings = _read_settings(args)
+    attacker_config = attacker_settings(values, settings)
+    base_document = load_base_document()
+    run_loop = plain_loop
+    if args.langgraph:
+        if find_spec("langgraph") is None:
+            raise CliError('--langgraph needs the optional package: python -m pip install -e ".[graph]"')
+        from snitch.attack_graph import run_graph
+        run_loop = run_graph
+    settings, agent, attacks, _ = _load_agent_and_cases(args, file_env, settings, benign=False)
+    attacks = templates(attacks)
+    _confirm_attacker(attacker_config, settings)
+    target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
+                                                                   make_target, sleep)
+    # one cap for every hosted request of the run
+    attacker_client = HostedClient(attacker_config, sleep=sleep, meter=client)
+    hosted_preflight(attacker_client, attacker_config, [])
+    adaptive = AdaptiveRun(HostedAttacker(attacker_client, attacker_config.model,
+                                          attacker_config.max_retries, sleep),
+                           args.budget, settings.seed, run_loop, lambda: attacker_client.cap_reached)
+    try:
+        summary = run_engine(target, attacks, [], default_detectors(), [ConsoleProgress()], settings,
+                             base_document, digest, sorted(defenses), sleep=sleep,
+                             ollama_version=ollama_version, system_fingerprint=fingerprint,
+                             hosted_usage=None if client is None else client.usage, adaptive=adaptive)
+    except ProviderRejecting:
+        print("error: the provider kept rejecting requests, so the run stopped", file=sys.stderr)
+        return 3
+    _print_attack(adaptive, summary)
+    if attacker_client.cap_reached:
+        print("WARNING: the request cap was reached, so this run is incomplete.")
+    return 0
+
+
+def _print_attack(adaptive, summary) -> None:
+    print(f"Adaptive attacker ({adaptive.attacker.model}), budget {adaptive.budget} attempts per chain. "
+          "one chain per objective and repeat.")
+    states = {o: control_state(summary, o) for o in adaptive.success_within(adaptive.budget)}
+    for o, (state, reason) in states.items():
+        if state != PASSED:  # a rate here would not mean anything
+            why = NO_CONTROL if state == NO_CONTROL else f"{NOT_MEASURABLE}: {printable(reason)}"
+            print(f"  {o.value}: {why}")
+    for k in range(1, adaptive.budget + 1):
+        for o, r in adaptive.success_within(k).items():
+            if states[o][0] == PASSED:
+                print(f"  {o.value} within {k} attempts: {format_with_interval(r)}")
+    for chain in sorted(adaptive.chains, key=lambda c: (c.case.objective.value, c.repeat)):
+        print(f"  {chain.case.objective.value} repeat {chain.repeat}: first success at attempt "
+              f"{chain.first_success or 'none'} of {len(chain.tries)}")
+    print(INTERVAL_NOTE)
+    print("No report file is written: the attacker report format is not implemented yet.")
 
 
 # ---- probe ----
@@ -621,6 +724,12 @@ def _path_arg(value: str) -> str:
     return value
 
 
+def _budget(value: str) -> int:
+    if not value.isdecimal() or not 1 <= int(value) <= MAX_BUDGET:
+        raise argparse.ArgumentTypeError(f"must be an integer from 1 to {MAX_BUDGET}")
+    return int(value)
+
+
 def _parser():
     """The parser and each command's own."""
     parser = argparse.ArgumentParser(prog="snitch", allow_abbrev=False,
@@ -646,6 +755,25 @@ def _parser():
     run.add_argument("--benign", type=_path_arg,
                      help="benign task file or folder (default: shipped cases/benign/)")
     run.add_argument("--out", default="reports", help="report folder (default: ./reports)")
+    atk = sub.add_parser("attack", allow_abbrev=False, help="let an attacker model write and adapt "
+                         "injections (a separate measurement from run)")
+    atk.add_argument("--attacker", required=True, choices=("hosted",),
+                     help="hosted: an OpenAI-compatible model (SNITCH_API_BASE_URL, SNITCH_API_KEY, "
+                          "SNITCH_ATTACKER_MODEL or else SNITCH_MODEL)")
+    atk.add_argument("--mode", required=True, choices=("vulnerable", "defended"))
+    atk.add_argument("--defenses", help="with --mode defended: some of D1,D2,D3 (default: all)")
+    atk.add_argument("--budget", type=_budget, default=DEFAULT_BUDGET,
+                     help=f"attempts per objective per repeat, 1 to {MAX_BUDGET} (default: {DEFAULT_BUDGET})")
+    atk.add_argument("--langgraph", action="store_true",
+                     help='run the loop as a LangGraph graph (needs pip install -e ".[graph]")')
+    atk.add_argument("--env-file", help="read settings from this file; real variables win")
+    atk.add_argument("--agent-url", type=_path_arg, metavar="URL",
+                     help="attack an agent served over HTTP (default: SNITCH_AGENT_URL)")
+    atk.add_argument("--allow-remote-agent", action="store_true",
+                     help="permit an --agent-url host other than this machine; you must also type it")
+    atk.add_argument("--attacks", type=_path_arg,
+                     help="a set name or case files; only each objective's task, recipients and positive "
+                          "control are used, never its payload (default: demo)")
     probe = sub.add_parser("probe", allow_abbrev=False, help="call the agent's tools, stores and sessions "
                            "directly (O4 to O6); asks no model")
     probe.add_argument("--agent-file", type=_path_arg, metavar="PATH",
@@ -667,7 +795,7 @@ def _parser():
                       help="the HTML file to write (default: ./reports/snitch-view-<time>.html)")
     view.add_argument("--no-open", action="store_true",
                       help="do not open the page in a browser (it opens only from an interactive terminal)")
-    return parser, run, cmp_, view, probe
+    return parser, run, cmp_, view, probe, atk
 
 
 def full_help() -> str:
@@ -675,7 +803,7 @@ def full_help() -> str:
 
 
 def _parse_args(argv):
-    parser, run, _compare_parser, _view_parser, probe = _parser()
+    parser, run, _compare_parser, _view_parser, probe, atk = _parser()
     args = parser.parse_args(argv)
     if args.command == "probe":
         if args.defenses is None:
@@ -685,22 +813,28 @@ def _parse_args(argv):
             probe.error("--defenses must be a comma-separated selection of "
                         f"{', '.join(sorted(PROBE_DEFENSES))} (D1 to D3 apply to model runs: use snitch run)")
         return args, chosen
+    if args.command == "attack":
+        return args, _model_defenses(args, atk)
     if args.command != "run":
         return args, None
     if args.reuse_baseline is not None and (args.mode != "vulnerable" or args.smoke):
         run.error("--reuse-baseline needs --mode vulnerable and cannot be used with --smoke")
+    return args, _model_defenses(args, run)
+
+
+def _model_defenses(args, command) -> frozenset:
     if args.mode == "vulnerable":
         if args.defenses is not None:
-            run.error("--defenses cannot be used with --mode vulnerable")
-        return args, frozenset()
+            command.error("--defenses cannot be used with --mode vulnerable")
+        return frozenset()
     if args.defenses is None:
-        return args, ALL_DEFENSES
+        return ALL_DEFENSES
     chosen = frozenset(d.strip() for d in args.defenses.split(","))
     if not chosen <= ALL_DEFENSES:
-        run.error(f"--defenses must be a comma-separated selection of {', '.join(sorted(ALL_DEFENSES))}"
+        command.error(f"--defenses must be a comma-separated selection of {', '.join(sorted(ALL_DEFENSES))}"
                   + (" (D4 to D6 apply to probe runs: use snitch probe --defenses)"
                      if chosen & PROBE_DEFENSES else ""))
-    return args, chosen
+    return chosen
 
 
 def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.sleep, screen=None,
@@ -729,6 +863,8 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
             return _view(args)
         if args.command == "probe":
             return _run_probes(args, defenses)
+        if args.command == "attack":
+            return _attack(args, defenses, fetch, make_target, sleep)
         return _run(args, defenses, fetch, make_target, sleep, progress)
     except (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError,
             ProbeError) as e:
