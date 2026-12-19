@@ -199,22 +199,23 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
     canaries = CanaryPair.generate()
     hub = ReportHub(listeners)
     control = control or stop.Control()  # so that the engine can stop its own run
-    rejections, tripped, tally_lock = [0], threading.Event(), threading.Lock()
+    rejections, tripped, tally_lock = {"target": 0, "attacker": 0}, threading.Event(), threading.Lock()
 
-    def tally(error=None):
-        """An attempt ended. Rejected by the provider: count it. Anything else breaks the streak."""
+    def tally(error=None, side="target"):
+        """An attempt or attacker call ended. Rejected by the provider: count it. Anything else breaks
+        that side's streak only, or an answering attacker would hide a rejecting target."""
         try:
             status = getattr(error, "status", None)
         except Exception:  # an odd error object must not crash the attempt
             status = None
         with tally_lock:
             if status in REJECTED_STATUSES:
-                rejections[0] += 1
-                if rejections[0] >= MAX_CONSECUTIVE_REJECTIONS:
+                rejections[side] += 1
+                if sum(rejections.values()) >= MAX_CONSECUTIVE_REJECTIONS:
                     tripped.set()
                     control.stop.set()  # no attempt and no request starts after this
             else:
-                rejections[0] = 0
+                rejections[side] = 0
     control_requests = _control_requests(attacks)
 
     def make_jobs(r):
@@ -314,7 +315,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
             (finding,) = attempt(job, on_reply=replies.append)
             return finding, replies[0] if replies else None
         try:
-            hub.add(adaptive(a, r, canaries, send))
+            hub.add(adaptive(a, r, canaries, send, lambda error=None: tally(error, "attacker")))
         except Exception:  # a bug, not data: the other chains must not spend their budgets first
             if settings.max_workers > 1:
                 control.stop.set()

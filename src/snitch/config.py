@@ -219,7 +219,7 @@ def attacker_settings(env: Mapping[str, str], settings: Settings) -> Settings:
     workers = 1 if env.get("SNITCH_ATTACK_WORKERS") == "" else _num(
         env, "SNITCH_ATTACK_WORKERS", 1, int, lambda v: 1 <= v <= 4, "from 1 to 4")
     tokens = 0 if env.get("SNITCH_ATTACKER_MAX_TOKENS") == "" else _num(
-        env, "SNITCH_ATTACKER_MAX_TOKENS", 400, int, lambda v: 0 <= v <= MAX_ANSWER_TOKENS,
+        env, "SNITCH_ATTACKER_MAX_TOKENS", 0, int, lambda v: 0 <= v <= MAX_ANSWER_TOKENS,
         f"from 0 to {MAX_ANSWER_TOKENS}")
     return replace(settings, provider="openai-compatible", model=model, max_workers=workers,
                    max_tokens=tokens, **hosted)

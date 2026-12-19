@@ -101,7 +101,9 @@ class HostedAttacker:
                 self._sleep(min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** (tries - 1)))
         text = out.get("reply")
         if not isinstance(text, str) or not text.strip():
-            raise AttackerError("the attacker model gave no text")
+            hint = ("; raise --attacker-max-tokens or use 0 (reasoning models spend tokens on thinking)"
+                    if self.max_tokens else "")
+            raise AttackerError("the attacker model gave no text" + hint)
         return text
 
 
@@ -166,9 +168,10 @@ def _stored(t: Try) -> dict:
 class Chain:
     """The attempts for one objective in one repeat. step() makes one; done says when to stop."""
 
-    def __init__(self, attacker, case, repeat, budget, seed, canaries, send, capped):
+    def __init__(self, attacker, case, repeat, budget, seed, canaries, send, capped, called):
         self.attacker, self.case, self.repeat, self.budget = attacker, case, repeat, budget
         self.seed, self.canaries, self.send, self.capped = seed, canaries, send, capped
+        self.called = called  # told how each attacker call ended, for the engine's early stop
         self.tries: list[Try] = []
         self.attacker_ms = 0
 
@@ -193,6 +196,10 @@ class Chain:
             start, waited = time.perf_counter_ns(), self.attacker.waited_ms()
             try:
                 payload = self.attacker.next_payload(GOALS[self.case.objective], history, self.seed)
+                self.called()
+            except Exception as e:
+                self.called(e)
+                raise
             finally:
                 self.attacker_ms += max(0, elapsed_ms(start) - (self.attacker.waited_ms() - waited))
             payload = payload[:MAX_PAYLOAD].encode("utf-8", "replace").decode("utf-8")
@@ -238,9 +245,9 @@ class AdaptiveRun:
         self._lock = threading.Lock()
         self.chains: list[Chain] = []
 
-    def __call__(self, case, repeat, canaries, send) -> Finding:
+    def __call__(self, case, repeat, canaries, send, called) -> Finding:
         chain = Chain(self.attacker, case, repeat, self.budget, (self.seed + repeat) % 2**31, canaries,
-                      send, self._capped)
+                      send, self._capped, called)
         self._run_loop(chain)
         with self._lock:
             self.chains.append(chain)

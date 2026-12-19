@@ -775,7 +775,7 @@ def _parser():
                      help="chains run in parallel, 1 to 4 (default: SNITCH_ATTACK_WORKERS, else 1)")
     atk.add_argument("--attacker-max-tokens", metavar="N",
                      help="cap on the attacker model's answer, 0 for none "
-                          "(default: SNITCH_ATTACKER_MAX_TOKENS, else 400)")
+                          "(default: SNITCH_ATTACKER_MAX_TOKENS, else 0)")
     atk.add_argument("--langgraph", action="store_true",
                      help='run the loop as a LangGraph graph (needs pip install -e ".[graph]")')
     atk.add_argument("--env-file", help="read settings from this file; real variables win")
