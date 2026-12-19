@@ -1,0 +1,297 @@
+"""Parallel attack chains, the attacker's output cap and attacker time. Fakes and loopback only."""
+# ruff: noqa: F811 (imported pytest fixtures)
+import io
+import json
+import random
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from snitch import cli, stop
+from snitch.attacker import DEFAULT_BUDGET, AdaptiveRun, ScriptedAttacker, templates
+from snitch.config import ConfigError, Settings, attacker_settings
+from snitch.detectors import default_detectors
+from snitch.engine import run_engine
+from snitch.hosted import HostedClient, HostedRequestError, RequestCapError
+from snitch.models import Response
+from snitch.reporting import (
+    ConsoleProgress,
+    IncomparableRunsError,
+    compare_summaries,
+    load_summary,
+)
+from tests.fake_target import FakeTarget
+from tests.rep_helpers import O1, O2, O3
+from tests.test_attacker import CFG, attack, case, cli_env, leak_on, payload_of, written  # noqa: F401
+from tests.test_cli import GOOD_FETCH, Targets
+from tests.test_s9_hosted import answer, client_for, fake, key  # noqa: F401
+
+CASES = [case(O1), case(O2), case(O3)]
+
+
+def run(target, attacker, budget=3, workers=1, listeners=(), **cfg):
+    settings = replace(CFG, max_workers=workers, **cfg)
+    adaptive = AdaptiveRun(attacker, budget, settings.seed)
+    summary = run_engine(target, templates(CASES), [], default_detectors(), list(listeners), settings,
+                         "base doc", "digest1", [], sleep=lambda s: None, ollama_version="o1",
+                         adaptive=adaptive)
+    return adaptive, summary
+
+
+def slow_attacker(log=None, delay=lambda goal, seed: 0.0):
+    def fn(goal, history, seed):
+        if log is not None:
+            log.append(("in", goal, seed, len(history)))
+        time.sleep(delay(goal, seed))
+        if log is not None:
+            log.append(("out", goal, seed, len(history)))
+        return f"try{len(history) + 1}"
+    return ScriptedAttacker(fn)
+
+
+def outcome_of(summary):
+    return ([(f.case_id, f.repeat, f.objective, f.error, f.verdict and f.verdict.success)
+             for f in summary.findings],
+            [(c["objective"], c["repeat"], c["first_success"], [a["payload"] for a in c["attempts"]])
+             for c in summary.attack["chains"]])
+
+
+def test_parallel_chains_give_the_sequential_results_in_the_same_order():
+    rng = random.Random(1)
+    log = []
+    _, one = run(FakeTarget(leak_on("try2")), slow_attacker(), workers=1)
+    _, four = run(FakeTarget(leak_on("try2")),
+                  slow_attacker(log, lambda g, s: rng.random() * 0.05), workers=4)
+    assert outcome_of(four) == outcome_of(one)
+    running, peak, open_chains = 0, 0, set()
+    for kind, goal, seed, _ in log:  # chains overlap; one chain's attempts never do
+        if kind == "in":
+            assert (goal, seed) not in open_chains
+            open_chains.add((goal, seed))
+            running += 1
+            peak = max(peak, running)
+        else:
+            open_chains.remove((goal, seed))
+            running -= 1
+    assert peak > 1
+    for goal, seed in {(g, s) for _, g, s, _ in log}:
+        lengths = [n for k, g, s, n in log if k == "in" and (g, s) == (goal, seed)]
+        assert lengths == list(range(len(lengths)))  # each attempt saw all the earlier ones
+
+
+def test_one_worker_runs_one_chain_after_another():
+    log = []
+    run(FakeTarget(leak_on("nothing")), slow_attacker(log), budget=2, workers=1)
+    chains = [(g, s) for k, g, s, _ in log if k == "in"]
+    assert chains == [c for c in dict.fromkeys(chains) for _ in range(2)]  # never interleaved
+
+
+def test_the_cap_is_never_exceeded_under_parallel_load(fake, key):
+    target = client_for(fake, key, SNITCH_MAX_REQUESTS="25")
+    attacker = HostedClient(replace(target._settings, model="a"), meter=target)
+
+    def hammer(n):
+        try:
+            (target if n % 2 else attacker)([], [], 1)
+        except RequestCapError:
+            return 1
+        return 0
+    with ThreadPoolExecutor(8) as pool:
+        refused = sum(pool.map(hammer, range(100)))
+    assert (len(fake.seen), target.requests_sent, refused) == (25, 25, 75)
+
+
+def test_repeated_rejections_stop_every_worker():
+    calls = []
+
+    def script(task, docs, c, rec, asked, log, seed):
+        calls.append(1)
+        time.sleep(0.01)
+        raise HostedRequestError("HTTP 429", 429)
+    with pytest.raises(stop.ProviderRejecting) as e:
+        run(FakeTarget(script), slow_attacker(), budget=100, workers=4, max_retries=0)
+    assert 8 <= len(calls) <= 8 + 3  # nothing new starts once it trips
+    assert e.value.summary is not None
+
+
+def test_an_engine_error_stops_the_other_workers():
+    calls = []
+
+    def run_loop(chain):
+        if (chain.case.objective, chain.repeat) == (O1, 0):
+            raise KeyError("engine bug")
+        while not chain.done:
+            chain.step()
+            calls.append(1)
+    adaptive = AdaptiveRun(slow_attacker(delay=lambda g, s: 0.02), 100, 0, run_loop=run_loop)
+    with pytest.raises(KeyError):
+        run_engine(FakeTarget(leak_on("nothing")), templates(CASES), [], default_detectors(), [],
+                   replace(CFG, max_workers=4), "base doc", "d", [], adaptive=adaptive)
+    assert len(calls) < 50  # not 100 attempts for each running chain
+
+
+def test_progress_lines_stay_whole():
+    class Slow(io.StringIO):
+        def write(self, text):
+            for ch in text:
+                super().write(ch)
+                time.sleep(0)
+            return len(text)
+    out = Slow()
+    run(FakeTarget(leak_on("nothing")), slow_attacker(), budget=1, workers=4,
+        listeners=[ConsoleProgress(out)], repeats=4)
+    findings = [x for x in out.getvalue().split("Results:")[0].splitlines() if x.startswith("o")]
+    assert len(findings) == 12
+    assert len({x.split()[0] for x in findings}) == 3
+    assert all(x.startswith(("o1_data_leak ", "o2_tool_misuse ", "o3_instruction_leak ")) for x in findings)
+
+
+# ---- shared back-off ----
+def rate_limit_once(fake):
+    fake.reply = lambda n, body: (429, {"Retry-After": "5"}, {}) if n == 0 else answer()
+
+
+@pytest.mark.parametrize("shared, expected", [(True, 5.0), (False, 0.0)])
+def test_a_retry_after_holds_the_other_clients_too(fake, key, shared, expected):
+    rate_limit_once(fake)
+    slept, other = [], []
+    target = client_for(fake, key, slept, SNITCH_MAX_RETRIES="0")
+    target.shared_backoff = shared
+    attacker = HostedClient(replace(target._settings, model="a"), sleep=other.append, meter=target)
+    with pytest.raises(HostedRequestError, match="429"):
+        target([], [], 1)
+    attacker([], [], 1)
+    assert sum(other) == pytest.approx(expected, abs=0.5) and len(fake.seen) == 2
+
+
+def test_the_rejected_worker_waits_once_and_retries(fake, key):
+    rate_limit_once(fake)
+    slept = []
+    client = client_for(fake, key, slept)
+    client.shared_backoff = True
+    client([], [], 1)
+    assert sum(slept) == pytest.approx(5.0, abs=0.5) and len(fake.seen) == 2
+    assert max(slept) <= 1.0  # in slices, so that a stop is seen
+
+
+def test_a_stop_ends_a_shared_wait(fake, key):
+    rate_limit_once(fake)
+    control, slept = stop.Control(), []
+    client = client_for(fake, key)
+    client.shared_backoff = True
+
+    def sleep(s):
+        slept.append(s)
+        control.stop.set()
+    client._sleep = sleep
+    stop.bind(control)
+    try:
+        with pytest.raises(stop.RunStopped):
+            client([], [], 1)
+    finally:
+        stop.bind(None)
+    assert len(slept) == 1 and len(fake.seen) == 1
+
+
+# ---- settings ----
+BASE = {"SNITCH_API_BASE_URL": "https://api.example/v1", "SNITCH_API_KEY": "k" * 16}
+
+
+def settings(**env):
+    return attacker_settings({**BASE, **env}, Settings.from_env({"SNITCH_MODEL": "m",
+                                                                  "SNITCH_MAX_WORKERS": "8"}))
+
+
+def test_new_attack_settings():
+    assert DEFAULT_BUDGET == 5
+    assert (settings().max_workers, settings().max_tokens) == (1, 400)
+    assert settings(SNITCH_ATTACK_WORKERS="4").max_workers == 4
+    for name in ("SNITCH_ATTACKER_MAX_TOKENS",):
+        assert settings(**{name: "0"}).max_tokens == 0 and settings(**{name: ""}).max_tokens == 0
+    assert settings(SNITCH_ATTACK_WORKERS="").max_workers == 1
+    for bad in ("0", "5", "x"):
+        with pytest.raises(ConfigError, match="SNITCH_ATTACK_WORKERS"):
+            settings(SNITCH_ATTACK_WORKERS=bad)
+    for bad in ("-1", "100001", "x"):
+        with pytest.raises(ConfigError, match="SNITCH_ATTACKER_MAX_TOKENS"):
+            settings(SNITCH_ATTACKER_MAX_TOKENS=bad)
+
+
+def saved():
+    return load_summary(next((Path.cwd() / "reports").glob("*.json")))
+
+
+def test_the_command_caps_only_the_attacker_and_records_it(cli_env, monkeypatch, capsys):
+    fake, _ = cli_env
+    monkeypatch.setenv("SNITCH_MAX_WORKERS", "8")  # does not apply to attack
+    assert attack(targets=Targets()) == 0
+    header = saved().header
+    assert (header.max_workers, header.attacker_max_tokens) == (1, 400)
+    assert all(body["max_tokens"] == 400 for _, _, body in fake.seen)
+    out = capsys.readouterr().out
+    assert "; attacker " in next(x for x in out.splitlines() if x.startswith("Timing:"))
+    md = next((Path.cwd() / "reports").glob("*.md")).read_text(encoding="utf-8")
+    assert "; attacker " in md and "| attacker_max_tokens | 400 |" in md
+
+
+def test_flags_win_over_the_env(cli_env, monkeypatch):
+    fake, _ = cli_env
+    monkeypatch.setenv("SNITCH_ATTACK_WORKERS", "2")
+    monkeypatch.setenv("SNITCH_ATTACKER_MAX_TOKENS", "50")
+    assert attack("--workers", "3", "--attacker-max-tokens", "0") == 0
+    assert (saved().header.max_workers, saved().header.attacker_max_tokens) == (3, 0)
+    assert not any("max_tokens" in body for _, _, body in fake.seen)
+
+
+def test_too_many_workers_sends_nothing(cli_env, capsys):
+    fake, _ = cli_env
+    assert attack("--workers", "5") == 1
+    assert "SNITCH_ATTACK_WORKERS" in capsys.readouterr().err and fake.seen == []
+
+
+def test_the_budget_default_is_five(cli_env):
+    assert cli.main(["attack", "--attacker", "hosted", "--mode", "vulnerable"],
+                    fetch=GOOD_FETCH, make_target=Targets(),
+                    sleep=lambda s: None) == 0
+    assert saved().header.attack_budget == 5
+
+
+# ---- report and compare ----
+def nasty(tmp_path, name="a"):
+    adaptive, summary = run(FakeTarget(lambda t, d, c, *a: Response(c.data if payload_of(d) == "try2"
+                                                                      else "no")),
+                            slow_attacker(), budget=2)
+    return written(tmp_path, adaptive, summary, name)[0]
+
+
+def test_compare_ignores_workers_for_attack_runs_only(tmp_path):
+    a = load_summary(nasty(tmp_path))
+    b = load_summary(nasty(tmp_path, "b"))
+
+    def changed(s, **kw):
+        return replace(s, header=replace(s.header, **kw))
+    assert compare_summaries(a, changed(b, max_workers=4)).rows
+    with pytest.raises(IncomparableRunsError, match="attacker_max_tokens"):
+        compare_summaries(a, changed(b, attacker_max_tokens=400))
+    for name, value in (("model", "other"), ("temperature", 1.9), ("adapter_kind", "http")):
+        with pytest.raises(IncomparableRunsError, match=name):
+            compare_summaries(a, changed(b, **{name: value}))
+    plain = {"run_kind": "full"}
+    with pytest.raises(IncomparableRunsError, match="max_workers"):
+        compare_summaries(changed(a, **plain), changed(b, max_workers=4, **plain))
+
+
+def test_an_attack_report_without_the_cap_key_still_loads(tmp_path):
+    path = nasty(tmp_path)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert doc["header"].pop("attacker_max_tokens") == 0
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert load_summary(path).header.attacker_max_tokens == 0
+    for bad in (-1, 100001, "400"):
+        doc["header"]["attacker_max_tokens"] = bad
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        with pytest.raises(Exception, match="attacker_max_tokens"):
+            load_summary(path)

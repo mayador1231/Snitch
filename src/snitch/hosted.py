@@ -151,6 +151,9 @@ class HostedClient:
         self.requests_sent = 0
         self._cap_reached = False
         self._meter = meter or self
+        # parallel chains: a 429's Retry-After holds every client on this meter, not only one thread
+        self.shared_backoff = False
+        self._hold_until = 0.0  # time.monotonic()
 
     def usage(self) -> dict:
         meter = self._meter  # requests and cap are shared; the models seen are this client's own
@@ -199,9 +202,27 @@ class HostedClient:
     def cap_reached(self) -> bool:
         return self._meter._cap_reached
 
+    def _waited(self, pause, seconds: float) -> None:
+        start = time.perf_counter_ns()
+        pause(seconds)
+        self._local.waited_ns = getattr(self._local, "waited_ns", 0) + time.perf_counter_ns() - start
+
+    def _pause_in_slices(self, seconds: float) -> None:
+        while seconds > 0:  # so that a stop is seen within a second
+            stop.check()
+            self._sleep(min(1.0, seconds))
+            seconds -= 1.0
+
+    def _wait_for_hold(self) -> None:
+        meter, waited_to = self._meter, 0.0
+        while meter.shared_backoff and meter._hold_until > waited_to:  # again only if it was extended
+            waited_to = meter._hold_until
+            self._waited(self._pause_in_slices, waited_to - time.monotonic())
+
     def _post(self, data: bytes) -> bytes:
         tries = 0
         while True:
+            self._wait_for_hold()
             self._count()
             tries += 1
             request = urllib.request.Request(self._url, data=data, method="POST", headers={
@@ -232,22 +253,27 @@ class HostedClient:
             if code != 429 and not 500 <= code <= 599:
                 raise HostedRequestError(f"HTTP {code}", code)
             wait = parse_retry_after(header, now=time.time())
+            held = code == 429 and wait is not None and self._meter.shared_backoff
+            if held:  # before any give-up below: the others must wait either way
+                with self._meter._lock:
+                    self._meter._hold_until = max(self._meter._hold_until,
+                                                  time.monotonic() + min(wait, MAX_RETRY_AFTER_S))
             if wait is not None and wait > MAX_RETRY_AFTER_S:
                 raise HostedRequestError(f"server asked to wait longer than {MAX_RETRY_AFTER_S} s", code)
             if tries > self._settings.max_retries:
                 raise HostedRequestError(f"HTTP {code} after {tries} tries", code)
+            if held:
+                continue  # the wait at the top of the loop is this one
             if wait is None:
                 wait = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** (tries - 1))
-            start = time.perf_counter_ns()
-            self._sleep(wait)
-            self._local.waited_ns = (getattr(self._local, "waited_ns", 0)
-                                     + time.perf_counter_ns() - start)
+            self._waited(self._sleep, wait)
 
     def _exchange(self, messages, tools, seed) -> tuple[dict, str, str]:
         """One request: (the answer's JSON object, its model, its system fingerprint)."""
         s = self._settings
         body = self._post(json.dumps({"model": s.model, "messages": _history(messages),
                                       **({"tools": tools} if tools else {}),  # OpenAI refuses []
+                                      **({"max_tokens": s.max_tokens} if s.max_tokens else {}),
                                       "temperature": s.temperature, "seed": seed,
                                       "stream": False}).encode())
         try:

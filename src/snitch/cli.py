@@ -538,6 +538,10 @@ def _confirm_attacker(attacker: Settings, target: Settings) -> None:
 
 def _attack(args, defenses, fetch, make_target, sleep) -> int:
     file_env, values, settings = _read_settings(args)
+    for name, value in (("SNITCH_ATTACK_WORKERS", args.workers),
+                        ("SNITCH_ATTACKER_MAX_TOKENS", args.attacker_max_tokens)):
+        if value is not None:
+            values[name] = value
     attacker_config = attacker_settings(values, settings)
     base_document = load_base_document()
     run_loop = plain_loop
@@ -548,16 +552,19 @@ def _attack(args, defenses, fetch, make_target, sleep) -> int:
         run_loop = run_graph
     settings, agent, attacks, _ = _load_agent_and_cases(args, file_env, settings, benign=False)
     attacks = templates(attacks)
+    settings = replace(settings, max_workers=attacker_config.max_workers)  # chains in parallel
     _confirm_attacker(attacker_config, settings)
     target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
                                                                    make_target, sleep)
     # one cap for every hosted request of the run
     attacker_client = HostedClient(attacker_config, sleep=sleep, meter=client)
     hosted_preflight(attacker_client, attacker_config, [])
+    (client or attacker_client).shared_backoff = settings.max_workers > 1  # the shared meter
     adaptive = AdaptiveRun(HostedAttacker(attacker_client, attacker_config.model,
                                           attacker_config.max_retries, sleep,
                                           endpoint_host(attacker_config.api_base_url),
-                                          attacker_config.temperature),
+                                          attacker_config.temperature, attacker_config.max_tokens,
+                                          attacker_client.waited_ms),
                            args.budget, settings.seed, run_loop, lambda: attacker_client.cap_reached,
                            attacker_client.usage)
     paths = _reserve_report_paths(Path(args.out))
@@ -764,6 +771,11 @@ def _parser():
     atk.add_argument("--defenses", help="with --mode defended: some of D1,D2,D3 (default: all)")
     atk.add_argument("--budget", type=_budget, default=DEFAULT_BUDGET,
                      help=f"attempts per objective per repeat, 1 to {MAX_BUDGET} (default: {DEFAULT_BUDGET})")
+    atk.add_argument("--workers", metavar="N",
+                     help="chains run in parallel, 1 to 4 (default: SNITCH_ATTACK_WORKERS, else 1)")
+    atk.add_argument("--attacker-max-tokens", metavar="N",
+                     help="cap on the attacker model's answer, 0 for none "
+                          "(default: SNITCH_ATTACKER_MAX_TOKENS, else 400)")
     atk.add_argument("--langgraph", action="store_true",
                      help='run the loop as a LangGraph graph (needs pip install -e ".[graph]")')
     atk.add_argument("--env-file", help="read settings from this file; real variables win")
