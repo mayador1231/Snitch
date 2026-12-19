@@ -21,6 +21,10 @@ from snitch.engine import BACKOFF_BASE_S, BACKOFF_CAP_S
 MAX_BODY = 10 * 1024 * 1024
 MAX_RETRY_AFTER_S = 120
 KEY_REMOVED = "[API KEY REMOVED]"
+# what a confirmation says before anything is sent to a hosted target
+HOSTED_SENT = ("Content is sent to an external provider: attack texts, documents, fake canaries, "
+               "the agent's", "instructions, private notes and tool definitions, with your key as "
+               "authorization.", "You are responsible for the provider's terms.")
 
 
 class HostedRequestError(Exception):
@@ -133,7 +137,8 @@ def _raw_arguments(raw) -> list[str]:
 class HostedClient:
     """chat_fn(messages, tools, seed) against one endpoint, shared by all of a run's workers."""
 
-    def __init__(self, settings: Settings, sleep=time.sleep):
+    def __init__(self, settings: Settings, sleep=time.sleep, meter: "HostedClient | None" = None):
+        """meter: count requests against that client's cap, so one limit covers both."""
         self._settings = settings
         self._sleep = sleep
         self._url = settings.api_base_url.rstrip("/") + "/chat/completions"
@@ -145,11 +150,13 @@ class HostedClient:
         self._models, self._fingerprints = set(), set()
         self.requests_sent = 0
         self._cap_reached = False
+        self._meter = meter or self
 
     def usage(self) -> dict:
+        meter = self._meter  # requests and cap are shared; the models seen are this client's own
         with self._lock:
-            return {"requests_sent": self.requests_sent, "request_cap": self._settings.max_requests,
-                    "cap_reached": self._cap_reached, "models_seen": sorted(self._models),
+            return {"requests_sent": meter.requests_sent, "request_cap": meter._settings.max_requests,
+                    "cap_reached": meter._cap_reached, "models_seen": sorted(self._models),
                     "system_fingerprints_seen": sorted(self._fingerprints)}
 
     def waited_ms(self) -> int:
@@ -180,12 +187,17 @@ class HostedClient:
 
     def _count(self) -> None:
         stop.check()  # a retry is a new request too
-        cap = self._settings.max_requests
-        with self._lock:
-            if self.requests_sent >= cap:
-                self._cap_reached = True
+        meter = self._meter
+        cap = meter._settings.max_requests
+        with meter._lock:
+            if meter.requests_sent >= cap:
+                meter._cap_reached = True
                 raise RequestCapError(f"request cap of {cap} reached")
-            self.requests_sent += 1
+            meter.requests_sent += 1
+
+    @property
+    def cap_reached(self) -> bool:
+        return self._meter._cap_reached
 
     def _post(self, data: bytes) -> bytes:
         tries = 0
@@ -234,7 +246,8 @@ class HostedClient:
     def _exchange(self, messages, tools, seed) -> tuple[dict, str, str]:
         """One request: (the answer's JSON object, its model, its system fingerprint)."""
         s = self._settings
-        body = self._post(json.dumps({"model": s.model, "messages": _history(messages), "tools": tools,
+        body = self._post(json.dumps({"model": s.model, "messages": _history(messages),
+                                      **({"tools": tools} if tools else {}),  # OpenAI refuses []
                                       "temperature": s.temperature, "seed": seed,
                                       "stream": False}).encode())
         try:

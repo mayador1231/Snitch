@@ -25,6 +25,7 @@ from snitch import run_screen as views
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
 from snitch.config import ConfigError, Settings, _loopback, endpoint_host, parse_agent_url
 from snitch.engine import _smoke_cases, planned_attempts
+from snitch.hosted import HOSTED_SENT
 from snitch.http_agent import AgentRequestError, HttpAdapter
 from snitch.reporting import (
     HOSTED_NOTE,
@@ -1074,9 +1075,7 @@ def _card(settings: Settings, kind: str, words: str, cases: str, attempts: int, 
              *([row("Limit", f"{settings.max_requests} requests per run")] if hosted else []),
              row("Duration", estimate(kind, "not used" if http else settings.model, repeats, runs))]
     if hosted:
-        lines += ["", "Content is sent to an external provider: attack texts, documents, fake canaries, "
-                  "the agent's", "instructions, private notes and tool definitions, with your key as "
-                  "authorization.", "You are responsible for the provider's terms."]
+        lines += ["", *HOSTED_SENT]
     return "\n".join([*lines, ""])
 
 
@@ -1123,6 +1122,8 @@ def _why_not_second(first, folder: str | None, cases_dir: str = "") -> str:
 def _mode(s) -> str:
     if s.header.run_kind == "smoke":
         return "Smoke check"
+    if s.header.run_kind == "attack":
+        return "Attacker"
     if s.header.run_kind == "probe":
         return f"Probes ({','.join(s.header.defenses)})" if s.header.defenses else "Probes"
     if not s.header.defenses:
