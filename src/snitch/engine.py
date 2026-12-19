@@ -194,6 +194,8 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
     else:
         header = run_header(target, attacks, benign_tasks, settings, base_document, model_version, defenses,
                             ollama_version, run_kind, system_fingerprint)
+    if adaptive:
+        header = replace(header, run_kind="attack", **adaptive.header())
     canaries = CanaryPair.generate()
     hub = ReportHub(listeners)
     control = control or stop.Control()  # so that the engine can stop its own run
@@ -381,12 +383,13 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         pool.shutdown(wait=not forced, cancel_futures=control is not None)
     run_wall_ms = elapsed_ms(started)
     hosted = None if hosted_usage is None else hosted_usage()
+    attack = adaptive.section() if adaptive else None
     if stopped or tripped.is_set():  # a trip on the very last attempt also ends as an incomplete run
-        summary = hub.partial(header, positive, run_wall_ms, hosted)
+        summary = hub.partial(header, positive, run_wall_ms, hosted, attack)
         if tripped.is_set():
             raise stop.ProviderRejecting(summary, 0 if hosted is None else hosted["requests_sent"])
         raise stop.RunStopped(summary)
-    summary = hub.complete(header, positive, run_wall_ms, hosted)
+    summary = hub.complete(header, positive, run_wall_ms, hosted, attack)
     if listener_failures is not None:
         listener_failures.extend(hub.failures)
     return summary

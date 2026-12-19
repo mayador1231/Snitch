@@ -16,6 +16,7 @@ from snitch.reporting import (
     NOT_MEASURABLE,
     PASSED,
     SMOKE_SENTENCE,
+    IncomparableRunsError,
     Summary,
     _counts_line,
     _outcome,
@@ -413,6 +414,8 @@ def _defense_label(s: Summary) -> str:
 def build_data(named: list[tuple[str, Summary]]) -> dict:
     """named: (file name, Summary) for one report or for before and after. Two reports are compared first, so
     an incomparable pair raises IncomparableRunsError and nothing is built."""
+    if any(s.header.run_kind == "attack" for _, s in named):
+        raise IncomparableRunsError("the dashboard does not show attack reports yet; read the .md report")
     two, probe = len(named) == 2, _probe(named)
     comparison = compare_summaries(named[0][1], named[1][1]) if two else None
     labels = ("Before", "After") if two else ("This run",)

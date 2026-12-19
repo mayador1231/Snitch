@@ -1122,6 +1122,8 @@ def _why_not_second(first, folder: str | None, cases_dir: str = "") -> str:
 def _mode(s) -> str:
     if s.header.run_kind == "smoke":
         return "Smoke check"
+    if s.header.run_kind == "attack":
+        return "Attacker"
     if s.header.run_kind == "probe":
         return f"Probes ({','.join(s.header.defenses)})" if s.header.defenses else "Probes"
     if not s.header.defenses:

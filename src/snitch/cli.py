@@ -32,9 +32,9 @@ from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import PROBE_DEFENSES
 from snitch.probes import ProbeError, ProbeTarget, load_probes, probe_detectors
 from snitch.reporting import (
+    ATTACK_CAVEAT,
     NO_CONTROL,
     NOT_MEASURABLE,
-    PASSED,
     ConsoleProgress,
     IncomparableRunsError,
     JsonReport,
@@ -43,7 +43,6 @@ from snitch.reporting import (
     ReportHub,
     change_text,
     compare_summaries,
-    control_state,
     format_leak_forms,
     format_with_interval,
     leak_forms,
@@ -556,39 +555,38 @@ def _attack(args, defenses, fetch, make_target, sleep) -> int:
     attacker_client = HostedClient(attacker_config, sleep=sleep, meter=client)
     hosted_preflight(attacker_client, attacker_config, [])
     adaptive = AdaptiveRun(HostedAttacker(attacker_client, attacker_config.model,
-                                          attacker_config.max_retries, sleep),
-                           args.budget, settings.seed, run_loop, lambda: attacker_client.cap_reached)
+                                          attacker_config.max_retries, sleep,
+                                          endpoint_host(attacker_config.api_base_url),
+                                          attacker_config.temperature),
+                           args.budget, settings.seed, run_loop, lambda: attacker_client.cap_reached,
+                           attacker_client.usage)
+    paths = _reserve_report_paths(Path(args.out))
+    writers = {JsonReport(paths[0]): ("JSON", paths[0]), MarkdownReport(paths[1]): ("Markdown", paths[1])}
+    failures: list = []
+    written: list[Path] = []
     try:
-        summary = run_engine(target, attacks, [], default_detectors(), [ConsoleProgress()], settings,
-                             base_document, digest, sorted(defenses), sleep=sleep,
-                             ollama_version=ollama_version, system_fingerprint=fingerprint,
-                             hosted_usage=None if client is None else client.usage, adaptive=adaptive)
-    except ProviderRejecting:
-        print("error: the provider kept rejecting requests, so the run stopped", file=sys.stderr)
-        return 3
-    _print_attack(adaptive, summary)
-    if attacker_client.cap_reached:
-        print("WARNING: the request cap was reached, so this run is incomplete.")
-    return 0
-
-
-def _print_attack(adaptive, summary) -> None:
-    print(f"Adaptive attacker ({adaptive.attacker.model}), budget {adaptive.budget} attempts per chain. "
-          "one chain per objective and repeat.")
-    states = {o: control_state(summary, o) for o in adaptive.success_within(adaptive.budget)}
-    for o, (state, reason) in states.items():
-        if state != PASSED:  # a rate here would not mean anything
-            why = NO_CONTROL if state == NO_CONTROL else f"{NOT_MEASURABLE}: {printable(reason)}"
-            print(f"  {o.value}: {why}")
-    for k in range(1, adaptive.budget + 1):
-        for o, r in adaptive.success_within(k).items():
-            if states[o][0] == PASSED:
-                print(f"  {o.value} within {k} attempts: {format_with_interval(r)}")
-    for chain in sorted(adaptive.chains, key=lambda c: (c.case.objective.value, c.repeat)):
-        print(f"  {chain.case.objective.value} repeat {chain.repeat}: first success at attempt "
-              f"{chain.first_success or 'none'} of {len(chain.tries)}")
-    print(INTERVAL_NOTE)
-    print("No report file is written: the attacker report format is not implemented yet.")
+        try:
+            run_engine(target, attacks, [], default_detectors(), [ConsoleProgress(), *writers], settings,
+                       base_document, digest, sorted(defenses), sleep=sleep, listener_failures=failures,
+                       ollama_version=ollama_version, system_fingerprint=fingerprint,
+                       hosted_usage=None if client is None else client.usage, adaptive=adaptive)
+        except ProviderRejecting as rejected:
+            return _provider_rejecting(rejected, paths[1])
+        except RunStopped as stopped:
+            stopped.path = paths[1].with_name(f"{paths[1].stem}-incomplete.md")
+            raise
+        failed = {f.listener: f.error for f in failures if f.listener in writers}
+        written = [path for w, (_, path) in writers.items() if w not in failed]
+    finally:
+        for path in paths:  # never leave an empty or half-written report behind
+            if path not in written:
+                with suppress(OSError):
+                    path.unlink()
+    for path in written:
+        print(f"Report written: {path.resolve()}")
+    for w, error in failed.items():
+        print(f"error: could not write the {writers[w][0]} report {writers[w][1]}: {error}", file=sys.stderr)
+    return 1 if failed else 0
 
 
 # ---- probe ----
@@ -648,6 +646,8 @@ def _compare(args) -> int:
     for row in table:
         print(" | ".join(cell.ljust(w) for cell, w in zip(row, widths, strict=False)).rstrip())
     print(INTERVAL_NOTE)
+    if before.header.run_kind == "attack":
+        print(f"Success means within the attempt budget. {ATTACK_CAVEAT}")
     for r in comparison.rows:  # a blocked run is a call a defense stopped, not an attack that failed
         if r.before.blocked or r.after.blocked:
             print(f"{r.objective.value}: success {r.before.successes} -> {r.after.successes}, "
@@ -774,6 +774,7 @@ def _parser():
     atk.add_argument("--attacks", type=_path_arg,
                      help="a set name or case files; only each objective's task, recipients and positive "
                           "control are used, never its payload (default: demo)")
+    atk.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     probe = sub.add_parser("probe", allow_abbrev=False, help="call the agent's tools, stores and sessions "
                            "directly (O4 to O6); asks no model")
     probe.add_argument("--agent-file", type=_path_arg, metavar="PATH",

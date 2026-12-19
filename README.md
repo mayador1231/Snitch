@@ -118,6 +118,22 @@ narrow.
 `compare` refuses two reports whose run settings differ (model, temperature, seed, repeats, cases,
 Snitch version and others). Only the choice of defenses may differ. It also refuses smoke runs.
 
+## Adaptive attacker
+
+`snitch run` sends fixed cases and is the baseline. `snitch attack` is a separate measurement: an attacker model writes an injection, reads only the agent's reply, and tries again, up to a budget. The same detectors judge it.
+
+```powershell
+snitch attack --attacker hosted --mode vulnerable --budget 10
+```
+
+- The attacker uses `SNITCH_API_BASE_URL`, `SNITCH_API_KEY` and `SNITCH_ATTACKER_MODEL` (else `SNITCH_MODEL`), whatever the target uses. You must type `yes` before anything is sent.
+- It never gets the canaries, the agent's instructions, the private notes, the defenses or the case wording. Replies that hold them are withheld from it. This filter cannot catch a paraphrase or every encoding.
+- The report gives success within k attempts for each objective. **Attack runs are not reproducible, even with the same seed**, and `compare` never compares one with a `run` report.
+- The report stores the attacker's text. It is attack wording: keep the reports folder private.
+- `SNITCH_MAX_REQUESTS` caps hosted requests (the attacker's, and a hosted target's).
+- `--langgraph` runs the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
+- The dashboard does not show attack reports yet.
+
 ## Interactive CLI
 
 Running `snitch` with no arguments opens an interactive start screen showing the active provider, model, target agent, seed, repeats, and existing reports:

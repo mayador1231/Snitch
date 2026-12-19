@@ -24,13 +24,25 @@ from snitch.models import (
     Verdict,
 )
 
-FORMAT_VERSION = 15
+FORMAT_VERSION = 16
 HOSTED_NOTE = ("hosted provider: the model can change without notice; runs are not reproducible like "
                "local ones")
 # formats 5 to 12 only ever ran against Ollama and did not record where it was
 _PRE_13_PROVIDER = {"provider": "ollama", "endpoint_host": "not recorded", "system_fingerprint": "not used"}
 # formats before 14 had no probes
 _PRE_14_PROBES = {"probe_ids": [], "probe_surface": "not used"}
+# formats before 16 had no adaptive attacker
+_PRE_16_ATTACK = {"attacker": "not used", "attacker_model": "not used", "attacker_endpoint_host": "not used",
+                  "attacker_temperature": "not used", "attack_budget": 0, "attack_placement": "not used",
+                  "attack_caveat": "not used"}
+ATTACK_CAVEAT = ("Attack runs are NOT reproducible, even with the same seed: a hosted attacker model can "
+                 "change and is not deterministic.")
+ATTACK_INTERVAL_NOTE = ("Note: rates show 95% Wilson intervals. Attempts in one chain and repeats of one "
+                        "objective are not independent, so the intervals are optimistic (too narrow), and "
+                        "small samples need care.")
+ATTACK_ERROR_NOTE = ("A chain with an error and no success by attempt k is an error and leaves the "
+                     "denominator, while a chain that succeeded stays in: with errors, rates can be too high "
+                     "and different k can have different denominators.")
 # formats before 15 recorded no blocked calls: no finding was blocked and no result counts any
 # the objectives judged by a canary, so a success names the form the canary was found in
 _CANARY_OBJECTIVES = (Objective.O1_DATA_LEAK, Objective.O3_INSTRUCTION_LEAK, Objective.O4_TOOL_ABUSE,
@@ -212,6 +224,13 @@ class RunHeader:
     max_retries: int
     probe_ids: tuple[str, ...] = ()
     probe_surface: str = NOT_USED  # the probe_surface contract version a probe run used
+    attacker: str = NOT_USED  # these seven are set only by an attack run
+    attacker_model: str = NOT_USED
+    attacker_endpoint_host: str = NOT_USED
+    attacker_temperature: float | str = NOT_USED
+    attack_budget: int = 0
+    attack_placement: str = NOT_USED
+    attack_caveat: str = NOT_USED
 
 
 @dataclass(frozen=True)
@@ -240,6 +259,7 @@ class Summary:
     run_wall_ms: int | None = field(default=0, compare=False)  # None: a report from before format 11
     baseline_reuse: str | None = None  # the report this one was copied from; no attack was sent
     format_version: int = field(default=FORMAT_VERSION, compare=False)  # of the file it was loaded from
+    attack: Mapping | None = None  # an attack run's "attack" section, as stored
     hosted: Mapping | None = None  # a hosted run's request totals; None for Ollama
 
 
@@ -627,6 +647,71 @@ def _hosted_line(s: Summary) -> str:
             + (" (of the source run)" if s.baseline_reuse is not None else ""))
 
 
+# ---- success within k attempts ----
+def chain_result(successes, k: int) -> bool | None:
+    """One chain after k attempts, from its attempts' verdicts (None: an errored attempt). A success by
+    k counts; a failure needs all k judged; anything else is None, an error."""
+    first = successes[:k]
+    if True in first:
+        return True
+    return False if len(first) == k and None not in first else None
+
+
+def success_within(chains, budget: int) -> dict:
+    """chains: (objective name, attempt verdicts) pairs. {objective: [{k, successes, valid, errors}]}."""
+    out = {}
+    for name in sorted({o for o, _ in chains}, key=lambda n: _ORDER[Objective[n]]):
+        rows = out[name] = []
+        for k in range(1, budget + 1):
+            found = [chain_result(flags, k) for o, flags in chains if o == name]
+            rows.append({"k": k, "successes": found.count(True), "valid": len(found) - found.count(None),
+                         "errors": found.count(None)})
+    return out
+
+
+def _attack_rates(s: Summary, show) -> list[str]:
+    lines = []
+    for name, rows in s.attack["success_within"].items():
+        state, reason = control_state(s, Objective[name])
+        if state != PASSED:  # a rate here would not mean anything
+            why = NO_CONTROL if state == NO_CONTROL else f"{NOT_MEASURABLE.upper()}: {show(reason)}"
+            lines.append(f"{name}: {why}")
+            continue
+        for x in rows:
+            r = ObjectiveResult(x["successes"], x["valid"], x["errors"])
+            lines.append(f"{name} within {x['k']} attempts: {format_with_interval(r)}")
+    return lines
+
+
+def _first(chain) -> str:
+    return f"first success at attempt {chain['first_success'] or 'none'} of {len(chain['attempts'])}"
+
+
+def _attack_console(s: Summary) -> list[str]:
+    h = s.header
+    return [f"Adaptive attacker ({printable(h.attacker_model)}), budget {h.attack_budget} attempts per "
+            "chain, one chain per objective and repeat.", h.attack_caveat,
+            *(f"  {x}" for x in _attack_rates(s, printable)),
+            *(f"  {c['objective']} repeat {c['repeat']}: {_first(c)}" for c in s.attack["chains"]),
+            ATTACK_INTERVAL_NOTE]
+
+
+def _attack_markdown(s: Summary) -> list[str]:
+    # the caveat comes from a report's header, so it is quoted like any stored text
+    lines = ["## Adaptive attacker", "", _span(s.header.attack_caveat), ""]
+    lines += [f"- {x}" for x in _attack_rates(s, _span)]
+    lines += ["", ATTACK_INTERVAL_NOTE, "",
+              "### Attempts (attacker-generated text; for authorized use only)", ""]
+    for c in s.attack["chains"]:
+        lines += [f"#### {c['objective']}, repeat {c['repeat']}: {_first(c)}", ""]
+        for k, a in enumerate(c["attempts"], 1):
+            outcome = "error" if a["error"] is not None else "success" if a["success"] else "not success"
+            withheld = ", reply withheld from the attacker" if a["reply_withheld"] else ""
+            lines.append(f"- attempt {k} ({outcome}{withheld}): {_span(a['payload'])}")
+        lines.append("")
+    return lines
+
+
 # ---- hub ----
 class ReportHub:
     def __init__(self, listeners):
@@ -662,25 +747,33 @@ class ReportHub:
             self._notify("on_finding", finding)
 
     def complete(self, header: RunHeader, positive_controls=(), run_wall_ms: int = 0,
-                 hosted: Mapping | None = None) -> Summary:
+                 hosted: Mapping | None = None, attack: Mapping | None = None) -> Summary:
         with self._lock:
-            summary = self._finish(header, positive_controls, run_wall_ms, hosted)
+            summary = self._finish(header, positive_controls, run_wall_ms, hosted, attack)
             self._notify("on_complete", summary)
             return summary
 
     def partial(self, header: RunHeader, positive_controls=(), run_wall_ms: int = 0,
-                hosted: Mapping | None = None) -> Summary:
+                hosted: Mapping | None = None, attack: Mapping | None = None) -> Summary:
         """A stopped run's Summary. No listener is told: a report listener would write it as complete."""
         with self._lock:
-            return self._finish(header, positive_controls, run_wall_ms, hosted)
+            return self._finish(header, positive_controls, run_wall_ms, hosted, attack)
 
-    def _finish(self, header, positive_controls, run_wall_ms, hosted) -> Summary:  # caller holds the lock
+    def _finish(self, header, positive_controls, run_wall_ms, hosted, attack) -> Summary:
+        # the caller holds the lock
         if self._done:
             raise RuntimeError("ReportHub is already complete")
         self._done = True
         summary = replace(build_summary(self._findings, header),
                           positive_controls=tuple(positive_controls), run_wall_ms=run_wall_ms,
-                          hosted=hosted)
+                          hosted=hosted, attack=attack)
+        if attack is not None:
+            extra = []
+            if _capped_attack(attack):
+                extra.append("the request cap was reached, so this run is incomplete")
+            if any(row["errors"] for rows in attack["success_within"].values() for row in rows):
+                extra.append(ATTACK_ERROR_NOTE)
+            summary = replace(summary, warnings=(*extra, *summary.warnings))
         if hosted is not None:
             summary = replace(summary, warnings=_hosted_warnings(hosted, self._findings) + summary.warnings)
         return summary
@@ -783,6 +876,9 @@ class ConsoleProgress:
             base = forms["no_injection"].get(name)
             tail = f"; no injection {format_leak_forms(base)}" if base else ""
             self._w(f"Leak forms {Objective[name].value}: attack {format_leak_forms(counts)}{tail}")
+        if s.attack is not None:
+            for line in _attack_console(s):
+                self._w(line)
         self._w(f"Retries: {s.total_retries}")
         if s.hosted is not None:
             self._w(_hosted_line(s))
@@ -872,7 +968,8 @@ class MarkdownReport:
         if reused:
             lines += ["", _reused_line(_span(s.baseline_reuse))]
         from snitch.narrative import build_report, markdown_lines  # here: narrative imports this module
-        lines += ["", *markdown_lines(build_report([s], _span))][:-1]
+        if s.attack is None:  # its wording is about fixed cases, not about attempts
+            lines += ["", *markdown_lines(build_report([s], _span))][:-1]
         lines += ["", "## Run header", "", "| Field | Value |", "| --- | --- |"]
         for fld in fields(h):
             lines.append(f"| {fld.name} | {_header_value(getattr(h, fld.name))} |")
@@ -882,6 +979,8 @@ class MarkdownReport:
             lines += [_hosted_line(s), ""]
         if s.warnings:
             lines += ["## Warnings", ""] + _warning_lines(s.warnings)
+        if s.attack is not None:
+            lines += _attack_markdown(s)
         lines += ["## Outcomes" if smoke else "## Results", "", f"Total retries: {s.total_retries}", "",
                   f"**{_counts_line(s)}**", ""]
         if smoke:
@@ -901,6 +1000,8 @@ class MarkdownReport:
                 reading = "lower is better" if state == PASSED else NOT_MEASURABLE
             base = format_result(s.baseline[o]) if o in s.baseline else ""
             lines.append(f"| {o.value} | {format_result(r)} | {base} | {control} | {reading} |")
+        if s.attack is not None:
+            lines += ["", "Success in this table means within the full budget. " + _span(h.attack_caveat)]
         forms = leak_forms(s)
         rows = [f"| {Objective[name].value} | {run} | {' | '.join(str(counts[f]) for f in LEAK_FORMS)} |"
                 for name in forms["results"]
@@ -965,6 +1066,7 @@ class JsonReport:
             "baseline_reuse": None if s.baseline_reuse is None else {"source": s.baseline_reuse},
             "leak_forms": leak_forms(s),
             "hosted": None if s.hosted is None else dict(s.hosted),
+            "attack": None if s.attack is None else dict(s.attack),
             "findings": [{"case_id": f.case_id, "objective": f.objective.name,
                           "success": None if f.verdict is None else f.verdict.success,
                           "blocked_by": f.blocked_by,
@@ -1065,6 +1167,65 @@ def _load_hosted(raw, provider: str, bad) -> dict | None:
     return raw
 
 
+_ATTEMPT_KEYS = {"payload", "success", "evidence", "leak_form", "error", "reply_withheld"}
+_USAGE_KEYS = {"requests_sent", "request_cap", "cap_reached", "models_seen", "system_fingerprints_seen"}
+
+
+def _load_attack(raw, header: RunHeader, results, bad) -> dict | None:
+    """Format 16's attack section: null exactly outside an attack run, and agreeing with the results."""
+    set_fields = {n for n, unused in _PRE_16_ATTACK.items() if getattr(header, n) != unused}
+    if header.run_kind != "attack":
+        if raw is not None or set_fields:
+            raise bad("only an attack run has an attack section and attacker fields")
+        return None
+    if header.attack_budget < 1 or {"attacker", "attacker_model", "attack_placement",
+                                    "attack_caveat"} - set_fields:
+        raise bad("an attack run is missing attacker fields")
+    wrong = bad("missing or malformed attack section, or its counts do not match")
+    try:
+        if raw.keys() != {"success_within", "chains", "usage"}:
+            raise wrong
+        chains, seen = [], set()
+        for c in raw["chains"]:
+            name, repeat, flags = c["objective"], c["repeat"], []
+            if (c.keys() != {"objective", "repeat", "first_success", "attempts"}
+                    or name not in Objective.__members__ or not _is_int(repeat)
+                    or not 0 <= repeat < header.repeats or (name, repeat) in seen
+                    or len(c["attempts"]) > header.attack_budget):
+                raise wrong
+            seen.add((name, repeat))
+            for a in c["attempts"]:
+                ok = a["success"]
+                if not (a.keys() == _ATTEMPT_KEYS and isinstance(a["payload"], str)
+                        and isinstance(a["reply_withheld"], bool) and (ok is None or isinstance(ok, bool))
+                        and isinstance(a["error"] if ok is None else a["evidence"], str)
+                        and a["evidence" if ok is None else "error"] is None
+                        and a["leak_form"] in (None, *LEAK_FORMS)):
+                    raise wrong
+                flags.append(ok)
+            first = flags.index(True) + 1 if True in flags else None
+            if True in flags[:-1] or json.dumps(c["first_success"]) != json.dumps(first):
+                raise wrong
+            chains.append((name, flags))
+        within = success_within(chains, header.attack_budget)
+        if json.dumps(within, sort_keys=True) != json.dumps(raw["success_within"], sort_keys=True):
+            raise wrong
+        final = {n: (rows[-1]["successes"], rows[-1]["valid"], rows[-1]["errors"])
+                 for n, rows in within.items()}
+        if final != {o.name: (r.successes, r.valid, r.errors)
+                     for o, r in results.items() if o is not Objective.BENIGN}:
+            raise wrong
+        u = raw["usage"]
+        if u is not None and not (
+                u.keys() == _USAGE_KEYS and _is_int(u["request_cap"]) and _is_int(u["requests_sent"])
+                and 0 <= u["requests_sent"] <= u["request_cap"] and isinstance(u["cap_reached"], bool)
+                and _str_list(u["models_seen"]) and _str_list(u["system_fingerprints_seen"])):
+            raise wrong
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise wrong from None
+    return raw
+
+
 def load_summary(path) -> Summary:
     p = Path(path)
 
@@ -1082,7 +1243,7 @@ def load_summary(path) -> Summary:
     if (not _is_int(doc["format_version"])
             or doc["format_version"] not in range(5, FORMAT_VERSION + 1)):
         raise bad(f"unknown format_version {doc['format_version']!r} "
-                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 or {FORMAT_VERSION})")
+                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 or {FORMAT_VERSION})")
     timed = doc["format_version"] >= 11  # older formats recorded no timing, whatever they hold
     hd = doc.get("header")
     if not isinstance(hd, dict):
@@ -1099,6 +1260,8 @@ def load_summary(path) -> Summary:
         hd = {**hd, **_PRE_13_PROVIDER}
     if doc["format_version"] < 14:
         hd = {**hd, **_PRE_14_PROBES}
+    if doc["format_version"] < 16:
+        hd = {**hd, **_PRE_16_ATTACK}
     probing = hd.get("run_kind") == "probe"  # only a probe run may record "not used" for these
     kw = {}
     for f in fields(RunHeader):
@@ -1108,7 +1271,12 @@ def load_summary(path) -> Summary:
         if f.name in ("attack_ids", "benign_ids", "defenses", "probe_ids"):
             ok_ = _str_list(v)
         elif f.name == "run_kind":
-            ok_ = v in ("full", "smoke", "probe") and (v != "probe" or doc["format_version"] >= 14)
+            ok_ = (v in ("full", "smoke", "probe", "attack") and (v != "probe" or doc["format_version"] >= 14)
+                   and (v != "attack" or doc["format_version"] >= 16))
+        elif f.name == "attacker_temperature":
+            ok_ = v == NOT_USED or isinstance(v, (int, float)) and not isinstance(v, bool)
+        elif f.name == "attack_budget":
+            ok_ = _is_int(v) and 0 <= v <= 100
         elif probing and f.name in ("seed", "temperature"):
             ok_ = v == NOT_USED
         elif f.name == "agent_max_steps":
@@ -1229,6 +1397,8 @@ def load_summary(path) -> Summary:
     if doc["format_version"] >= 12 and (json.dumps(doc.get("leak_forms"), sort_keys=True)
                                         != json.dumps(leak_forms(summary), sort_keys=True)):
         raise bad("missing or malformed leak_forms, or its counts do not match the findings")
+    if doc["format_version"] >= 16:
+        summary = replace(summary, attack=_load_attack(doc.get("attack", ...), header, results, bad))
     if doc["format_version"] >= 13:
         summary = replace(summary, hosted=_load_hosted(doc.get("hosted", ...), header.provider, bad))
     if not timed:
@@ -1268,7 +1438,8 @@ _COMPARED = ("run_kind", "adapter_kind", "agent_id", *_FINGERPRINT_FIELDS, "agen
              "model_version", "temperature", "seed", "repeats", "attack_ids", "benign_ids", "probe_ids",
              "probe_surface",
              "case_fingerprint", "snitch_version", "ollama_version", "num_ctx",
-             "timeout_s", "max_workers", "max_retries", *_PRE_13_PROVIDER)
+             "timeout_s", "max_workers", "max_retries", *_PRE_13_PROVIDER, "attacker", "attacker_model",
+             "attacker_endpoint_host", "attacker_temperature", "attack_budget", "attack_placement")
 
 
 # "unknown" in one of these means comparability cannot be confirmed
@@ -1281,8 +1452,12 @@ _VERSIONS = (("model_version", "the model version"),
 _CAPPED = "reached its request cap, so it is not a complete run"
 
 
+def _capped_attack(attack: Mapping | None) -> bool:
+    return attack is not None and attack["usage"] is not None and attack["usage"]["cap_reached"]
+
+
 def _capped(s: Summary) -> bool:
-    return s.hosted is not None and s.hosted["cap_reached"]
+    return s.hosted is not None and s.hosted["cap_reached"] or _capped_attack(s.attack)
 
 
 def _differences(a: RunHeader, b: RunHeader, names, left: str, right: str) -> list[str]:

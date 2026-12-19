@@ -153,9 +153,10 @@ class HostedClient:
         self._meter = meter or self
 
     def usage(self) -> dict:
+        meter = self._meter  # requests and cap are shared; the models seen are this client's own
         with self._lock:
-            return {"requests_sent": self.requests_sent, "request_cap": self._settings.max_requests,
-                    "cap_reached": self._cap_reached, "models_seen": sorted(self._models),
+            return {"requests_sent": meter.requests_sent, "request_cap": meter._settings.max_requests,
+                    "cap_reached": meter._cap_reached, "models_seen": sorted(self._models),
                     "system_fingerprints_seen": sorted(self._fingerprints)}
 
     def waited_ms(self) -> int:

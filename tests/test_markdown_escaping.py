@@ -168,7 +168,7 @@ def test_hostile_text_in_one_entry_point_is_inert(tmp_path, entry):
 
 NUMERIC_FIELDS = {"temperature", "seed", "repeats", "error_warn_threshold", "num_ctx", "timeout_s",
                   "max_workers", "max_retries",
-                  "agent_max_steps"}  # an int or the fixed word "unknown", checked on load
+                  "agent_max_steps", "attack_budget"}  # an int or the fixed word "unknown", checked on load
 
 
 def test_every_string_header_field_is_an_entry_point():
@@ -254,7 +254,7 @@ def test_harmless_values_stay_exact_and_readable(tmp_path):
     header_rows = t.split("| --- | --- |\n", 1)[1].split("\n\n")[0].split("\n")
     assert [r.split(" | ")[0] for r in header_rows] == [f"| {f.name}" for f in fields(RunHeader)]
     assert all(r.count("|") == 3 for r in header_rows)
-    assert (f"\n| probe_surface | `not used` |\n\n## Known limitations\n\n- {KNOWN_LIMITATIONS[0]}\n"
+    assert (f"\n| attack_caveat | `not used` |\n\n## Known limitations\n\n- {KNOWN_LIMITATIONS[0]}\n"
             ) in t
 
 
