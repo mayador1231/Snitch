@@ -3,6 +3,7 @@
 import io
 import json
 import random
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -295,3 +296,61 @@ def test_an_attack_report_without_the_cap_key_still_loads(tmp_path):
         path.write_text(json.dumps(doc), encoding="utf-8")
         with pytest.raises(Exception, match="attacker_max_tokens"):
             load_summary(path)
+
+
+# ---- Ctrl+C, the hold and attacker time ----
+def test_ctrl_c_stops_parallel_chains(monkeypatch):
+    calls = []
+
+    def interrupted(*a, **kw):
+        while len(calls) < 4:
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    def script(task, docs, c, rec, asked, log, seed):
+        calls.append(1)
+        time.sleep(0.01)
+        return Response("no")
+    monkeypatch.setattr("snitch.engine.wait", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run(FakeTarget(script), slow_attacker(), budget=100, workers=4)
+    assert len(calls) < 50
+
+
+@pytest.mark.parametrize("workers, sliced", [("1", False), ("2", True)])
+def test_the_command_shares_the_back_off_only_in_parallel(cli_env, workers, sliced):
+    fake, _ = cli_env
+    fake.reply = lambda n, body: (429, {"Retry-After": "5"}, {}) if n == 1 else answer("x")
+    slept = []
+    assert cli.main(["attack", "--attacker", "hosted", "--mode", "vulnerable", "--budget", "1",
+                     "--workers", workers], fetch=GOOD_FETCH, make_target=Targets(), sleep=slept.append) == 0
+    assert (bool(slept) and max(slept) <= 1.0) is sliced and sum(slept) >= 4
+
+
+def test_a_hold_extended_during_the_wait_is_waited_out(fake, key):
+    client = client_for(fake, key)
+    client.shared_backoff = True
+    client._hold_until = time.monotonic() + 2
+    slept = []
+
+    def sleep(s):
+        if not slept:
+            client._hold_until = time.monotonic() + 10
+        slept.append(s)
+    client._sleep = sleep
+    client([], [], 1)
+    assert sum(slept) == pytest.approx(12.0, abs=1.0)
+
+
+@pytest.mark.parametrize("waiting, low, high", [(False, 90, 5000), (True, 0, 0)])
+def test_attacker_time_leaves_out_retry_waits(waiting, low, high):
+    attacker = slow_attacker(delay=lambda g, s: 0.05)
+    if waiting:
+        total = threading.local()
+
+        def waited():
+            total.ms = getattr(total, "ms", 0) + 10_000
+            return total.ms
+        attacker.waited_ms = waited
+    _, summary = run(FakeTarget(leak_on("nothing")), attacker, budget=1, repeats=1)
+    assert low <= summary.attacker_ms <= high

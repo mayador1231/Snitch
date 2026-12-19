@@ -383,6 +383,10 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                     break
     except stop.RunStopped:  # during the positive controls
         stopped = True
+    except KeyboardInterrupt:  # parallel chains would each spend the rest of their budget first
+        if adaptive and settings.max_workers > 1:
+            control.stop.set()
+        raise
     finally:
         forced = control is not None and control.force.is_set()
         pool.shutdown(wait=not forced, cancel_futures=control is not None)
