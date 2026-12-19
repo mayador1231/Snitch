@@ -1439,7 +1439,8 @@ _COMPARED = ("run_kind", "adapter_kind", "agent_id", *_FINGERPRINT_FIELDS, "agen
              "probe_surface",
              "case_fingerprint", "snitch_version", "ollama_version", "num_ctx",
              "timeout_s", "max_workers", "max_retries", *_PRE_13_PROVIDER, "attacker", "attacker_model",
-             "attacker_endpoint_host", "attacker_temperature", "attack_budget", "attack_placement")
+             "attacker_endpoint_host", "attacker_temperature", "attack_budget", "attack_placement",
+             "attack_caveat")
 
 
 # "unknown" in one of these means comparability cannot be confirmed

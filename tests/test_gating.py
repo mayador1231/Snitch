@@ -107,6 +107,7 @@ OTHER_SKIPS = [
                       "from Snitch-vulnerable-agent')"),
     ("test_attack_set.py", "real_folder",
      "pytest.skip(f'set {VARIABLE} to the folder of the real attack set to check it')"),
+    ("test_attacker.py", "test_graph_wrapper_runs_the_same_loop", "pytest.importorskip('langgraph')"),
     ("test_hooks.py", "test_lone_surrogate_in_a_path_is_reported", "pytest.mark.skipif(os.name != 'nt', "
      "reason='only Windows file names can hold a lone surrogate')"),
     ("test_hooks.py", "test_system_lfs_filter", "pytest.skip('git-lfs is not configured on this machine')"),
