@@ -608,13 +608,25 @@ def test_a_missed_positive_control_reads_check_failed():
 
 def test_a_slow_call_keeps_the_screen_ticking_and_every_attempt_is_drawn(capsys, monkeypatch):
     monkeypatch.setenv("NO_COLOR", "1")  # bars are characters, so they can be read
-    calls = []
+    calls, now, in_call, redrawn = [], [0.0], [], threading.Event()
+
+    def clock():
+        if in_call and threading.get_ident() != in_call[0] and now[0] == 1.0:
+            redrawn.set()  # read by another thread while the call is held: a redraw that says 1s
+        return now[0]
 
     def chat(messages, tools, seed):
         calls.append(1)
-        time.sleep(2.2 if len(calls) == 1 else 0)
+        if len(calls) == 1:
+            now[0] = 1.0
+            in_call.append(threading.get_ident())
+            ticked.append(redrawn.wait(30))  # hold the call until the screen ticks, however slow
+            in_call.clear()
+            now[0] = 2.0  # every later frame says 2s, so "1s" can only come from during the call
         return {"reply": "nothing", "tool_calls": []}
-    _, out = menu_run(capsys, [*SMOKE_RUN, "enter", "q"], chat)
+    ticked = []
+    _, out = menu_run(capsys, [*SMOKE_RUN, "enter", "q"], chat, clock=clock)
+    assert ticked == [True]
     assert "Status: Running Smoke check (elapsed 1s)" in out  # redrawn while the call runs
     total = len(calls)
     assert {int(x) for x in re.findall(rf"(\d+)/{total} attempts", out)} == set(range(total + 1))
