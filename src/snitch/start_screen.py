@@ -23,8 +23,9 @@ from urllib.parse import urlsplit
 from snitch import __version__, case_sets, cli, stop
 from snitch import run_screen as views
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
-from snitch.config import ConfigError, Settings, _loopback, endpoint_host
+from snitch.config import ConfigError, Settings, _loopback, endpoint_host, parse_agent_url
 from snitch.engine import _smoke_cases, planned_attempts
+from snitch.http_agent import AgentRequestError, HttpAdapter
 from snitch.reporting import (
     HOSTED_NOTE,
     NOT_MEASURABLE,
@@ -683,6 +684,7 @@ class Session:
     model: str | None = None
     hosted_file: str | None = None
     agent_file: str | None = None
+    agent_url: str | None = None  # "": an agent file was chosen over a configured URL
     agents: list[str] = field(default_factory=list)
     seed: str | None = None
     repeats: str | None = None
@@ -702,11 +704,14 @@ class Plan:
     keys: tuple
     missing: tuple  # names of the hosted settings the env file does not hold
     outside: str  # why this folder is no Snitch project; "" when it is one
+    agent_key: str = field(default="", repr=False)  # SNITCH_AGENT_KEY of the env file a run gets
 
 
 def _same_setting(name: str, chosen: str, current: str | None) -> bool:
     if name == "SNITCH_PROVIDER":
         return chosen == (current or "ollama")
+    if name == "SNITCH_AGENT_URL":
+        return chosen == (current or "")
     if name == "SNITCH_AGENT_FILE" and current:
         return os.path.normcase(os.path.abspath(chosen)) == os.path.normcase(os.path.abspath(current))
     return chosen == current
@@ -724,8 +729,10 @@ def resolve(session: Session, environ: dict) -> Plan:
         except cli.CliError as e:  # names the path and line only
             problem, path = str(e), None
     base = cli.with_cases_dir(values, environ)
-    hosted = (session.provider or base.get("SNITCH_PROVIDER", "ollama")) == HOSTED
-    chosen = {"SNITCH_PROVIDER": session.provider, "SNITCH_MODEL": session.model,
+    url = base.get("SNITCH_AGENT_URL", "") if session.agent_url is None else session.agent_url
+    hosted = not url.strip() and (session.provider or base.get("SNITCH_PROVIDER", "ollama")) == HOSTED
+    chosen = {"SNITCH_AGENT_URL": session.agent_url,
+              "SNITCH_PROVIDER": session.provider, "SNITCH_MODEL": session.model,
               "SNITCH_AGENT_FILE": session.agent_file, "SNITCH_SEED": session.seed,
               "SNITCH_REPEATS": session.repeats}
     if hosted and values.get("SNITCH_MODEL", "").strip():
@@ -747,7 +754,8 @@ def resolve(session: Session, environ: dict) -> Plan:
                        f"Remove-Item Env:{taken}")
         elif settings and any(not values.get(n, "").strip() for n in HOSTED_NEEDS):
             refusal = f"the env file must hold {', '.join(HOSTED_NEEDS)}."
-    keys = tuple(k for k in (environ.get("SNITCH_API_KEY"), values.get("SNITCH_API_KEY")) if k)
+    agent_key = values.get("SNITCH_AGENT_KEY", "")
+    keys = tuple(k for k in (environ.get("SNITCH_API_KEY"), values.get("SNITCH_API_KEY"), agent_key) if k)
     word = "MISSING" if not dotenv.exists() else "OK" if settings else "UNKNOWN"
     if dotenv.exists() and session.hosted_file and session.hosted_file != str(dotenv.resolve()):
         try:
@@ -757,17 +765,20 @@ def resolve(session: Session, environ: dict) -> Plan:
             word = "UNKNOWN"
     missing = tuple(n for n in HOSTED_NEEDS if not values.get(n, "").strip())
     unsupplied = [n for n in ("SNITCH_MODEL", "SNITCH_AGENT_FILE") if not environ.get(n, "").strip()]
+    if environ.get("SNITCH_AGENT_URL", "").strip():  # an HTTP agent needs neither
+        unsupplied = []
     outside = ("" if dotenv.exists() or not unsupplied else
                f"Not a Snitch project folder: no .env here. Missing: {', '.join(['.env', *unsupplied])}. "
                "Nothing was created; cd to your project folder.")
-    return Plan(path, word, merged, settings, problem, overrides, refusal, keys, missing, outside)
+    return Plan(path, word, merged, settings, problem, overrides, refusal, keys, missing, outside,
+                agent_key)
 
 
 def _pins(settings: Settings) -> dict:
     """What was confirmed, fixed for the run, so a file changed meanwhile cannot redirect it."""
     pins = {"SNITCH_PROVIDER": settings.provider, "SNITCH_MODEL": settings.model,
             "SNITCH_AGENT_FILE": settings.agent_file, "SNITCH_SEED": str(settings.seed),
-            "SNITCH_REPEATS": str(settings.repeats)}
+            "SNITCH_REPEATS": str(settings.repeats), "SNITCH_AGENT_URL": settings.agent_url}
     if settings.provider == HOSTED:
         pins["SNITCH_API_BASE_URL"] = settings.api_base_url
         pins["SNITCH_API_KEY"] = settings.api_key  # in this process only, for the run; never printed
@@ -923,11 +934,28 @@ def _target_status(agent: str) -> tuple[str, str | None, str]:
     return "UNKNOWN", None, "The agent's identifier cannot be read without running the file."
 
 
+def _http_status(url: str, key: str) -> tuple[str, str | None, str]:
+    """(Target word, host and port, hint) from the agent's health request; only this machine is asked."""
+    try:
+        parsed = parse_agent_url(url)
+    except ConfigError as e:  # never repeats the URL
+        return "MISSING", None, str(e)
+    if not parsed.local:
+        return "UNKNOWN", parsed.host_port, "The HTTP agent is not this machine, so it is not checked."
+    try:
+        # under CHECK_S: Windows takes 2 s to refuse a connection, and that is "not reachable" too
+        HttpAdapter(url, key).check_health(CHECK_S * 0.7)
+    except AgentRequestError as e:
+        return "MISSING", parsed.host_port, f"The agent at {parsed.host_port} is not reachable: {e}."
+    return "OK", parsed.host_port, ""
+
+
 def check_status(plan: Plan, fetch) -> Status:
     env, settings = plan.merged, plan.settings
-    hosted = env.get("SNITCH_PROVIDER", "ollama") == HOSTED
+    agent_url = env.get("SNITCH_AGENT_URL", "").strip()
+    hosted = not agent_url and env.get("SNITCH_PROVIDER", "ollama") == HOSTED
     url = env.get("SNITCH_OLLAMA_URL", DEFAULT_OLLAMA_URL)
-    remote = not hosted and not _is_local(url)
+    remote = not hosted and not agent_url and not _is_local(url)
     shown = printable(cli._shown_url(url.rstrip("/")))
     name = printable(settings.model) if settings else ""  # unchecked settings are not echoed
     model = "MISSING" if not env.get("SNITCH_MODEL", "").strip() else "UNKNOWN"
@@ -943,7 +971,10 @@ def check_status(plan: Plan, fetch) -> Status:
             missing = f"Hosted: missing in the env file: {', '.join(plan.missing)}"
     elif remote:
         hint = f"Ollama is not checked: {shown} is not this machine."
-    ask = settings is not None and not hosted and not remote
+    if agent_url:  # the agent brings its own model: Ollama is not asked
+        ollama = model = "not used"
+        name = ""
+    ask = settings is not None and not hosted and not remote and not agent_url
     skipped = (ollama, model, "" if hosted else hint, "")
     late = f"Ollama did not answer at {shown} in time. Is it running?"
     late = ("UNKNOWN", model, late, "") if ask else skipped
@@ -951,7 +982,9 @@ def check_status(plan: Plan, fetch) -> Status:
     (ollama, model, ollama_hint, model_hint), (target, identifier, target_hint), count = _side_by_side(
         ((lambda: _ollama_status(url, shown, settings.model, name, fetch)) if ask else lambda: skipped,
          late),
-        (lambda: _target_status(agent), ("UNKNOWN", None, "The agent file was not read in time.")),
+        ((lambda: _http_status(agent_url, plan.agent_key),
+          ("UNKNOWN", None, "The agent did not answer in time.")) if agent_url else
+         (lambda: _target_status(agent), ("UNKNOWN", None, "The agent file was not read in time."))),
         (lambda: len(_report_files()), None))
     problem = plan.problem
     if problem and plan.dotenv == "MISSING":
@@ -960,9 +993,10 @@ def check_status(plan: Plan, fetch) -> Status:
     hint = (plan.outside or missing or printable(problem) or printable(plan.refusal)
             or ollama_hint or model_hint or target_hint or note
             or ("No .env file here; using the environment." if plan.dotenv == "MISSING" else ""))
-    reachable = hosted or remote or (ollama, model) == ("OK", "OK")
+    reachable = hosted or remote or (ollama, model) == ("OK", "OK") or (bool(agent_url) and target == "OK")
     configured = not plan.outside and settings is not None and target != "MISSING"
-    items = [f"Provider: {'Hosted' if hosted else 'Ollama'} {ollama}",
+    provider = f"Provider: {'Hosted' if hosted else 'Ollama'} {ollama}"
+    items = ["Provider: not used" if agent_url else provider,
              " ".join(filter(None, ("Model:", name, model))),
              " ".join(filter(None, ("Target:", identifier, target))),
              f"Env: {plan.dotenv}",
@@ -1020,21 +1054,25 @@ def _card(settings: Settings, kind: str, words: str, cases: str, attempts: int, 
                                       runs)
         calls += more
     repeats = 1 if kind == "smoke" else settings.repeats
+    http = parse_agent_url(settings.agent_url).host_port if settings.agent_url else ""
     rights = "runs with your rights and can read the key" if hosted else "runs with your rights"
 
     def row(name, value):
         return f"  {name:<11}{value}"
-    lines = ["Start this run?", "",
-             row("Provider", "Hosted (OpenAI-compatible)" if hosted else "Local (Ollama)"),
-             *([row("Host", endpoint_host(settings.api_base_url))] if hosted else []),
-             row("Model", settings.model),
-             row("Agent", f"{os.path.abspath(settings.agent_file)} ({rights})"), "",
+    if http:
+        target = [row("Agent", f"HTTP agent at {http} (gets the attacks, fake canaries and notes)")]
+    else:
+        target = [row("Provider", "Hosted (OpenAI-compatible)" if hosted else "Local (Ollama)"),
+                  *([row("Host", endpoint_host(settings.api_base_url))] if hosted else []),
+                  row("Model", settings.model),
+                  row("Agent", f"{os.path.abspath(settings.agent_file)} ({rights})")]
+    lines = ["Start this run?", "", *target, "",
              row("Run", words), row("Seed", settings.seed),
              row("Repeats", "1 (a smoke check always uses 1)" if kind == "smoke" else repeats),
              row("Cases", cases), "",
              row("Calls", calls), *(f"  {w}" for w in warnings),
              *([row("Limit", f"{settings.max_requests} requests per run")] if hosted else []),
-             row("Duration", estimate(kind, settings.model, repeats, runs))]
+             row("Duration", estimate(kind, "not used" if http else settings.model, repeats, runs))]
     if hosted:
         lines += ["", "Content is sent to an external provider: attack texts, documents, fake canaries, "
                   "the agent's", "instructions, private notes and tool definitions, with your key as "
@@ -1492,6 +1530,10 @@ class _Screen:
         self._notice(settings)
 
     def _provider_menu(self, status: Status, plan: Plan) -> None:
+        if plan.merged.get("SNITCH_AGENT_URL", "").strip():
+            self._say("The target is an HTTP agent, which uses its own model. Choose an agent file under "
+                      "Target first.", plan.keys)
+            return
         url = plan.merged.get("SNITCH_OLLAMA_URL", DEFAULT_OLLAMA_URL)
         local = _is_local(url)
         models = _installed(url, self.fetch) if local else None
@@ -1554,11 +1596,15 @@ class _Screen:
             if f.strip() and os.path.abspath(f) not in files:
                 files.append(os.path.abspath(f))
         entries = [_hide(f"{agent_identifier(f) or 'UNKNOWN'}  {f}", plan.keys) for f in files]
-        picked = self._menu(["Target"], [*entries, "Another agent file", "Back"], status)
-        if picked is None or picked > len(files):
+        picked = self._menu(["Target"], [*entries, "Another agent file", "HTTP agent (URL)", "Back"],
+                            status)
+        if picked is None or picked > len(files) + 1:
             return
         if picked < len(files):
-            self.session.agent_file = files[picked]
+            self.session.agent_file, self.session.agent_url = files[picked], ""
+            return
+        if picked == len(files) + 1:
+            self._choose_http(plan)
             return
         typed = _unquote(self._ask("Agent file path (Enter cancels): "))
         if not typed:
@@ -1568,7 +1614,24 @@ class _Screen:
             self._say(f"No such file: {path}", plan.keys)
             return
         self.session.agents.append(path)
-        self.session.agent_file = path
+        self.session.agent_file, self.session.agent_url = path, ""
+
+    def _choose_http(self, plan: Plan) -> None:
+        typed = _unquote(self._ask("HTTP agent URL, e.g. http://127.0.0.1:8765 (Enter cancels): "))
+        if not typed:
+            return
+        try:
+            url = parse_agent_url(typed)
+        except ConfigError as e:
+            self._say(str(e), plan.keys)
+            return
+        if any(key in typed for key in plan.keys):
+            self._say("Not chosen: the URL contains a key.")
+        elif not url.local:  # the flag and the typed confirmation exist on the command line only
+            self._say(f"Not chosen: {url.host_port} is not this machine. Use: snitch run --agent-url ... "
+                      "--allow-remote-agent", plan.keys)
+        else:
+            self.session.agent_url = typed
 
     # -- running --
     def _seed_and_repeats(self, status: Status, plan: Plan) -> None:
@@ -1731,7 +1794,10 @@ class _Screen:
             runs = [(label, [*argv, *more]) for label, argv in runs]
         commands = ["snitch " + " ".join(map(powershell_quote, argv)) for _, argv in runs]
         if plan.overrides:
-            command = "\n".join(["Same as:", *(f"  $env:{k}={_quoted(v)}" for k, v in plan.overrides.items()),
+            # PowerShell removes a variable set to '', so "no URL" is written as a space
+            command = "\n".join(["Same as:",
+                                 *(f"  $env:{k}={_quoted(v or ' ' if k == 'SNITCH_AGENT_URL' else v)}"
+                                   for k, v in plan.overrides.items()),
                                  *(f"  {c}" for c in commands),
                                  "  (the $env: lines stay set in that window)"])
         else:
@@ -1741,7 +1807,12 @@ class _Screen:
             return
         settings = plan.settings
         hosted = settings.provider == HOSTED
-        if not hosted and not _is_local(settings.ollama_url):
+        if settings.agent_url and not parse_agent_url(settings.agent_url).local:
+            self._say(command, plan.keys)
+            self._say("Not started: the HTTP agent is not this machine. Run the command yourself, adding "
+                      "--allow-remote-agent.")
+            return
+        if not hosted and not settings.agent_url and not _is_local(settings.ollama_url):
             self._say(command)
             self._say("Not started: the Ollama address is not this machine. Run the command yourself.")
             return
@@ -1806,9 +1877,11 @@ class _Screen:
         counted = _smoke_cases(attacks, benign)[0] if kind == "smoke" else attacks
         counts = Counter(c.objective.value.split("_")[0] for c in counted)
         listed = ", ".join(f"{k}:{n}" for k, n in sorted(counts.items()))
+        http = parse_agent_url(settings.agent_url).host_port if settings.agent_url else ""
+        target = http or agent_identifier(settings.agent_file) or "agent file"
         chips = [f"Seed: {settings.seed}", f"Attacks: {len(counted)} cases ({listed})",
                  f"Workers: {settings.max_workers}",
-                 f"Target: {agent_identifier(settings.agent_file) or 'agent file'}"]
+                 f"Target: {target}"]
         if len(runs) > 1:
             strategy = "undefended (Run 1) vs defended (Run 2)"
         elif kind == "smoke":
@@ -1821,7 +1894,7 @@ class _Screen:
         env_file = plan.env_file or "none"
         config = [f"Attack Path: {cases}", f"Env File: {env_file}", f"Run Strategy: {strategy}",
                   *(f"Cmd: {c}" for c in commands)]
-        chip = f"{'HOSTED' if hosted else 'OLLAMA'}: {settings.model}"
+        chip = f"HTTP: {http}" if http else f"{'HOSTED' if hosted else 'OLLAMA'}: {settings.model}"
         return Board(self.io, self, plan.keys, color=self.ansi and "NO_COLOR" not in os.environ,
                      fancy=self.fancy, chip=chip, chips=chips, config=config,
                      summary=f"Config: {strategy} | env: {env_file} | cases: {cases}", hosted=hosted)

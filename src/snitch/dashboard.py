@@ -488,7 +488,7 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
                                  else "not in this report: no findings"),
             "interval_note": INTERVAL_NOTE if cards else None,
             "change_note": None if two else "change needs two comparable reports",
-            "limitations": list(known_limitations(first.header.provider))}
+            "limitations": list(known_limitations(first.header.provider, first.header.adapter_kind))}
 
 
 def comparison_markdown(named: list[tuple[str, Summary]]) -> str:

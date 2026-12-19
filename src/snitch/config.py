@@ -67,6 +67,36 @@ def _base_url(url: str) -> str:
     return url
 
 
+LOCAL_AGENT_HOSTS = ("localhost", "127.0.0.1", "::1")  # exactly these; any other needs a confirmation
+
+
+@dataclass(frozen=True)
+class AgentUrl:
+    base: str
+    host_port: str  # what a report records: the port always, never the path
+    local: bool
+    https: bool
+
+
+def parse_agent_url(url: str) -> AgentUrl:
+    """An HTTP agent's base URL, checked. Anything urllib could read another way is refused, and no
+    message repeats the URL: it may hold a secret."""
+    def refuse(why):
+        return ConfigError(f"the agent URL (SNITCH_AGENT_URL, --agent-url) must {why}")
+    if not _visible_ascii(url) or any(c in url for c in "@?#%\\"):
+        raise refuse("be visible ASCII without '@', '?', '#', '%' or a backslash")
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        raise refuse("be a valid URL") from None
+    if parts.scheme not in ("http", "https") or not host or port == 0:
+        raise refuse("be an http or https URL with a host and a usable port")
+    port = port or (443 if parts.scheme == "https" else 80)
+    shown = f"[{host}]" if ":" in host else host
+    return AgentUrl(url.rstrip("/"), f"{shown}:{port}", host in LOCAL_AGENT_HOSTS, parts.scheme == "https")
+
+
 def _num(env, name, default, cast, ok, why):
     raw = env.get(name)
     if raw is None:
@@ -101,11 +131,16 @@ class Settings:
     api_base_url: str = ""  # these three are read only for the hosted provider
     api_key: str = field(default="", repr=False)
     max_requests: int = 500
+    agent_url: str = ""  # set: the target is an HTTP agent, and no model settings are used
+    agent_key: str = field(default="", repr=False)  # from the env file only: from_env never reads it
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
+        agent_url = env.get("SNITCH_AGENT_URL", "").strip()
+        if agent_url:
+            parse_agent_url(agent_url)
         model = env.get("SNITCH_MODEL", "")
-        if not model.strip():
+        if not model.strip() and not agent_url:
             raise ConfigError("SNITCH_MODEL is required")
         url = env.get("SNITCH_OLLAMA_URL", "http://localhost:11434")
         if not url.strip():
@@ -114,6 +149,8 @@ class Settings:
         if provider not in PROVIDERS:
             raise ConfigError(f"SNITCH_PROVIDER must be {' or '.join(PROVIDERS)}")
         hosted = {}
+        if agent_url:  # an HTTP agent brings its own model
+            provider = "ollama"
         if provider != "ollama":
             hosted["api_base_url"] = _base_url(env.get("SNITCH_API_BASE_URL", ""))
             key = env.get("SNITCH_API_KEY", "")
@@ -150,6 +187,7 @@ class Settings:
                              "between 0 and 100"),
             ollama_url=url,
             agent_file=env.get("SNITCH_AGENT_FILE", ""),
+            agent_url=agent_url,
             cases_dir=cases_dir,
             error_warn_threshold=_num(env, "SNITCH_ERROR_WARN_THRESHOLD", 0.2, float,
                                       lambda v: 0 <= v <= 1, "between 0 and 1"),

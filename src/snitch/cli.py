@@ -22,10 +22,11 @@ from pathlib import Path
 
 from snitch import __version__, case_sets, targets
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
-from snitch.config import ConfigError, Settings, endpoint_host
+from snitch.config import ConfigError, Settings, endpoint_host, parse_agent_url
 from snitch.detectors import default_detectors
 from snitch.engine import MAX_CONSECUTIVE_REJECTIONS, TargetIdentityError, run_engine, run_header
 from snitch.hosted import HostedClient, HostedRequestError, RequestCapError
+from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import PROBE_DEFENSES
 from snitch.probes import ProbeError, ProbeTarget, load_probes, probe_detectors
 from snitch.reporting import (
@@ -50,7 +51,6 @@ from snitch.stop import ProviderRejecting, RunStopped
 from snitch.targets import (
     ALL_DEFENSES,
     AgentFileError,
-    LocalAgentTarget,
     RenderOnlyError,
     is_too_long_refusal,
     load_agent,
@@ -308,6 +308,54 @@ def _load_agent_file(path: str):
         raise CliError(printable(str(e))) from None
 
 
+# ---- the HTTP agent ----
+def _agent_key(file_env: dict, settings: Settings) -> str:
+    """SNITCH_AGENT_KEY, from the chosen env file and nowhere else."""
+    key = file_env.get("SNITCH_AGENT_KEY", "")
+    if key and (len(key) < 8 or not all("!" <= c <= "~" for c in key)):
+        raise ConfigError("SNITCH_AGENT_KEY must be at least 8 characters of visible ASCII (no spaces)")
+    if key and any(key in text for text in (settings.agent_url, settings.model, settings.cases_dir)):
+        raise ConfigError("another setting contains the key; it belongs only in SNITCH_AGENT_KEY")
+    return key
+
+
+def _confirm_remote(settings: Settings, allowed: bool) -> None:
+    """A host other than this machine needs the flag and then its name typed."""
+    url = parse_agent_url(settings.agent_url)
+    if url.local:
+        return
+    if not allowed:
+        raise CliError(f"{url.host_port} is not this machine (localhost, 127.0.0.1 or ::1). To attack a "
+                       "server you own there, add --allow-remote-agent.")
+    if settings.agent_key and not url.https:
+        raise CliError("SNITCH_AGENT_KEY is sent to a remote host only over https")
+    if not sys.stdin.isatty():
+        raise CliError("a remote agent must be confirmed by typing, so run this in a terminal")
+    print(f"HTTP agent at {url.host_port}\n"
+          f"Sent to {url.host_port}: the attack texts, documents, fake canaries, the agent's instructions,\n"
+          "private notes and tool definitions" + (", with your key as authorization.\n"
+                                                  if settings.agent_key else ".\n")
+          + "Only attack a system you own or may test.")
+    try:
+        typed = input(f"Type {url.host_port} to continue: ")
+    except (EOFError, KeyboardInterrupt):
+        typed = ""
+    if typed.strip() != url.host_port:
+        raise CliError("Not confirmed; nothing was sent.")
+
+
+def _http_agent(settings: Settings, allow_remote: bool) -> HttpAdapter:
+    """Confirmed and answering its health request."""
+    _confirm_remote(settings, allow_remote)
+    agent = HttpAdapter(settings.agent_url, settings.agent_key, settings.timeout_s)
+    try:
+        agent.check_health(min(PREFLIGHT_TIMEOUT_S, settings.timeout_s))
+    except AgentRequestError as e:
+        raise CliError(f"The agent at {agent.agent_id} is not reachable or not ready: its health request "
+                       f"failed: {e}.") from None
+    return agent
+
+
 # ---- run ----
 def _provider_rejecting(rejected: ProviderRejecting, md_path: Path) -> int:
     """The engine stopped the run itself. No normal report: the reserved pair is removed by the caller,
@@ -354,16 +402,26 @@ def _reserve_report_paths(out: Path) -> tuple[Path, Path]:
 
 def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     file_env = read_env_file(args.env_file) if args.env_file is not None else {}
-    settings = Settings.from_env(with_cases_dir(file_env, os.environ))
+    values = with_cases_dir(file_env, os.environ)
+    if args.agent_url is not None:
+        values["SNITCH_AGENT_URL"] = args.agent_url
+    settings = Settings.from_env(values)
     base_document = load_base_document()
-    agent = _load_agent_file(settings.agent_file)  # before the cases and before any request
+    http = bool(settings.agent_url)
+    if http:
+        settings = replace(settings, agent_key=_agent_key(file_env, settings))
+    else:
+        agent = _load_agent_file(settings.agent_file)  # before the cases and before any request
     try:
         attacks = load_attack_set(args.attacks, settings.cases_dir)
         benign = load_benign_tasks(args.benign if args.benign is not None else shipped_folder("benign"))
     except OSError as e:
         raise CliError(f"cannot read case files: {e}") from None
     client, fingerprint = None, "not used"
-    if settings.provider == "ollama":
+    if http:
+        digest = ollama_version = fingerprint = "not used"
+        target = make_target(settings, defenses, agent=_http_agent(settings, args.allow_remote_agent))
+    elif settings.provider == "ollama":
         digest, ollama_version = preflight(settings, agent.TOOLS, fetch)
         target = make_target(settings, defenses, agent=agent)
     else:
@@ -577,6 +635,11 @@ def _parser():
     run.add_argument("--reuse-baseline", type=_path_arg, metavar="PATH",
                      help="with --mode vulnerable: an earlier full JSON report to reuse if nothing changed")
     run.add_argument("--env-file", help="read settings from this file; real variables win")
+    run.add_argument("--agent-url", type=_path_arg, metavar="URL",
+                     help="attack an agent served over HTTP (docs/http-agent.md) instead of an agent file "
+                          "(default: SNITCH_AGENT_URL)")
+    run.add_argument("--allow-remote-agent", action="store_true",
+                     help="permit an --agent-url host other than this machine; you must also type it")
     run.add_argument("--attacks", type=_path_arg,
                      help="a set name (demo, or one from SNITCH_CASES_DIR) or an attack case file or folder "
                           "(default: demo)")
@@ -640,7 +703,7 @@ def _parse_args(argv):
     return args, chosen
 
 
-def main(argv=None, *, fetch=_fetch, make_target=LocalAgentTarget, sleep=time.sleep, screen=None,
+def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.sleep, screen=None,
          progress=None) -> int:
     """fetch(url, timeout, body=None), make_target(settings, defenses, agent=...) and sleep are replaceable so
     tests stay offline. screen (start_screen.Io) is for a bare `snitch`; progress (start_screen.Progress)

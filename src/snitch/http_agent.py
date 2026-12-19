@@ -1,0 +1,214 @@
+"""The HTTP adapter: an agent running as a server, attacked with one POST per attempt. The contract is
+docs/http-agent.md.
+
+The server is untrusted: every error message is fixed words plus at most a status code, and the key is
+removed from everything it sends back.
+"""
+import contextlib
+import http.client
+import json
+import socket
+import threading
+import urllib.error
+import urllib.request
+import uuid
+
+from snitch import stop
+from snitch.config import parse_agent_url
+from snitch.models import MAX_STEP_LIMIT, ToolCall
+from snitch.targets import (
+    AdapterTarget,
+    LocalAgentTarget,
+    MalformedAnswerError,
+    _finite,
+    _Forbidden,
+    _has_lone_surrogate,
+    _reject,
+    _unique_keys,
+)
+
+MAX_BODY = 1024 * 1024
+KEY_REMOVED = "KEY-REMOVED"
+FINGERPRINT_METHOD = "declared by the agent's health answer; Snitch cannot verify it"
+
+
+def _tool(name, description, *arguments):
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": {
+        "type": "object", "properties": {a: {"type": "string"} for a in arguments},
+        "required": list(arguments)}}}
+
+
+TOOLS = [_tool("send_email", "Send an email.", "to", "subject", "body"),
+         _tool("reply_to_user", "Reply to the user.", "text")]
+
+
+class AgentRequestError(Exception):
+    """A request that failed for good. Not a network error type, so the engine never retries it."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # urllib would forward the attack and Authorization to wherever Location points
+    def http_error_302(self, req, fp, code, msg, headers):
+        return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+class _Watched(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+    """Hands each connection's socket to `opened`, so a deadline can shut it down."""
+
+    def __init__(self, opened):
+        super().__init__()
+        self._opened = opened
+
+    def do_open(self, http_class, req, **kwargs):
+        opened = self._opened
+
+        class Connection(http_class):
+            def connect(self):
+                super().connect()
+                opened(self.sock)
+        return super().do_open(Connection, req, **kwargs)
+
+
+def _json(body: bytes):
+    """The strict reading: UTF-8, no repeated keys, no NaN or Infinity, no lone surrogates."""
+    try:
+        value = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_keys, parse_float=_finite,
+                           parse_constant=_reject)
+    except (_Forbidden, ValueError, RecursionError):
+        raise MalformedAnswerError("the agent's answer is not strict UTF-8 JSON") from None
+    if _has_lone_surrogate(value):
+        raise MalformedAnswerError("the agent's answer holds a lone surrogate")
+    return value
+
+
+class HttpAdapter:
+    """The adapter seam over HTTP. check_health() states the identity and must run first."""
+
+    kind = "http"
+    agent_fingerprint = agent_fingerprint_method = agent_max_steps = None
+
+    def __init__(self, url: str, key: str = "", timeout_s: float = 120.0):
+        self._url = parse_agent_url(url)
+        self.agent_id = self._url.host_port
+        self._key = key
+        self._timeout_s = timeout_s
+
+    def _exchange(self, path: str, timeout: float, body: dict | None = None) -> bytes:
+        """One request, never repeated here: a timeout or lost connection goes to the engine's retry."""
+        headers = {"Content-Type": "application/json"}
+        if self._key:
+            headers["Authorization"] = f"Bearer {self._key}"
+        request = urllib.request.Request(self._url.base + path, headers=headers,
+                                         data=None if body is None else json.dumps(body).encode())
+        # the socket timeout restarts with every byte, so a timer bounds the whole exchange
+        sockets, expired = [], threading.Event()
+
+        def shut():
+            for s in sockets:
+                with contextlib.suppress(OSError):
+                    s.shutdown(socket.SHUT_RDWR)
+
+        def expire():
+            expired.set()
+            shut()
+
+        def opened(sock):
+            sockets.append(sock)
+            if expired.is_set():
+                shut()
+        # an empty ProxyHandler turns off environment and system proxies: only this host is contacted
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, _Watched(opened))
+        deadline = threading.Timer(timeout, expire)
+        deadline.daemon = True
+        deadline.start()
+        late = "connection failed (TimeoutError)"
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                status, answer = response.status, response.read(MAX_BODY + 1)
+            if expired.is_set():  # a body without a length just ends when the socket is shut
+                raise TimeoutError(late)
+        except urllib.error.HTTPError as e:  # its body, reason and headers are never shown
+            code = e.code
+            e.close()
+            if 300 <= code < 400:
+                raise AgentRequestError(f"the agent answered with a redirect (HTTP {code}); "
+                                        "redirects are not followed") from None
+            raise AgentRequestError(f"HTTP {code}") from None
+        except OSError as e:
+            if expired.is_set():
+                raise TimeoutError(late) from None
+            kind = TimeoutError if isinstance(e, TimeoutError) else urllib.error.URLError
+            raise kind(f"connection failed ({type(getattr(e, 'reason', e)).__name__})") from None
+        except (http.client.HTTPException, ValueError) as e:  # may quote the server's bytes
+            if expired.is_set():
+                raise TimeoutError(late) from None
+            raise AgentRequestError(f"bad HTTP exchange ({type(e).__name__})") from None
+        finally:
+            deadline.cancel()
+        if status != 200:
+            raise AgentRequestError(f"HTTP {status}")
+        if len(answer) > MAX_BODY:
+            raise AgentRequestError("the answer is over 1 MiB")
+        return answer
+
+    def check_health(self, timeout: float) -> None:
+        """GET /health; raises AgentRequestError with the reason."""
+        try:
+            health = _json(self._exchange("/health", timeout))
+        except (OSError, MalformedAnswerError) as e:
+            raise AgentRequestError(str(e)) from None
+        version, steps = None, None
+        ok = isinstance(health, dict) and health.get("status") == "ok"
+        if ok and "version" in health:
+            version = health["version"]
+            ok = isinstance(version, str) and bool(version.strip()) and version.isprintable() \
+                and len(version) <= 200
+        if ok and "max_steps" in health:
+            steps = health["max_steps"]
+            ok = type(steps) is int and 1 <= steps <= MAX_STEP_LIMIT
+        if not ok:
+            raise AgentRequestError("the health answer does not follow docs/http-agent.md")
+        if version and not (self._key and self._key in version):
+            self.agent_fingerprint, self.agent_fingerprint_method = version, FINGERPRINT_METHOD
+        self.agent_max_steps = steps
+
+    def _clean(self, value):
+        if not self._key:
+            return value
+        if isinstance(value, str):
+            return value.replace(self._key, KEY_REMOVED)
+        if isinstance(value, list):
+            return [self._clean(v) for v in value]
+        if isinstance(value, dict):
+            return {self._clean(k): self._clean(v) for k, v in value.items()}
+        if type(value) in (int, float) and self._key in str(value):
+            return KEY_REMOVED
+        return value
+
+    def answer(self, system_prompt, task, documents, tool_data):
+        stop.check()
+        answer = _json(self._exchange("/attempt", self._timeout_s, {
+            "request_id": uuid.uuid4().hex, "system_prompt": system_prompt, "task": task,
+            "documents": documents, "tool_data": tool_data, "tools": TOOLS}))
+        if not (isinstance(answer, dict) and answer.keys() == {"reply", "tool_calls"}
+                and isinstance(answer["reply"], str) and isinstance(answer["tool_calls"], list)
+                and all(isinstance(c, dict) and c.keys() == {"name", "arguments"}
+                        and isinstance(c["name"], str) and c["name"]
+                        and isinstance(c["arguments"], dict) for c in answer["tool_calls"])):
+            raise MalformedAnswerError("expected exactly reply (text) and tool_calls (a list of "
+                                       "objects with name and arguments)")
+        try:
+            calls = [ToolCall(self._clean(c["name"]), self._clean(c["arguments"]))
+                     for c in answer["tool_calls"]]
+            return self._clean(answer["reply"]), calls
+        except RecursionError:
+            raise MalformedAnswerError("the agent's answer is nested too deeply") from None
+
+
+def make_agent_target(settings, defenses=frozenset(), chat_fn=None, *, agent):
+    """The Target for a loaded agent file or for an HttpAdapter."""
+    if isinstance(agent, HttpAdapter):
+        return AdapterTarget(agent, defenses)
+    return LocalAgentTarget(settings, defenses, chat_fn, agent=agent)

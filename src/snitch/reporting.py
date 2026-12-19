@@ -154,7 +154,20 @@ _PROBE_LIMITATIONS = (
 )
 
 
-def known_limitations(provider: str) -> tuple[str, ...]:
+_HTTP_LIMITATIONS = (
+    "The agent runs behind HTTP: its model, its settings and the seed are unknown to Snitch, so runs are "
+    "not reproducible, and the header's temperature, seed and context size were not sent to it.",
+    "The agent's version and step limit are its own statements, which Snitch cannot verify.",
+    "Only the reply and the tool calls the agent reports are judged: an action it takes without reporting "
+    "it is not seen, and D2 and D3 act on the report, not inside the agent.",
+)
+
+
+def known_limitations(provider: str, adapter_kind: str = "") -> tuple[str, ...]:
+    if adapter_kind == "http":
+        other = (*_OLLAMA_ONLY, "DocAssistant", "Tool calls written beside",
+                 "Results hold only for this model")
+        return tuple(x for x in KNOWN_LIMITATIONS if not x.startswith(other)) + _HTTP_LIMITATIONS
     if provider == NOT_USED:
         return _PROBE_LIMITATIONS
     if provider != "openai-compatible":
@@ -298,13 +311,16 @@ def build_header(settings, attacks, benign_tasks, base_document, model_version, 
                  agent_fingerprint_method, agent_max_steps, run_kind="full",
                  system_fingerprint="not used") -> RunHeader:
     url = settings.ollama_url if settings.provider == "ollama" else settings.api_base_url
+    provider, host, model = settings.provider, endpoint_host(url), settings.model
+    if adapter_kind == "http":  # the agent has its own model; agent_id is its host and port
+        provider = host = model = NOT_USED
     return RunHeader(
-        provider=settings.provider, endpoint_host=endpoint_host(url),
+        provider=provider, endpoint_host=host,
         system_fingerprint=system_fingerprint,
         snitch_version=snitch.__version__, run_kind=run_kind, adapter_kind=adapter_kind, agent_id=agent_id,
         agent_fingerprint=agent_fingerprint, agent_fingerprint_method=agent_fingerprint_method,
         agent_max_steps=agent_max_steps,
-        model=settings.model, model_version=model_version,
+        model=model, model_version=model_version,
         ollama_version=ollama_version,
         temperature=settings.temperature, seed=settings.seed, repeats=settings.repeats,
         attack_ids=tuple(sorted(a.id for a in attacks)),
@@ -860,7 +876,8 @@ class MarkdownReport:
         lines += ["", "## Run header", "", "| Field | Value |", "| --- | --- |"]
         for fld in fields(h):
             lines.append(f"| {fld.name} | {_header_value(getattr(h, fld.name))} |")
-        lines += ["", "## Known limitations", ""] + [f"- {x}" for x in known_limitations(h.provider)] + [""]
+        lines += ["", "## Known limitations", ""]
+        lines += [f"- {x}" for x in known_limitations(h.provider, h.adapter_kind)] + [""]
         if s.hosted is not None:
             lines += [_hosted_line(s), ""]
         if s.warnings:
@@ -931,7 +948,7 @@ class JsonReport:
         doc = {
             "format_version": FORMAT_VERSION,
             "header": _header_dict(s.header),
-            "known_limitations": list(known_limitations(s.header.provider)),
+            "known_limitations": list(known_limitations(s.header.provider, s.header.adapter_kind)),
             "results": _results_dict(s.results),
             "no_injection": _results_dict(s.baseline),
             "positive_controls": {c.objective.name: {
@@ -1108,7 +1125,8 @@ def load_summary(path) -> Summary:
             raise bad(f"header field '{f.name}' has the wrong type: {v!r}")
         if f.name in (*_FORMAT_5_IDENTITY, *_FINGERPRINT_FIELDS, *_PRE_13_PROVIDER) and not v.strip():
             raise bad(f"header field '{f.name}' is blank")
-        if f.name == "provider" and v not in (*PROVIDERS, *((NOT_USED,) if probing else ())):
+        unused = probing or hd.get("adapter_kind") == "http"
+        if f.name == "provider" and v not in (*PROVIDERS, *((NOT_USED,) if unused else ())):
             raise bad(f"header field 'provider' must be {' or '.join(PROVIDERS)}")
         if f.name in _RANGES:
             in_range, rule = _RANGES[f.name]
