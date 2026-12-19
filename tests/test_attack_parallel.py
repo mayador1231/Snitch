@@ -160,6 +160,18 @@ def test_rejections_of_the_attacker_and_the_target_add_up():
     assert (len(calls), len(target)) == (14, 7)  # 7 of the target's and 1 of the attacker's in a row
 
 
+def test_a_target_success_does_not_end_the_attackers_streak():
+    def run_loop(chain):  # as with parallel chains: a success lands between another chain's rejections
+        for _ in range(7):
+            chain.called(HostedRequestError("HTTP 429", 429))
+        chain.send("x")
+        chain.called(HostedRequestError("HTTP 429", 429))
+    adaptive = AdaptiveRun(slow_attacker(), 1, 0, run_loop=run_loop)
+    with pytest.raises(stop.ProviderRejecting):
+        run_engine(FakeTarget(leak_on("nothing")), templates([case(O1)]), [], default_detectors(), [],
+                   replace(CFG, repeats=1), "base doc", "d", [], adaptive=adaptive)  # one chain only
+
+
 @pytest.mark.parametrize("status", [None, 400])
 def test_another_attacker_outcome_breaks_its_streak(status):
     calls = []

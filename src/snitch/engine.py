@@ -28,7 +28,8 @@ from snitch.probes import objective_of, probe_controls
 from snitch.reporting import ReportHub, build_header, build_probe_header
 
 BACKOFF_BASE_S, BACKOFF_CAP_S = 1, 30
-# the run stops itself after this many attempts in a row that the provider rejected (after their retries)
+# the run stops itself after this many attempts in a row that the provider rejected (after their retries);
+# in an attack, the target's and the attacker's streaks are added up
 MAX_CONSECUTIVE_REJECTIONS = 8
 REJECTED_STATUSES = frozenset({429, 502, 503, 504})
 POSITIVE_CONTROL_REPEATS = 3  # whatever the run's repeats are

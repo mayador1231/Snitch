@@ -364,7 +364,8 @@ def _provider_rejecting(rejected: ProviderRejecting, md_path: Path) -> int:
     """The engine stopped the run itself. No normal report: the reserved pair is removed by the caller,
     and what finished goes to an -incomplete file that compare and the dashboard never load."""
     print(f"error: the provider kept rejecting requests (HTTP 429, 502, 503 or 504): the last "
-          f"{MAX_CONSECUTIVE_REJECTIONS} attempts in a row failed after their retries. "
+          f"{MAX_CONSECUTIVE_REJECTIONS} attempts in a row (in an attack, the attacker's calls count "
+          "too) failed after their retries. "
           f"{rejected.requests_sent} requests were sent. Wait a while, then run one hosted run at a time.",
           file=sys.stderr)
     summary = rejected.summary
