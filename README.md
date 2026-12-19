@@ -233,6 +233,9 @@ Run these in your project folder (the clone itself works).
    snitch view reports\BEFORE.json reports\AFTER.json
    ```
 
+**Agent served over HTTP.** Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765`
+attacks a local server that follows [the HTTP agent contract](docs/http-agent.md).
+
 **The shipped attack cases are placeholders.** Their payloads are descriptions such as
 `<<PLACEHOLDER: ...>>`, so a run with them shows that the pipeline works, not how safe an agent is.
 Write your own cases for a system you own and pass them with `--attacks PATH`.
