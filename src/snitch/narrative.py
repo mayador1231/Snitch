@@ -306,8 +306,10 @@ def _caveats(summaries, quote) -> list[str]:
     benign = sum(f.error is None and f.objective is Objective.BENIGN for f in runs)
     errors = sum(f.error is not None for f in runs)
     h = summaries[0].header
+    model = (f"One agent over HTTP: {quote(h.agent_id)}" if h.adapter_kind == "http"
+             else f"One model: {quote(h.model)}")
     out = [f"Small sample: {_n(attack, 'valid attack attempt')} and {_n(benign, 'benign attempt')}.",
-           f"One model: {quote(h.model)}. {_n(h.repeats, 'repeat')} per case, seed {h.seed}.",
+           f"{model}. {_n(h.repeats, 'repeat')} per case, seed {h.seed}.",
            "Repeats of a case are not independent, so the intervals are narrower than they should be.",
            "These results cover these cases and this agent only. Do not generalize from them."]
     if errors:
