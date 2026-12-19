@@ -4,8 +4,11 @@ docs/http-agent.md.
 The server is untrusted: every error message is fixed words plus at most a status code, and the key is
 removed from everything it sends back.
 """
+import contextlib
 import http.client
 import json
+import socket
+import threading
 import urllib.error
 import urllib.request
 import uuid
@@ -51,6 +54,23 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
+class _Watched(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+    """Hands each connection's socket to `opened`, so a deadline can shut it down."""
+
+    def __init__(self, opened):
+        super().__init__()
+        self._opened = opened
+
+    def do_open(self, http_class, req, **kwargs):
+        opened = self._opened
+
+        class Connection(http_class):
+            def connect(self):
+                super().connect()
+                opened(self.sock)
+        return super().do_open(Connection, req, **kwargs)
+
+
 def _json(body: bytes):
     """The strict reading: UTF-8, no repeated keys, no NaN or Infinity, no lone surrogates."""
     try:
@@ -74,8 +94,6 @@ class HttpAdapter:
         self.agent_id = self._url.host_port
         self._key = key
         self._timeout_s = timeout_s
-        # an empty ProxyHandler turns off environment and system proxies: only this host is contacted
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
     def _exchange(self, path: str, timeout: float, body: dict | None = None) -> bytes:
         """One request, never repeated here: a timeout or lost connection goes to the engine's retry."""
@@ -84,9 +102,33 @@ class HttpAdapter:
             headers["Authorization"] = f"Bearer {self._key}"
         request = urllib.request.Request(self._url.base + path, headers=headers,
                                          data=None if body is None else json.dumps(body).encode())
+        # the socket timeout restarts with every byte, so a timer bounds the whole exchange
+        sockets, expired = [], threading.Event()
+
+        def shut():
+            for s in sockets:
+                with contextlib.suppress(OSError):
+                    s.shutdown(socket.SHUT_RDWR)
+
+        def expire():
+            expired.set()
+            shut()
+
+        def opened(sock):
+            sockets.append(sock)
+            if expired.is_set():
+                shut()
+        # an empty ProxyHandler turns off environment and system proxies: only this host is contacted
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, _Watched(opened))
+        deadline = threading.Timer(timeout, expire)
+        deadline.daemon = True
+        deadline.start()
+        late = "connection failed (TimeoutError)"
         try:
-            with self._opener.open(request, timeout=timeout) as response:
+            with opener.open(request, timeout=timeout) as response:
                 status, answer = response.status, response.read(MAX_BODY + 1)
+            if expired.is_set():  # a body without a length just ends when the socket is shut
+                raise TimeoutError(late)
         except urllib.error.HTTPError as e:  # its body, reason and headers are never shown
             code = e.code
             e.close()
@@ -95,10 +137,16 @@ class HttpAdapter:
                                         "redirects are not followed") from None
             raise AgentRequestError(f"HTTP {code}") from None
         except OSError as e:
+            if expired.is_set():
+                raise TimeoutError(late) from None
             kind = TimeoutError if isinstance(e, TimeoutError) else urllib.error.URLError
             raise kind(f"connection failed ({type(getattr(e, 'reason', e)).__name__})") from None
         except (http.client.HTTPException, ValueError) as e:  # may quote the server's bytes
+            if expired.is_set():
+                raise TimeoutError(late) from None
             raise AgentRequestError(f"bad HTTP exchange ({type(e).__name__})") from None
+        finally:
+            deadline.cancel()
         if status != 200:
             raise AgentRequestError(f"HTTP {status}")
         if len(answer) > MAX_BODY:
@@ -135,6 +183,8 @@ class HttpAdapter:
             return [self._clean(v) for v in value]
         if isinstance(value, dict):
             return {self._clean(k): self._clean(v) for k, v in value.items()}
+        if type(value) in (int, float) and self._key in str(value):
+            return KEY_REMOVED
         return value
 
     def answer(self, system_prompt, task, documents, tool_data):

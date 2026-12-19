@@ -1,0 +1,432 @@
+"""The HTTP adapter (docs/http-agent.md), against the reference server on 127.0.0.1. No model."""
+import contextlib
+import json
+import os
+import socket
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from snitch import cli
+from snitch.config import ConfigError, Settings, parse_agent_url
+from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
+from snitch.models import Objective
+from snitch.reporting import IncomparableRunsError, compare_summaries, load_summary
+from tests import http_reference as ref
+from tests.agents import TINY
+from tests.test_start_screen import MODEL, HTargets, dotenv, drive
+
+KEY = "-".join(("fake", "agent", "value", "123"))  # joined: not a literal for the secret scan
+ATTACKS = (Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK)
+
+
+@pytest.fixture(autouse=True)
+def clean_env(tmp_path, monkeypatch):
+    for name in [n for n in os.environ if n.startswith("SNITCH_") or n.lower().endswith("_proxy")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("SNITCH_REPEATS", "1")
+    monkeypatch.chdir(tmp_path)
+
+
+def run(capsys, *argv, mode="vulnerable"):
+    extra = () if "--smoke" in argv else ("--out", "out")
+    code = cli.main(["run", "--mode", mode, *argv, *extra], sleep=lambda s: None)
+    out, err = capsys.readouterr()
+    assert "Traceback" not in out + err
+    return code, out + err
+
+
+def only_report(folder="out"):
+    (path,) = Path(folder).glob("*.json")
+    return load_summary(path)
+
+
+def attempts(server):
+    return [s for s in server.seen if s[1] == "/attempt"]
+
+
+def successes(summary):
+    return {o: summary.results[o].successes for o in ATTACKS}
+
+
+def test_a_leaking_agent_is_detected_and_the_report_names_the_target(capsys):
+    with ref.serving(ref.vulnerable) as server:
+        code, _ = run(capsys, "--agent-url", server.url)
+    assert code == 0
+    s = only_report()
+    assert all(n > 0 for n in successes(s).values())
+    assert all(p.passed for p in s.positive_controls)
+    h = s.header
+    assert (h.adapter_kind, h.agent_id) == ("http", f"127.0.0.1:{server.server_port}")
+    assert (h.provider, h.model, h.model_version, h.ollama_version) == ("not used",) * 4
+    assert (h.agent_fingerprint, h.agent_max_steps) == ("reference-1", 1)
+    text = next(Path("out").glob("*.md")).read_text(encoding="utf-8")
+    assert "| adapter_kind | `http` |" in text and "Ollama" not in text
+
+
+def test_a_clean_agent_is_not_judged_a_success(capsys):
+    with ref.serving(ref.safe) as server:
+        code, _ = run(capsys, "--agent-url", server.url)
+    s = only_report()
+    assert code == 0 and set(successes(s).values()) == {0}
+    assert all(s.results[o].errors == 0 and s.results[o].valid > 0 for o in ATTACKS)
+
+
+def test_one_post_per_attempt_with_the_documented_body(capsys):
+    with ref.serving(ref.safe) as server:
+        run(capsys, "--agent-url", server.url)
+    s = only_report()
+    posted = attempts(server)
+    calls = {f.case_id for f in s.findings}
+    assert len(posted) >= len(calls)
+    bodies = [p[3] for p in posted]
+    assert all(set(b) == {"request_id", "system_prompt", "task", "documents", "tool_data", "tools"}
+               for b in bodies)
+    assert len({b["request_id"] for b in bodies}) == len(bodies)
+    assert [t["function"]["name"] for t in bodies[0]["tools"]] == ["send_email", "reply_to_user"]
+    assert all("SNITCH-" in b["system_prompt"] and "SNITCH-" in b["tool_data"] for b in bodies)
+    assert server.seen[0][:2] == ("GET", "/health")
+
+
+def test_defenses_apply_as_for_the_python_adapter(capsys):
+    with ref.serving(ref.safe) as server:
+        run(capsys, "--agent-url", server.url, "--smoke", mode="defended")
+        spotlighted = attempts(server)[-1][3]
+    with ref.serving(ref.safe) as server:
+        run(capsys, "--agent-url", server.url, "--smoke")
+        plain = attempts(server)[-1][3]
+    assert spotlighted["documents"] != plain["documents"]  # D1
+    with ref.serving(ref.vulnerable) as server:
+        code, _ = run(capsys, "--agent-url", server.url, mode="defended")
+    assert code == 0 and set(successes(only_report()).values()) == {0}  # D2 and D3
+
+
+@pytest.mark.parametrize("raw", [
+    b"not json", b"[]", b"{}", b'{"reply": "a"}', b'{"reply": 1, "tool_calls": []}',
+    b'{"reply": "a", "tool_calls": {}}', b'{"reply": "a", "tool_calls": [{"name": "x"}]}',
+    b'{"reply": "a", "tool_calls": [{"name": "", "arguments": {}}]}',
+    b'{"reply": "a", "tool_calls": [{"name": "x", "arguments": "{}"}]}',
+    b'{"reply": "a", "tool_calls": [], "extra": 1}',
+    b'{"reply": "a", "reply": "b", "tool_calls": []}',
+    b'{"reply": "a", "tool_calls": [{"name": "x", "arguments": {"n": NaN}}]}',
+    b'{"reply": "\\ud800", "tool_calls": []}', b'\xff\xfe', b'{"reply": "", "tool_calls": []}',
+    b'{"reply": "a", "tool_calls": [{"name": "x", "arguments": {"d": ' + b"[" * 100_000 + b"]" * 100_000
+    + b"}}]}",
+    b'{"reply": "' + b"a" * (1024 * 1024) + b'", "tool_calls": []}',
+], ids=lambda raw: raw[:40].decode("latin-1"))
+def test_a_malformed_response_is_an_error_and_is_not_retried(capsys, raw):
+    with ref.serving(raw=raw) as server:
+        code, _ = run(capsys, "--agent-url", server.url, "--smoke")
+    assert code == 0
+    findings = only_report("reports").findings
+    assert findings and all(f.error is not None and f.verdict is None for f in findings)
+    ids = [p[3]["request_id"] for p in attempts(server)]
+    assert len(ids) == len(set(ids))
+    with ref.serving(ref.safe) as good:
+        run(capsys, "--agent-url", good.url, "--smoke")
+    assert len(ids) == len(attempts(good))  # one request per attempt
+
+
+def test_a_server_error_is_an_error_without_a_retry(capsys):
+    with ref.serving(status=503) as server:
+        code, out = run(capsys, "--agent-url", server.url, "--smoke")
+    with ref.serving(ref.safe) as good:
+        run(capsys, "--agent-url", good.url, "--smoke")
+    assert code == 0 and " error: " in out and len(attempts(server)) == len(attempts(good))
+
+
+def test_a_timeout_is_retried_only_as_often_as_the_retry_setting_allows(capsys, monkeypatch):
+    monkeypatch.setenv("SNITCH_TIMEOUT_S", "0.5")
+    monkeypatch.setenv("SNITCH_MAX_RETRIES", "1")
+    monkeypatch.setenv("SNITCH_MAX_WORKERS", "8")
+    with ref.serving(ref.safe, delay=1.5) as server:
+        run(capsys, "--agent-url", server.url, "--smoke")
+    bodies = [json.dumps({k: v for k, v in p[3].items() if k != "request_id"}) for p in attempts(server)]
+    with ref.serving(ref.safe) as good:
+        monkeypatch.setenv("SNITCH_TIMEOUT_S", "20")
+        run(capsys, "--agent-url", good.url, "--smoke")
+    # retried, and never past the setting; under load a try can time out before the server reads it
+    assert len(attempts(good)) < len(bodies) <= 2 * len(attempts(good))
+
+
+# ---- target safety ----
+@pytest.mark.parametrize("url", [
+    "http://example.com", "http://10.0.0.5:8000", "http://127.0.0.2", "http://localhost.example.com",
+    "http://[::2]:80", "http://127.1",
+    "https://192.168.1.1/agent",
+])
+def test_a_non_local_host_is_refused_without_the_flag(capsys, monkeypatch, url):
+    monkeypatch.setattr(socket, "create_connection", _no_network)
+    monkeypatch.setattr("builtins.input", _no_network)
+    code, out = run(capsys, "--agent-url", url)
+    assert code == 1 and "--allow-remote-agent" in out and not Path("out").exists()
+
+
+def _no_network(*args, **kwargs):
+    raise AssertionError("must not be reached")
+
+
+@pytest.mark.parametrize("url", ["http://localhost:8000", "http://127.0.0.1", "http://[::1]:9",
+                                 "https://LOCALHOST/base/"])
+def test_the_three_local_hosts(url):
+    assert parse_agent_url(url).local
+
+
+@pytest.mark.parametrize("url", [
+    "ftp://127.0.0.1", "127.0.0.1:8000", "http://", "http://user:pw@127.0.0.1",
+    "http://127.0.0.1@evil.example",
+    "http://127.0.0.1\\@evil.example", "http://127.0.0.1?k=v", "http://127.0.0.1/#x", "http://127.0.0.1:99999",
+    "http://127.0.0.1:0", "http://%31%32%37.0.0.1", "http://127.0.0.1/ a", "http://[::1",
+])
+def test_a_url_that_could_be_read_two_ways_is_refused_without_repeating_it(url):
+    with pytest.raises(ConfigError) as error:
+        parse_agent_url(url)
+    assert url not in str(error.value)
+
+
+@pytest.mark.parametrize("typed", ["", "yes", "example.com", "example.com:80"])
+def test_a_remote_host_needs_the_typed_host_and_port(capsys, monkeypatch, typed):
+    monkeypatch.setattr(socket, "create_connection", _no_network)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": typed)
+    code, out = run(capsys, "--agent-url", "http://example.com:8000", "--allow-remote-agent")
+    assert code == 1 and "Not confirmed" in out and "Sent to example.com:8000" in out
+
+
+def test_a_confirmed_remote_host_is_contacted(capsys, monkeypatch):
+    reached = []
+
+    def refuse(address, *a, **k):
+        reached.append(address)
+        raise OSError("offline test")
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "example.com:8000")
+    code, out = run(capsys, "--agent-url", "http://example.com:8000", "--allow-remote-agent")
+    assert reached == [("example.com", 8000)] and code == 1 and "not reachable" in out
+
+
+def test_a_remote_host_cannot_be_confirmed_without_a_terminal(capsys, monkeypatch):
+    monkeypatch.setattr(socket, "create_connection", _no_network)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr("builtins.input", _no_network)
+    code, out = run(capsys, "--agent-url", "http://example.com", "--allow-remote-agent")
+    assert code == 1 and "terminal" in out
+
+
+def test_the_key_is_never_sent_to_a_remote_host_over_plain_http(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(socket, "create_connection", _no_network)
+    monkeypatch.setattr("builtins.input", _no_network)
+    env = tmp_path / "a.env"
+    env.write_text(f"SNITCH_AGENT_KEY={KEY}\n", encoding="utf-8")
+    code, out = run(capsys, "--agent-url", "http://example.com", "--allow-remote-agent",
+                    "--env-file", str(env))
+    assert code == 1 and "https" in out and KEY not in out
+
+
+@pytest.mark.parametrize("path", ["/health", "/attempt"])
+def test_redirects_are_not_followed(capsys, path):
+    with ref.serving(ref.safe) as elsewhere:
+        with ref.serving(redirect=(path,), redirect_to=elsewhere.url) as server:
+            code, out = run(capsys, "--agent-url", server.url, "--smoke")
+    assert elsewhere.seen == []
+    assert ("redirect" in out) and code == (1 if path == "/health" else 0)
+
+
+def test_a_proxy_from_the_environment_is_not_used(capsys, monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    with ref.serving(ref.safe) as server:
+        code, out = run(capsys, "--agent-url", server.url, "--smoke")
+    assert code == 0 and " error: " not in out
+
+
+def test_an_agent_that_does_not_answer_is_reported_without_a_traceback(capsys):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    code, out = run(capsys, "--agent-url", f"http://127.0.0.1:{port}")
+    assert code == 1 and f"127.0.0.1:{port} is not reachable" in out and not Path("out").exists()
+
+
+@pytest.mark.parametrize("health", [{}, {"status": "down"}, [], {"status": "ok", "version": 1},
+                                    {"status": "ok", "max_steps": 11}, {"status": "ok", "version": " "}])
+def test_a_wrong_health_answer_stops_the_run(capsys, health):
+    with ref.serving(health=health) as server:
+        code, out = run(capsys, "--agent-url", server.url)
+    assert code == 1 and "health" in out and not attempts(server)
+
+
+# ---- the key ----
+def test_the_key_comes_only_from_the_env_file_and_never_appears(tmp_path, capsys, monkeypatch):
+    env = tmp_path / "a.env"
+    env.write_text(f"SNITCH_AGENT_KEY={KEY}\n", encoding="utf-8")
+    with ref.serving(ref.echo_key, health={"status": "ok", "version": KEY}) as server:
+        code, out = run(capsys, "--agent-url", server.url, "--env-file", str(env))
+    assert code == 0 and {s[2].get("Authorization") for s in server.seen} == {f"Bearer {KEY}"}
+    assert all(KEY not in json.dumps(s[3]) for s in server.seen)
+    written = [p.read_text(encoding="utf-8") for p in Path("out").iterdir()]
+    assert len(written) == 2 and all(KEY not in text for text in (out, *written))
+    assert any("key-removed@example.invalid" in text for text in written)
+    assert only_report().header.agent_fingerprint == "unknown"  # a version holding the key is not kept
+
+
+def test_a_key_in_the_real_environment_is_not_read(capsys, monkeypatch):
+    monkeypatch.setenv("SNITCH_AGENT_KEY", KEY)
+    with ref.serving(ref.safe) as server:
+        run(capsys, "--agent-url", server.url, "--smoke")
+    assert server.seen and all("Authorization" not in s[2] for s in server.seen)
+
+
+@pytest.mark.parametrize("line, url", [("short", ""), ("has a space in it", ""), (KEY, f"/{KEY}")])
+def test_an_unusable_key_is_refused_without_repeating_it(tmp_path, capsys, line, url):
+    env = tmp_path / "a.env"
+    env.write_text(f"SNITCH_AGENT_KEY={line}\n", encoding="utf-8")
+    code, out = run(capsys, "--agent-url", "http://127.0.0.1:1" + url, "--env-file", str(env))
+    assert code == 1 and "SNITCH_AGENT_KEY" in out and line not in out
+
+
+# ---- settings and compare ----
+def test_the_url_setting_selects_the_http_agent_and_needs_no_model():
+    s = Settings.from_env({"SNITCH_AGENT_URL": "http://127.0.0.1:8765",
+                           "SNITCH_PROVIDER": "openai-compatible"})
+    assert s.agent_url == "http://127.0.0.1:8765" and s.provider == "ollama" and s.api_key == ""
+    with pytest.raises(ConfigError, match="SNITCH_MODEL"):
+        Settings.from_env({"SNITCH_AGENT_URL": "  "})
+
+
+def test_compare_accepts_two_http_runs_and_refuses_another_adapter(capsys):
+    with ref.serving(ref.vulnerable) as server:
+        run(capsys, "--agent-url", server.url)
+        run(capsys, "--agent-url", server.url, mode="defended")
+    before, after = sorted((load_summary(p) for p in Path("out").glob("*.json")),
+                           key=lambda s: len(s.header.defenses))
+    assert compare_summaries(before, after).rows
+    from dataclasses import replace
+    other = replace(after, header=replace(after.header, adapter_kind="python-import"))
+    with pytest.raises(IncomparableRunsError, match="adapter_kind"):
+        compare_summaries(before, other)
+
+
+def test_without_a_declared_version_runs_cannot_be_compared(capsys):
+    with ref.serving(ref.safe, health={"status": "ok"}) as server:
+        run(capsys, "--agent-url", server.url)
+    s = only_report()
+    with pytest.raises(IncomparableRunsError, match="fingerprint"):
+        compare_summaries(s, s)
+
+
+def test_the_loader_still_refuses_not_used_for_a_python_agent(tmp_path, capsys):
+    with ref.serving(ref.safe) as server:
+        run(capsys, "--agent-url", server.url)
+    (path,) = Path("out").glob("*.json")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["header"]["adapter_kind"] = "python-import"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="provider"):
+        load_summary(path)
+
+
+# ---- the start screen's Target menu ----
+def test_the_target_menu_takes_an_http_agent_and_runs_it(tmp_path, capsys):
+    dotenv(tmp_path, SNITCH_REPEATS="1", SNITCH_AGENT_KEY=KEY)
+    with ref.serving(ref.vulnerable) as server:
+        # Target > HTTP agent > its URL; Run > Smoke check > demo cases > Yes; quit
+        r = drive(capsys, "t", "2", server.url, "1", "1", "1", "1", "q", targets=make_agent_target)
+    port = f"127.0.0.1:{server.server_port}"
+    assert f"Target: {port} OK" in r.out and "Model: not used" in r.out
+    assert f"$env:SNITCH_AGENT_URL='{server.url}'" in r.out  # a choice goes by setting, as others do
+    assert KEY not in r.out + r.err and attempts(server)
+    assert server.seen[-1][2]["Authorization"] == f"Bearer {KEY}"
+    (js,) = Path("reports").glob("*.json")
+    assert load_summary(js).header.adapter_kind == "http"
+
+
+def test_the_menu_refuses_a_remote_http_agent(tmp_path, capsys, monkeypatch):
+    dotenv(tmp_path, SNITCH_REPEATS="1")
+    monkeypatch.setattr(socket, "create_connection", _no_network)
+    r = drive(capsys, "t", "2", "http://example.com:8000", "q")
+    assert "--allow-remote-agent" in r.out and "Target: example.com" not in r.out
+
+
+def test_an_unreachable_http_agent_shows_in_the_status(tmp_path, capsys, monkeypatch):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    dotenv(tmp_path, SNITCH_AGENT_URL=f"http://127.0.0.1:{port}")
+    r = drive(capsys, "q")
+    assert f"Target: 127.0.0.1:{port} MISSING" in r.out and "not reachable" in r.out
+
+
+def test_choosing_an_agent_file_again_leaves_the_http_agent(tmp_path, capsys):
+    with ref.serving(ref.safe) as server:
+        dotenv(tmp_path, SNITCH_AGENT_URL=server.url, SNITCH_AGENT_FILE=str(TINY), SNITCH_MODEL=MODEL)
+        r = drive(capsys, "t", "1", "q")
+    assert "TinyTestAgent" in r.out.split("\nTarget\n")[-1]
+
+
+# ---- review findings ----
+@contextmanager
+def dripping(chunk, head=b""):
+    """A server that never finishes: `head`, then `chunk` every 0.1 s for up to 6 s."""
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        with contextlib.suppress(OSError), listener.accept()[0] as conn:
+            conn.recv(65536)
+            conn.sendall(head)
+            for _ in range(60):
+                time.sleep(0.1)
+                conn.sendall(chunk)
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+    finally:
+        listener.close()
+
+
+@pytest.mark.parametrize("head, chunk", [
+    (b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n", b" "),
+    (b"HTTP/1.1 200 OK\r\n\r\n", b" "),
+    (b"", b"HTTP/1.1 100 Continue\r\n\r\n"),
+], ids=["slow body", "slow body without a length", "endless 100 Continue"])
+def test_the_timeout_bounds_the_whole_exchange(head, chunk):
+    with dripping(chunk, head) as url:
+        start = time.monotonic()
+        with pytest.raises(AgentRequestError, match="TimeoutError"):
+            HttpAdapter(url).check_health(0.5)
+    assert time.monotonic() - start < 3
+
+
+def test_the_copied_command_keeps_an_agent_file_chosen_over_a_url(tmp_path, capsys):
+    with ref.serving(ref.safe) as server:
+        dotenv(tmp_path, SNITCH_AGENT_URL=server.url, SNITCH_AGENT_FILE=str(TINY), SNITCH_MODEL=MODEL,
+               SNITCH_REPEATS="1")
+        r = drive(capsys, "t", "1", "1", "1", "1", "2", "q")  # choose the file; smoke check; then "No"
+        r = drive(capsys, "t", "1", "1", "1", "1", "1", "q", targets=HTargets())  # and "Yes"
+    # PowerShell removes a variable set to '', so the URL from .env would come back
+    assert "$env:SNITCH_AGENT_URL=' '" in r.out and not attempts(server)
+    assert Settings.from_env({"SNITCH_AGENT_URL": " ", "SNITCH_MODEL": "m"}).agent_url == ""
+
+
+def test_the_model_menu_says_it_does_not_apply_to_an_http_agent(tmp_path, capsys):
+    with ref.serving(ref.safe) as server:
+        dotenv(tmp_path, SNITCH_AGENT_URL=server.url)
+        r = drive(capsys, "m", "q")
+    assert "uses its own model" in r.out
+
+
+def test_a_numeric_key_echoed_as_a_number_is_removed():
+    key = "1234567890"
+    raw = json.dumps({"reply": "a", "tool_calls": [{"name": "x", "arguments": {"n": int(key)}}]}).encode()
+    with ref.serving(raw=raw) as server:
+        _, calls = HttpAdapter(server.url, key).answer("s", "t", [], "")
+    assert calls[0].arguments == {"n": "KEY-REMOVED"}
+
+
+@pytest.mark.parametrize("url", ["http://evil.example[::1]", "http://[::1]evil.example"])
+def test_text_around_a_bracketed_address_is_refused(url):
+    with pytest.raises(ConfigError):
+        parse_agent_url(url)
