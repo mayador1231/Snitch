@@ -162,6 +162,25 @@ def test_an_attack_counts_the_waits_of_every_attempt():
     assert summary.paced_ms == 1000 * len(calls)
 
 
+def test_a_hold_set_just_after_the_hold_wait_is_not_missed(fake, key, monkeypatch):
+    clock, sent = Clock(), []
+    monkeypatch.setattr("snitch.hosted.time.monotonic", clock)
+    fake.reply = lambda n, body: (sent.append(clock.now), answer())[1]
+    client = paced_client(fake, key, clock)
+    client.shared_backoff = True
+    client._sleep = clock.sleep
+    waited = client._wait_for_hold
+
+    def then_another_worker_gets_a_429():
+        result = waited()
+        if client._hold_until == 0.0:
+            client._hold_until = 10.0
+        return result
+    client._wait_for_hold = then_another_worker_gets_a_429
+    client([], [], 1)
+    assert sent == [10.0]
+
+
 def test_a_hold_that_arrives_during_the_wait_is_waited_out(fake, key, monkeypatch):
     clock, sent = Clock(), []
     monkeypatch.setattr("snitch.hosted.time.monotonic", clock)  # the hold's clock

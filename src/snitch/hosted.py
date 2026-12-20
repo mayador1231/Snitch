@@ -248,11 +248,13 @@ class HostedClient:
             self._sleep(min(1.0, seconds))
             seconds -= 1.0
 
-    def _wait_for_hold(self) -> None:
+    def _wait_for_hold(self) -> float:
+        """Sit out any 429 hold; returns the end of the last one waited for (0.0: none yet)."""
         meter, waited_to = self._meter, 0.0
         while meter.shared_backoff and meter._hold_until > waited_to:  # again only if it was extended
             waited_to = meter._hold_until
             self._waited(self._pause_in_slices, waited_to - time.monotonic())
+        return waited_to
 
     def _wait_turn(self) -> None:
         """A 429's hold, then the pacer. A used-up cap is not waited for: _count refuses it at once."""
@@ -261,10 +263,9 @@ class HostedClient:
         def used_up():
             return meter.requests_sent >= meter._settings.max_requests
         while True:
-            self._wait_for_hold()
+            hold = self._wait_for_hold()
             if meter._pacer is None or used_up():
                 return
-            hold = meter._hold_until
             waited = meter._pacer.wait(self._sleep, used_up)[1]
             self._local.paced_ns = getattr(self._local, "paced_ns", 0) + round(waited * 1e9)
             # compared by value, not with the clock: a coarse one can read just before a hold's end
