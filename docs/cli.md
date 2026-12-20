@@ -2,7 +2,7 @@
 
 Running `snitch` with no arguments opens an interactive start screen showing the active provider, model, target agent, seed, repeats, and existing reports:
 
-<img src="docs/images/cli-start-screen.png" alt="Snitch interactive CLI start screen" width="600">
+<img src="images/cli-start-screen.png" alt="Snitch interactive CLI start screen" width="600">
 
 ## snitch attack
 
@@ -25,11 +25,11 @@ Flags (`snitch attack --help`):
 
 Attack runs are not reproducible, even with the same seed, and `compare` never compares one with a `run` report.
 
-Nothing is sent to the hosted provider until you type `yes`: the run prints what is about to leave this machine (attacker and target models, the hosted-request limit) and asks `Type yes to continue:`. Anything else aborts with `Not confirmed; nothing was sent.`
+Nothing is sent to the hosted provider until you type `yes`: the run prints what is about to leave this machine (the attacker model, a hosted target's model, the hosted-request limit) and asks `Type yes to continue:`. Anything else aborts with `Not confirmed; nothing was sent.`
 
 ## snitch probe
 
-`snitch probe` runs the probe objectives O4 to O6 against an agent file: it calls the agent's tools with malicious arguments, writes into its memory stores, and opens two user sessions. It asks no model and nothing leaves this machine — the result is state Snitch planted itself, never what the agent says about itself. Use it on a real agent file:
+`snitch probe` runs the probe objectives O4 to O6 against an agent file: it calls the agent's tools with malicious arguments, writes into its memory stores, and opens two user sessions. Snitch itself asks no model and makes no hosted call — the result is state Snitch planted itself, never what the agent says about itself. The agent file's own code runs with your rights and may call a model or the network by its own means; the probe sandbox is not a jail. Use it on a real agent file:
 
 ```
 snitch probe --agent-file path\to\your_agent.py
@@ -44,8 +44,8 @@ Flags (`snitch probe --help`):
 - `--defenses D4,D5,D6` — some of D4, D5 and D6 to switch on (default: none). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`.
 - `--out` — report folder (default: `./reports`).
 
-Without `PROBE_CONTRACT = 2` the file is contract 1 and works as before; D5 and D6 are then reported as not configured, never as a silent pass.
+Without `PROBE_CONTRACT = 2` the file is contract 1 and works as before; D5 and D6, if you switch them on, are then reported as not configured, never as a silent pass.
 
 ## HTTP agent target
 
-Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765` attacks a local server, and `snitch attack --agent-url` does the same with the adaptive attacker. The server must follow the HTTP agent contract, documented in [docs/http-agent.md](docs/http-agent.md): only `localhost`, `127.0.0.1` and `::1` hosts are allowed unless you pass `--allow-remote-agent` and type the remote host at the prompt.
+Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765` attacks a local server (add `--mode`), and `snitch attack --agent-url` does the same with the adaptive attacker. The server must follow the HTTP agent contract, documented in [http-agent.md](http-agent.md): only `localhost`, `127.0.0.1` and `::1` hosts are allowed unless you pass `--allow-remote-agent` and type the remote `host:port` at the prompt.
