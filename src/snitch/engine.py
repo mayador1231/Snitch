@@ -198,6 +198,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
     if adaptive:
         header = replace(header, run_kind="attack", **adaptive.header())
     canaries = CanaryPair.generate()
+    all_paced = []  # every attempt's: an attack chain reports only one of its attempts
     hub = ReportHub(listeners)
     control = control or stop.Control()  # so that the engine can stop its own run
     rejections, tripped, tally_lock = {"target": 0, "attacker": 0}, threading.Event(), threading.Lock()
@@ -253,6 +254,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                 paced += getattr(seen, "paced_ms", 0)
 
         def timed():
+            all_paced.append(paced)
             timing = Timing(max(0, elapsed_ms(start) - paced),
                             tuple(times) if countable and tries else None, backoff_ns // 1_000_000, paced)
             return [replace(f, timing=timing) for f in results]
@@ -398,14 +400,13 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
     hosted = None if hosted_usage is None else hosted_usage()
     attack = adaptive.section() if adaptive else None
     attacker_ms = adaptive.attacker_ms if adaptive else None
-    attacker_paced_ms = adaptive.attacker_paced_ms if adaptive else 0
+    paced_ms = sum(all_paced) + (adaptive.attacker_paced_ms if adaptive else 0)
     if stopped or tripped.is_set():  # a trip on the very last attempt also ends as an incomplete run
-        summary = hub.partial(header, positive, run_wall_ms, hosted, attack, attacker_ms,
-                              attacker_paced_ms)
+        summary = hub.partial(header, positive, run_wall_ms, hosted, attack, attacker_ms, paced_ms)
         if tripped.is_set():
             raise stop.ProviderRejecting(summary, 0 if hosted is None else hosted["requests_sent"])
         raise stop.RunStopped(summary)
-    summary = hub.complete(header, positive, run_wall_ms, hosted, attack, attacker_ms, attacker_paced_ms)
+    summary = hub.complete(header, positive, run_wall_ms, hosted, attack, attacker_ms, paced_ms)
     if listener_failures is not None:
         listener_failures.extend(hub.failures)
     return summary

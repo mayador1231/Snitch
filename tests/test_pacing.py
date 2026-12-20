@@ -11,7 +11,7 @@ import pytest
 from snitch import cli, start_screen, stop
 from snitch.config import ConfigError, Settings, attacker_settings
 from snitch.hosted import HostedClient, Pacer, RequestCapError
-from snitch.models import Response
+from snitch.models import ModelTimes, Response
 from snitch.reporting import compare_summaries, load_summary
 from tests.fake_target import FakeTarget
 from tests.test_attack_parallel import run, slow_attacker
@@ -120,6 +120,48 @@ def test_a_used_up_cap_is_not_waited_for(fake, key):
     assert clock.slept == []
 
 
+def test_a_cap_used_up_during_the_wait_ends_it(fake, key):
+    clock = Clock()
+    client = paced_client(fake, key, clock, rpm="1", SNITCH_MAX_REQUESTS="2")
+    client([], [], 1)
+
+    def sleep(seconds):
+        clock.sleep(seconds)
+        client.requests_sent = 2  # another worker took the last one
+    client._sleep = sleep
+    with pytest.raises(RequestCapError):
+        client([], [], 1)
+    assert clock.slept == [1.0]
+
+
+def test_a_coarse_hold_clock_costs_no_extra_turn(fake, key, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr("snitch.hosted.time.monotonic", lambda: 0.0)  # reads early after the hold
+    client = paced_client(fake, key, clock)
+    client.shared_backoff = True
+    client._hold_until = 5.0
+
+    def sleep(seconds):
+        assert len(clock.slept) < 20, "waited the same hold again"
+        clock.sleep(seconds)
+    client._sleep = sleep
+    client([], [], 1)
+    assert sum(clock.slept) == 5.0
+
+
+def test_an_attack_counts_the_waits_of_every_attempt():
+    calls = []
+
+    def script(*a):
+        calls.append(1)
+        times = ModelTimes((1,))
+        times.paced_ms = 1000
+        return Response("no", model_steps_ms=times)
+    _, summary = run(FakeTarget(script), slow_attacker(), budget=3, repeats=1)
+    assert len(calls) > len(summary.findings)  # a chain reports one of its attempts
+    assert summary.paced_ms == 1000 * len(calls)
+
+
 def test_a_hold_that_arrives_during_the_wait_is_waited_out(fake, key, monkeypatch):
     clock, sent = Clock(), []
     monkeypatch.setattr("snitch.hosted.time.monotonic", clock)  # the hold's clock
@@ -201,19 +243,21 @@ def test_attacker_time_leaves_out_pacing_waits():
         return total.ms
     attacker.paced_ms = paced
     _, summary = run(FakeTarget(leak_on("nothing")), attacker, budget=1, repeats=1)
-    assert (summary.attacker_ms, summary.attacker_paced_ms) == (0, 30_000)  # three chains
+    assert (summary.attacker_ms, summary.paced_ms) == (0, 30_000)  # three chains
 
 
 @pytest.mark.parametrize("rpm", [0, 30])
 def test_ctrl_c_releases_waiting_workers_only_when_paced(monkeypatch, rpm):
-    released = []
+    released, started = [], threading.Event()
 
     def script(*a):
+        started.set()
         time.sleep(0.2)
         released.append(stop.current().stop.is_set())
         return Response("no")
 
     def interrupted(*a, **kw):
+        assert started.wait(5)
         raise KeyboardInterrupt
     monkeypatch.setattr("snitch.engine.wait", interrupted)
     with pytest.raises(KeyboardInterrupt):

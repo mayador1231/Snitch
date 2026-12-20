@@ -142,13 +142,16 @@ class Pacer:
         self._lock = threading.Lock()
         self._next = -math.inf
 
-    def wait(self, sleep) -> tuple[float, float]:
+    def wait(self, sleep, give_up=lambda: False) -> tuple[float, float]:
         """Take the next free start: (when it was granted, seconds waited for it). Nothing is reserved
         ahead and nothing sleeps under the lock, so a late wake-up cannot bunch two starts and a
-        stopped waiter leaves no gap behind."""
+        stopped waiter leaves no gap behind. give_up: true ends the wait without taking a start."""
         begin, slept = self._clock(), False
         while True:
             stop.check()
+            if give_up():
+                now = self._clock()
+                return now, now - begin if slept else 0.0
             with self._lock:
                 now = self._clock()
                 if now >= self._next:
@@ -254,13 +257,18 @@ class HostedClient:
     def _wait_turn(self) -> None:
         """A 429's hold, then the pacer. A used-up cap is not waited for: _count refuses it at once."""
         meter = self._meter
+
+        def used_up():
+            return meter.requests_sent >= meter._settings.max_requests
         while True:
             self._wait_for_hold()
-            if meter._pacer is None or meter.requests_sent >= meter._settings.max_requests:
+            if meter._pacer is None or used_up():
                 return
-            waited = meter._pacer.wait(self._sleep)[1]
+            hold = meter._hold_until
+            waited = meter._pacer.wait(self._sleep, used_up)[1]
             self._local.paced_ns = getattr(self._local, "paced_ns", 0) + round(waited * 1e9)
-            if not (meter.shared_backoff and meter._hold_until > time.monotonic()):
+            # compared by value, not with the clock: a coarse one can read just before a hold's end
+            if meter._hold_until == hold:
                 return  # else a hold arrived during the wait: sit it out and take a new turn
 
     def _post(self, data: bytes) -> bytes:
