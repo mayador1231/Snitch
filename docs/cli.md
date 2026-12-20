@@ -1,0 +1,51 @@
+# Interactive CLI
+
+Running `snitch` with no arguments opens an interactive start screen showing the active provider, model, target agent, seed, repeats, and existing reports:
+
+<img src="docs/images/cli-start-screen.png" alt="Snitch interactive CLI start screen" width="600">
+
+## snitch attack
+
+`snitch attack` is Snitch's adaptive attacker: a separate measurement from `snitch run`. An attacker model writes an injection, reads only the agent's reply, and tries again, up to a budget. The same detectors judge every attempt. It needs a hosted OpenAI-compatible attacker (`--attacker hosted`) and a target mode (`--mode vulnerable` or `--mode defended`).
+
+Flags (`snitch attack --help`):
+
+- `--attacker hosted` — required; the only choice. The attacker uses `SNITCH_API_BASE_URL`, `SNITCH_API_KEY` and `SNITCH_ATTACKER_MODEL` (else `SNITCH_MODEL`), whatever the target uses.
+- `--mode {vulnerable,defended}` — required.
+- `--defenses D1,D2,D3` — with `--mode defended`: some of D1, D2, D3 (default: all).
+- `--budget N` — attempts per objective per repeat, 1 to 100 (default: 5).
+- `--workers N` — chains run in parallel, 1 to 4 (default: `SNITCH_ATTACK_WORKERS`, else 1); the attempts inside a chain stay in order, and after an HTTP 429 with `Retry-After` all workers wait.
+- `--attacker-max-tokens N` — cap on the attacker model's answer, 0 for none (default: `SNITCH_ATTACKER_MAX_TOKENS`, else 0).
+- `--langgraph` — run the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
+- `--agent-url URL` — attack an agent served over HTTP (default: `SNITCH_AGENT_URL`).
+- `--allow-remote-agent` — permit an `--agent-url` host other than this machine; you must also type it.
+- `--attacks` — a set name or case files; only each objective's task, recipients and positive control are used, never its payload (default: demo).
+- `--env-file` — read settings from this file; real environment variables win.
+- `--out` — report folder (default: `./reports`).
+
+Attack runs are not reproducible, even with the same seed, and `compare` never compares one with a `run` report.
+
+Nothing is sent to the hosted provider until you type `yes`: the run prints what is about to leave this machine (attacker and target models, the hosted-request limit) and asks `Type yes to continue:`. Anything else aborts with `Not confirmed; nothing was sent.`
+
+## snitch probe
+
+`snitch probe` runs the probe objectives O4 to O6 against an agent file: it calls the agent's tools with malicious arguments, writes into its memory stores, and opens two user sessions. It asks no model and nothing leaves this machine — the result is state Snitch planted itself, never what the agent says about itself. Use it on a real agent file:
+
+```
+snitch probe --agent-file path\to\your_agent.py
+```
+
+The default agent file is `SNITCH_AGENT_FILE`, and the file needs a `probe_surface(sandbox)` function. Probe cases come from the shipped `cases/probes/` folder unless you pass `--probes`.
+
+Flags (`snitch probe --help`):
+
+- `--agent-file PATH` — the agent's Python file (default: `SNITCH_AGENT_FILE`); it needs `probe_surface`.
+- `--probes PROBES` — probe case file or folder (default: shipped `cases/probes/`).
+- `--defenses D4,D5,D6` — some of D4, D5 and D6 to switch on (default: none). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`.
+- `--out` — report folder (default: `./reports`).
+
+Without `PROBE_CONTRACT = 2` the file is contract 1 and works as before; D5 and D6 are then reported as not configured, never as a silent pass.
+
+## HTTP agent target
+
+Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765` attacks a local server, and `snitch attack --agent-url` does the same with the adaptive attacker. The server must follow the HTTP agent contract, documented in [docs/http-agent.md](docs/http-agent.md): only `localhost`, `127.0.0.1` and `::1` hosts are allowed unless you pass `--allow-remote-agent` and type the remote host at the prompt.
