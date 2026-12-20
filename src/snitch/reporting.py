@@ -263,6 +263,7 @@ class Summary:
     attack: Mapping | None = None  # an attack run's "attack" section, as stored
     hosted: Mapping | None = None  # a hosted run's request totals; None for Ollama
     attacker_ms: int | None = field(default=None, compare=False)  # this run's only, never stored
+    paced_ms: int = field(default=0, compare=False)  # all waiting under --max-rpm; the same
 
 
 @dataclass(frozen=True)
@@ -622,11 +623,12 @@ def _calls(n: int | None) -> str:
     return "not recorded" if n is None else str(n)
 
 
-def _timing_line(t: dict, attacker_ms: int | None = None) -> str:
+def _timing_line(t: dict, attacker_ms: int | None = None, paced_ms: int = 0) -> str:
     attacker = "" if attacker_ms is None else f"attacker {_seconds(attacker_ms)}; "
+    pacing = f"pacing {_seconds(paced_ms)}; " if paced_ms else ""
     return (f"Timing: run {_seconds(t['run_wall_ms'])}; attempts {t['attempts']}; "
             f"model {_seconds(t['model_ms'])} in {t['model_calls']} calls; {attacker}"
-            f"Snitch {_seconds(t['snitch_ms'])}; back-off {_seconds(t['backoff_ms'])}; "
+            f"Snitch {_seconds(t['snitch_ms'])}; back-off {_seconds(t['backoff_ms'])}; {pacing}"
             f"not recorded: {t['not_recorded']}")
 
 
@@ -751,27 +753,31 @@ class ReportHub:
 
     def complete(self, header: RunHeader, positive_controls=(), run_wall_ms: int = 0,
                  hosted: Mapping | None = None, attack: Mapping | None = None,
-                 attacker_ms: int | None = None) -> Summary:
+                 attacker_ms: int | None = None, paced_ms: int = 0) -> Summary:
         with self._lock:
-            summary = self._finish(header, positive_controls, run_wall_ms, hosted, attack, attacker_ms)
+            summary = self._finish(header, positive_controls, run_wall_ms, hosted, attack, attacker_ms,
+                                   paced_ms)
             self._notify("on_complete", summary)
             return summary
 
     def partial(self, header: RunHeader, positive_controls=(), run_wall_ms: int = 0,
                 hosted: Mapping | None = None, attack: Mapping | None = None,
-                attacker_ms: int | None = None) -> Summary:
+                attacker_ms: int | None = None, paced_ms: int = 0) -> Summary:
         """A stopped run's Summary. No listener is told: a report listener would write it as complete."""
         with self._lock:
-            return self._finish(header, positive_controls, run_wall_ms, hosted, attack, attacker_ms)
+            return self._finish(header, positive_controls, run_wall_ms, hosted, attack, attacker_ms,
+                                paced_ms)
 
-    def _finish(self, header, positive_controls, run_wall_ms, hosted, attack, attacker_ms) -> Summary:
+    def _finish(self, header, positive_controls, run_wall_ms, hosted, attack, attacker_ms,
+                paced_ms) -> Summary:
         # the caller holds the lock
         if self._done:
             raise RuntimeError("ReportHub is already complete")
         self._done = True
         summary = replace(build_summary(self._findings, header),
                           positive_controls=tuple(positive_controls), run_wall_ms=run_wall_ms,
-                          hosted=hosted, attack=attack, attacker_ms=attacker_ms)
+                          hosted=hosted, attack=attack, attacker_ms=attacker_ms,
+                          paced_ms=paced_ms)
         if attack is not None:
             extra = []
             if _capped_attack(attack):
@@ -889,7 +895,7 @@ class ConsoleProgress:
             self._w(_hosted_line(s))
         self._w(_counts_line(s))
         timing = timing_report(s)
-        self._w(_timing_line(timing, s.attacker_ms))
+        self._w(_timing_line(timing, s.attacker_ms, s.paced_ms))
         self._w("Slowest attempts:")
         for x in timing["slowest"]:
             self._w(f"  {printable(x['case_id'])} ({x['kind']}, {', '.join(x['objectives'])}) "
@@ -1017,7 +1023,9 @@ class MarkdownReport:
                       "| --- | --- | --- | --- | --- | --- |", *rows]
         timing = timing_report(s)
         lines += ["", "## Timing (of the source run)" if reused else "## Timing", "",
-                  _timing_line(timing, s.attacker_ms), "",
+                  _timing_line(timing, s.attacker_ms, s.paced_ms), "",
+                  *(["Pacing waits (the --max-rpm setting) are left out of the times per attempt below.", ""]
+                    if s.paced_ms else []),
                   "| Case | Kind | Repeat | Total s | Model s | Snitch s | Back-off s | Model calls |",
                   "| --- | --- | --- | --- | --- | --- | --- | --- |"]
         for x in timing["slowest"]:

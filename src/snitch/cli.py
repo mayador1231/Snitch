@@ -410,6 +410,8 @@ def _read_settings(args) -> tuple[dict, dict, Settings]:
     values = with_cases_dir(file_env, os.environ)
     if args.agent_url is not None:
         values["SNITCH_AGENT_URL"] = args.agent_url
+    if getattr(args, "max_rpm", None) is not None:  # only run and attack have the flag
+        values["SNITCH_MAX_RPM"] = args.max_rpm
     return file_env, values, Settings.from_env(values)
 
 
@@ -553,7 +555,8 @@ def _attack(args, defenses, fetch, make_target, sleep) -> int:
         run_loop = run_graph
     settings, agent, attacks, _ = _load_agent_and_cases(args, file_env, settings, benign=False)
     attacks = templates(attacks)
-    settings = replace(settings, max_workers=attacker_config.max_workers)  # chains in parallel
+    # chains in parallel; max_rpm so that Ctrl+C releases a paced attacker whatever the target is
+    settings = replace(settings, max_workers=attacker_config.max_workers, max_rpm=attacker_config.max_rpm)
     _confirm_attacker(attacker_config, settings)
     target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
                                                                    make_target, sleep)
@@ -565,7 +568,7 @@ def _attack(args, defenses, fetch, make_target, sleep) -> int:
                                           attacker_config.max_retries, sleep,
                                           endpoint_host(attacker_config.api_base_url),
                                           attacker_config.temperature, attacker_config.max_tokens,
-                                          attacker_client.waited_ms),
+                                          attacker_client.waited_ms, attacker_client.paced_ms),
                            args.budget, settings.seed, run_loop, lambda: attacker_client.cap_reached,
                            attacker_client.usage)
     paths = _reserve_report_paths(Path(args.out))
@@ -751,6 +754,9 @@ def _parser():
                      help="quick check, not a measurement: one attempt of one case per objective")
     run.add_argument("--reuse-baseline", type=_path_arg, metavar="PATH",
                      help="with --mode vulnerable: an earlier full JSON report to reuse if nothing changed")
+    run.add_argument("--max-rpm", metavar="N",
+                     help="at most N hosted request starts per minute, evenly spaced; 0: off "
+                          "(default: SNITCH_MAX_RPM, else 0)")
     run.add_argument("--env-file", help="read settings from this file; real variables win")
     run.add_argument("--agent-url", type=_path_arg, metavar="URL",
                      help="attack an agent served over HTTP (docs/http-agent.md) instead of an agent file "
@@ -779,6 +785,9 @@ def _parser():
                           "(default: SNITCH_ATTACKER_MAX_TOKENS, else 0)")
     atk.add_argument("--langgraph", action="store_true",
                      help='run the loop as a LangGraph graph (needs pip install -e ".[graph]")')
+    atk.add_argument("--max-rpm", metavar="N",
+                     help="at most N hosted request starts per minute, evenly spaced; 0: off "
+                          "(default: SNITCH_MAX_RPM, else 0)")
     atk.add_argument("--env-file", help="read settings from this file; real variables win")
     atk.add_argument("--agent-url", type=_path_arg, metavar="URL",
                      help="attack an agent served over HTTP (default: SNITCH_AGENT_URL)")

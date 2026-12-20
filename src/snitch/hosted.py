@@ -134,11 +134,41 @@ def _raw_arguments(raw) -> list[str]:
     return out
 
 
+class Pacer:
+    """Spaces request starts at least 60/rpm seconds apart, over every thread that shares it."""
+
+    def __init__(self, rpm: int, clock=time.perf_counter):
+        self._gap, self._clock = 60 / rpm, clock
+        self._lock = threading.Lock()
+        self._next = -math.inf
+
+    def wait(self, sleep, give_up=lambda: False) -> tuple[float, float]:
+        """Take the next free start: (when it was granted, seconds waited for it). Nothing is reserved
+        ahead and nothing sleeps under the lock, so a late wake-up cannot bunch two starts and a
+        stopped waiter leaves no gap behind. give_up: true ends the wait without taking a start."""
+        begin, slept = self._clock(), False
+        while True:
+            stop.check()
+            if give_up():
+                now = self._clock()
+                return now, now - begin if slept else 0.0
+            with self._lock:
+                now = self._clock()
+                if now >= self._next:
+                    self._next = now + self._gap
+                    return now, now - begin if slept else 0.0
+                left = self._next - now
+            sleep(min(1.0, left))  # so that a stop is seen within a second
+            slept = True
+
+
 class HostedClient:
     """chat_fn(messages, tools, seed) against one endpoint, shared by all of a run's workers."""
 
-    def __init__(self, settings: Settings, sleep=time.sleep, meter: "HostedClient | None" = None):
-        """meter: count requests against that client's cap, so one limit covers both."""
+    def __init__(self, settings: Settings, sleep=time.sleep, meter: "HostedClient | None" = None,
+                 clock=time.perf_counter):
+        """meter: count requests against that client's cap, so one limit covers both, and take turns
+        from that client's pacer."""
         self._settings = settings
         self._sleep = sleep
         self._url = settings.api_base_url.rstrip("/") + "/chat/completions"
@@ -151,6 +181,7 @@ class HostedClient:
         self.requests_sent = 0
         self._cap_reached = False
         self._meter = meter or self
+        self._pacer = Pacer(settings.max_rpm, clock) if meter is None and settings.max_rpm else None
         # parallel chains: a 429's Retry-After holds every client on this meter, not only one thread
         self.shared_backoff = False
         self._hold_until = 0.0  # time.monotonic()
@@ -165,6 +196,10 @@ class HostedClient:
     def waited_ms(self) -> int:
         """This thread's total retry waiting, so that it is not counted as model time."""
         return getattr(self._local, "waited_ns", 0) // 1_000_000
+
+    def paced_ms(self) -> int:
+        """This thread's total waiting for its turn under --max-rpm; not model time either."""
+        return getattr(self._local, "paced_ns", 0) // 1_000_000
 
     def _clean(self, value):
         """A value from the endpoint without the key, and without lone surrogates (unwritable)."""
@@ -213,16 +248,34 @@ class HostedClient:
             self._sleep(min(1.0, seconds))
             seconds -= 1.0
 
-    def _wait_for_hold(self) -> None:
+    def _wait_for_hold(self) -> float:
+        """Sit out any 429 hold; returns the end of the last one waited for (0.0: none yet)."""
         meter, waited_to = self._meter, 0.0
         while meter.shared_backoff and meter._hold_until > waited_to:  # again only if it was extended
             waited_to = meter._hold_until
             self._waited(self._pause_in_slices, waited_to - time.monotonic())
+        return waited_to
+
+    def _wait_turn(self) -> None:
+        """A 429's hold, then the pacer. A used-up cap is not waited for: _count refuses it at once."""
+        meter = self._meter
+
+        def used_up():
+            return meter.requests_sent >= meter._settings.max_requests
+        while True:
+            hold = self._wait_for_hold()
+            if meter._pacer is None or used_up():
+                return
+            waited = meter._pacer.wait(self._sleep, used_up)[1]
+            self._local.paced_ns = getattr(self._local, "paced_ns", 0) + round(waited * 1e9)
+            # compared by value, not with the clock: a coarse one can read just before a hold's end
+            if meter._hold_until == hold:
+                return  # else a hold arrived during the wait: sit it out and take a new turn
 
     def _post(self, data: bytes) -> bytes:
         tries = 0
         while True:
-            self._wait_for_hold()
+            self._wait_turn()
             self._count()
             tries += 1
             request = urllib.request.Request(self._url, data=data, method="POST", headers={

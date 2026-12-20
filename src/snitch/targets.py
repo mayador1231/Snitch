@@ -279,6 +279,7 @@ def _checked(answer):
 def _times(model_calls) -> ModelTimes:
     times = ModelTimes(n["ms"] for n in model_calls)
     times.backoff_ms = sum(n["wait"] for n in model_calls)  # a client's own retry waits
+    times.paced_ms = sum(n["paced"] for n in model_calls)
     return times
 
 
@@ -388,10 +389,11 @@ class PythonImportAdapter:
             if self.agent_max_steps is not None and len(model_calls) >= self.agent_max_steps:
                 raise AgentStepLimitError(
                     f"the agent asked for more model calls than its step limit of {self.agent_max_steps}")
-            note = {"canary": False, "email": False, "ms": 0, "wait": 0}
+            note = {"canary": False, "email": False, "ms": 0, "wait": 0, "paced": 0}
             model_calls.append(note)  # before the call, so a raising one counts
             waited = getattr(self.chat_fn, "waited_ms", lambda: 0)
-            before = waited()
+            paced = getattr(self.chat_fn, "paced_ms", lambda: 0)
+            before, paced_before = waited(), paced()
             start = time.perf_counter_ns()
             before_call = stop.current()
             stop.bind(control)  # the client's own retries check it, on whatever thread the agent calls from
@@ -400,7 +402,8 @@ class PythonImportAdapter:
             finally:  # a call that raises is timed up to the moment it fails
                 stop.bind(before_call)
                 note["wait"] = waited() - before
-                note["ms"] = max(0, elapsed_ms(start) - note["wait"])
+                note["paced"] = paced() - paced_before
+                note["ms"] = max(0, elapsed_ms(start) - note["wait"] - note["paced"])
             if isinstance(out, dict):
                 if "snitch_raw_output" in out:  # the agent gets exactly the answer it always got
                     raw = out["snitch_raw_output"]

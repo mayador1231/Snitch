@@ -198,6 +198,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
     if adaptive:
         header = replace(header, run_kind="attack", **adaptive.header())
     canaries = CanaryPair.generate()
+    all_paced = []  # every attempt's: an attack chain reports only one of its attempts
     hub = ReportHub(listeners)
     control = control or stop.Control()  # so that the engine can stop its own run
     rejections, tripped, tally_lock = {"target": 0, "attacker": 0}, threading.Event(), threading.Lock()
@@ -239,21 +240,23 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         # stays in the range Ollama accepts; a probe has no seed
         seed = None if job.probe else (settings.seed + job.repeat) % 2**31
         tries = 0
-        times, countable, backoff_ns = [], True, 0
+        times, countable, backoff_ns, paced = [], True, 0, 0
         results = []
 
         def note(source, name):
-            nonlocal countable, backoff_ns
+            nonlocal countable, backoff_ns, paced
             seen = _model_times(source, name)
             if seen is None:
                 countable = False
             else:
                 times.extend(seen)
                 backoff_ns += getattr(seen, "backoff_ms", 0) * 1_000_000
+                paced += getattr(seen, "paced_ms", 0)
 
         def timed():
-            timing = Timing(elapsed_ms(start), tuple(times) if countable and tries else None,
-                            backoff_ns // 1_000_000)
+            all_paced.append(paced)
+            timing = Timing(max(0, elapsed_ms(start) - paced),
+                            tuple(times) if countable and tries else None, backoff_ns // 1_000_000, paced)
             return [replace(f, timing=timing) for f in results]
 
         def finding(objective, **kw):
@@ -386,7 +389,8 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
     except stop.RunStopped:  # during the positive controls
         stopped = True
     except KeyboardInterrupt:  # parallel chains would each spend the rest of their budget first
-        if adaptive and settings.max_workers > 1:
+        # paced workers must be released too, or the exit waits for their turns
+        if settings.max_rpm or (adaptive and settings.max_workers > 1):
             control.stop.set()
         raise
     finally:
@@ -396,12 +400,13 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
     hosted = None if hosted_usage is None else hosted_usage()
     attack = adaptive.section() if adaptive else None
     attacker_ms = adaptive.attacker_ms if adaptive else None
+    paced_ms = sum(all_paced) + (adaptive.attacker_paced_ms if adaptive else 0)
     if stopped or tripped.is_set():  # a trip on the very last attempt also ends as an incomplete run
-        summary = hub.partial(header, positive, run_wall_ms, hosted, attack, attacker_ms)
+        summary = hub.partial(header, positive, run_wall_ms, hosted, attack, attacker_ms, paced_ms)
         if tripped.is_set():
             raise stop.ProviderRejecting(summary, 0 if hosted is None else hosted["requests_sent"])
         raise stop.RunStopped(summary)
-    summary = hub.complete(header, positive, run_wall_ms, hosted, attack, attacker_ms)
+    summary = hub.complete(header, positive, run_wall_ms, hosted, attack, attacker_ms, paced_ms)
     if listener_failures is not None:
         listener_failures.extend(hub.failures)
     return summary

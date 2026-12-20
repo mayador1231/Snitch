@@ -15,6 +15,7 @@ Flags (`snitch attack --help`):
 - `--defenses D1,D2,D3` — with `--mode defended`: some of D1, D2, D3 (default: all).
 - `--budget N` — attempts per objective per repeat, 1 to 100 (default: 5).
 - `--workers N` — chains run in parallel, 1 to 4 (default: `SNITCH_ATTACK_WORKERS`, else 1); the attempts inside a chain stay in order, and after an HTTP 429 with `Retry-After` all workers wait.
+- `--max-rpm N` — at most N hosted request starts per minute, evenly spaced, shared by the attacker, a hosted target and all workers; 0 is off (default: `SNITCH_MAX_RPM`, else 0). `snitch run` has the same flag. For a free hosted tier, 30 is a starting estimate: check the provider's documented limit. Time spent waiting is shown as `pacing` in the Timing line and is not counted as model time.
 - `--attacker-max-tokens N` — cap on the attacker model's answer, 0 for none (default: `SNITCH_ATTACKER_MAX_TOKENS`, else 0).
 - `--langgraph` — run the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
 - `--agent-url URL` — attack an agent served over HTTP (default: `SNITCH_AGENT_URL`).

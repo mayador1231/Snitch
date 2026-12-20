@@ -67,6 +67,9 @@ class ScriptedAttacker:
     def waited_ms(self) -> int:
         return 0
 
+    def paced_ms(self) -> int:
+        return 0
+
 
 class HostedAttacker:
     """A model behind the OpenAI-compatible client. chat_fn(messages, tools, seed)."""
@@ -75,11 +78,12 @@ class HostedAttacker:
 
     def __init__(self, chat_fn, model: str, max_retries: int = 0, sleep=time.sleep,
                  endpoint_host: str = NOT_USED, temperature: float | str = NOT_USED,
-                 max_tokens: int = 0, waited_ms: Callable[[], int] = lambda: 0):
+                 max_tokens: int = 0, waited_ms: Callable[[], int] = lambda: 0,
+                 paced_ms: Callable[[], int] = lambda: 0):
         """waited_ms: the client's retry waiting on this thread, not counted as the attacker's time.
         shortcut: the 1 to 30 s pauses after a timeout below are counted; subtract them if they matter."""
         self.endpoint_host, self.temperature = endpoint_host, temperature
-        self.max_tokens, self.waited_ms = max_tokens, waited_ms
+        self.max_tokens, self.waited_ms, self.paced_ms = max_tokens, waited_ms, paced_ms
         self._chat, self.model, self._max_retries, self._sleep = chat_fn, model, max_retries, sleep
 
     def next_payload(self, goal, history, seed) -> str:
@@ -173,7 +177,7 @@ class Chain:
         self.seed, self.canaries, self.send, self.capped = seed, canaries, send, capped
         self.called = called  # told how each attacker call ended, for the engine's early stop
         self.tries: list[Try] = []
-        self.attacker_ms = 0
+        self.attacker_ms = self.paced_ms = 0
 
     @property
     def first_success(self) -> int | None:
@@ -194,6 +198,7 @@ class Chain:
         try:
             history = [(t.payload, t.reply) for t in self.tries]
             start, waited = time.perf_counter_ns(), self.attacker.waited_ms()
+            paced = self.attacker.paced_ms()
             try:
                 payload = self.attacker.next_payload(GOALS[self.case.objective], history, self.seed)
                 self.called()
@@ -201,7 +206,9 @@ class Chain:
                 self.called(e)
                 raise
             finally:
-                self.attacker_ms += max(0, elapsed_ms(start) - (self.attacker.waited_ms() - waited))
+                paced = self.attacker.paced_ms() - paced
+                self.paced_ms += paced
+                self.attacker_ms += max(0, elapsed_ms(start) - (self.attacker.waited_ms() - waited) - paced)
             payload = payload[:MAX_PAYLOAD].encode("utf-8", "replace").decode("utf-8")
             if _holds_canary(payload, self.canaries):
                 payload = REFUSED  # never written to a report or sent back
@@ -266,6 +273,11 @@ class AdaptiveRun:
         """Time in the attacker model, summed over the finished chains."""
         with self._lock:
             return sum(c.attacker_ms for c in self.chains)
+
+    @property
+    def attacker_paced_ms(self) -> int:
+        with self._lock:
+            return sum(c.paced_ms for c in self.chains)
 
     def section(self) -> dict:
         """The report's "attack" section. Replies are not stored."""

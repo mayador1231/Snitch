@@ -134,6 +134,7 @@ snitch attack --attacker hosted --mode vulnerable --budget 2
 - The report gives success within k attempts for each objective. **Attack runs are not reproducible, even with the same seed**, and `compare` never compares one with a `run` report.
 - The report stores the attacker's text. It is attack wording: keep the reports folder private.
 - `SNITCH_MAX_REQUESTS` caps hosted requests (the attacker's, and a hosted target's).
+- `--max-rpm N` (or `SNITCH_MAX_RPM`, default 0, off; also on `snitch run`) starts hosted requests at least 60/N seconds apart, the attacker's and the target's together. For a free hosted tier, 30 is a starting estimate: check your provider's documented limit. It makes a run slower; the report's Timing line shows the waiting as `pacing`, and `compare` accepts runs that differ only in this. The value is not recorded in the report.
 - `--langgraph` runs the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
 - The dashboard does not show attack reports yet.
 

@@ -15,6 +15,7 @@ _MAX_SEED = 2**31 - 1
 PROVIDERS = ("ollama", "openai-compatible")
 MAX_REQUEST_CAP = 100_000
 MAX_ANSWER_TOKENS = 100_000
+MAX_RPM = 100_000
 
 
 def _visible_ascii(text: str) -> bool:
@@ -129,7 +130,9 @@ def _hosted_fields(env: Mapping[str, str]) -> dict:
             raise ConfigError(f"{name} contains the API key; it belongs only in SNITCH_API_KEY")
     cap = _num(env, "SNITCH_MAX_REQUESTS", 500, int, lambda v: 1 <= v <= MAX_REQUEST_CAP,
                f"between 1 and {MAX_REQUEST_CAP}")
-    return {"api_base_url": url, "api_key": key, "max_requests": cap}
+    rpm = 0 if env.get("SNITCH_MAX_RPM") == "" else _num(
+        env, "SNITCH_MAX_RPM", 0, int, lambda v: 0 <= v <= MAX_RPM, f"from 0 to {MAX_RPM}")
+    return {"api_base_url": url, "api_key": key, "max_requests": cap, "max_rpm": rpm}
 
 
 @dataclass(frozen=True)
@@ -150,6 +153,7 @@ class Settings:
     api_base_url: str = ""  # these three are read only for the hosted provider
     api_key: str = field(default="", repr=False)
     max_requests: int = 500
+    max_rpm: int = 0  # hosted request starts per minute; 0: not paced
     agent_url: str = ""  # set: the target is an HTTP agent, and no model settings are used
     agent_key: str = field(default="", repr=False)  # from the env file only: from_env never reads it
     max_tokens: int = 0  # cap on one answer's length, set only for the attacker model; 0: none sent
