@@ -139,9 +139,7 @@ snitch attack --attacker hosted --mode vulnerable --budget 2
 
 ## Interactive CLI
 
-Running `snitch` with no arguments opens an interactive start screen showing the active provider, model, target agent, seed, repeats, and existing reports:
-
-<img src="docs/images/cli-start-screen.png" alt="Snitch interactive CLI start screen" width="600">
+Running `snitch` with no arguments opens an interactive start screen showing the active provider, model, target agent, seed, repeats, and existing reports. It is a menu-driven terminal interface: run an evaluation, compare two reports or open the dashboard of your latest run, and pick the model, agent file, seed and repeats for the session — nothing is written to `.env`. For `snitch attack`, `snitch probe` and the HTTP agent target, see [docs/cli.md](docs/cli.md).
 
 ## Dashboard
 
