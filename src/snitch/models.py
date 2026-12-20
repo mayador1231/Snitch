@@ -28,6 +28,8 @@ class Timing:
     wall_ms: int = 0
     model_steps_ms: tuple[int, ...] | None = None
     backoff_ms: int = 0
+    # waiting under --max-rpm. It is left out of wall_ms and never stored, so the report format holds
+    paced_ms: int = field(default=0, compare=False)
 
     @property
     def model_ms(self) -> int | None:
