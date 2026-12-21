@@ -2164,8 +2164,12 @@ class _Screen:
         self._command("view", [before[0], after[0]], keys)
 
     def _dashboard(self, status: Status, keys) -> None:
-        picked = self._menu(["Open the dashboard"], ["One run", "Compare two runs", "Back"], status)
-        if picked == 1:  # the same pairing rules as Compare two reports, then the before/after dashboard
+        picked = self._menu(["Open the dashboard"],
+                            ["One run", "Compare two runs", "A regular and an attack report", "Back"], status)
+        if picked == 2 and (first := self._pick(["Pick the regular report"], keys)) and (
+                second := self._pick(["Pick the attack report"], keys)):
+            self._command("view", [first[0], second[0]], keys)
+        elif picked == 1:  # the same pairing rules as Compare two reports, then the before/after dashboard
             self._compare(status, keys, "view", "Compare two runs")
         elif picked == 0:
             picked = self._menu(["One run"], ["Latest run", "Pick another report", "Back"], status)

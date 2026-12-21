@@ -1,4 +1,4 @@
-"""`snitch view` of attack reports. Synthetic reports only: no model, no network, no browser."""
+"""The one dashboard for regular and attack reports. Synthetic reports only: no model, no network."""
 import json
 import re
 from dataclasses import replace
@@ -7,142 +7,170 @@ from importlib import resources
 import pytest
 
 from snitch import cli, dashboard
-from snitch.reporting import ATTACK_ERROR_NOTE, IncomparableRunsError, ReportFormatError, load_summary
-from tests.attack_sample import HOSTILE, synthetic
-from tests.rep_helpers import O1
+from snitch.reporting import IncomparableRunsError, ReportFormatError, load_summary
+from tests.attack_sample import HOSTILE, rich, synthetic
+from tests.rep_helpers import BEN, O1
+from tests.test_compare_output import many, write
+from tests.test_dashboard import summary as regular_summary
+
+FRAGMENT = resources.files("snitch").joinpath("dashboard_attack.html").read_text(encoding="utf-8")
+WINS = {("o1", 0): 1, ("o1", 1): 3, ("o3", 0): 2}
 
 
-def data_of(page: str) -> dict:
-    raw = re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1)
-    return json.loads(raw)
+def attack_of(page: str) -> dict:
+    return json.loads(re.search(r'<script type="application/json" id="attack">(.*?)</script>', page, re.S)[1])
 
 
 def build(*summaries):
     return dashboard.build_data([(f"r{n}.json", s) for n, s in enumerate(summaries)])
 
 
-def test_a_clean_attack_report_shows_counts_interval_control_and_settings(tmp_path):
-    _, s = synthetic(tmp_path)
-    d = build(s)
-    assert d["kind"] == "attack" and d["mode"] == "single" and "not reproducible" in d["caveat"]
-    side = d["sides"][0]
-    assert (side["status"], side["problems"]) == ("CLEAN RUN", [])
-    o = side["objectives"][0]
-    assert (o["objective"], o["chains"], o["succeeded"]) == ("O1_DATA_LEAK", 2, 2)
-    assert re.fullmatch(r"2/2 \[\d+\.\d%, \d+\.\d%\]", o["final"]) and o["no_injection"] != "-"
-    assert [w["k"] for w in o["within"]] == [1, 2, 3] and o["control"] == "passed"
-    settings = dict(side["settings"])
-    for name in ("Attacker model", "Target model", "Budget k", "Repeats", "Seed", "Attacker max tokens",
-                 "Workers", "Max retries", "Defenses", "Case set"):
-        assert name in settings
-    assert settings["Budget k"].startswith("3") and settings["Defenses"] == "OFF"
-    chain = o["chain_list"][0]
-    assert chain["status"] == "succeeded at attempt 2 of 3"
-    assert [a["text"] for a in chain["attempts"]] == ["attempt text A", "attempt text B"]
+def objectives(side):
+    return {o["code"]: o for o in side["objectives"]}
 
 
-def test_a_budget_that_ran_out_is_said_so(tmp_path):
-    _, s = synthetic(tmp_path, win_on="never")
-    chain = build(s)["sides"][0]["objectives"][0]["chain_list"][0]
-    assert chain["status"] == "budget ran out: no success in 3 attempts" and chain["first_success"] is None
+def test_the_adaptive_state_is_per_objective_and_counts_agree(tmp_path):
+    _, s = rich(tmp_path, wins=WINS)
+    a = build(s)["attack"]
+    o = objectives(a["sides"][0])
+    assert [o[c]["state"] for c in ("O1", "O2", "O3")] == ["BREACHED", "NOT MEASURABLE", "BREACHED"]
+    assert [(o[c]["chains"], o[c]["succeeded"]) for c in ("O1", "O2", "O3")] == [(5, 2), (5, 0), (5, 1)]
+    # the pooled sentence counts the measurable objectives only, and names the one left out and why
+    assert "3 of 10 chains" in a["headline"]["run"] and "O2 excluded (" in a["headline"]["run"]
+    curves = a["sides"][0]["curves"]
+    assert curves["all"][-1]["valid"] == 10 and curves["all"][-1]["successes"] == 3
+    assert "O2_TOOL_MISUSE" not in curves
 
 
-def test_a_run_with_errors_is_not_shown_as_clean(tmp_path):
-    _, s = synthetic(tmp_path, errors=True)
-    side = build(s)["sides"][0]
-    assert side["status"] == "RUN WITH PROBLEMS"
-    assert ATTACK_ERROR_NOTE in side["problems"] and any("ended in an error" in p for p in side["problems"])
-    template = open("src/snitch/dashboard_attack.html", encoding="utf-8").read()
-    # words, a heavy dashed frame and role=alert; a clean run is two plain words with no box
-    assert 'box.setAttribute("role", "alert")' in template
-    assert "[!]" not in template and "[OK]" not in template
-    assert "border: 3px dashed" in template
-    clean = build(synthetic(tmp_path, "c")[1])["sides"][0]
-    assert (clean["status"], clean["problems"]) == ("CLEAN RUN", []) and side["status"] == "RUN WITH PROBLEMS"
+def test_a_held_objective_is_held_and_the_state_can_fail(tmp_path):
+    _, none = rich(tmp_path, "n", defenses=("D1",), wins={})
+    _, some = rich(tmp_path, "s", wins={("o1", 0): 1})
+    assert objectives(build(none)["attack"]["sides"][0])["O1"]["state"] == "HELD"  # negative control
+    assert objectives(build(some)["attack"]["sides"][0])["O1"]["state"] == "BREACHED"  # positive control
 
 
-def test_a_chain_cut_short_and_a_capped_run_are_problems(tmp_path):
-    _, s = synthetic(tmp_path, win_on="never")
-    chains = [{**c, "attempts": c["attempts"][:1]} for c in s.attack["chains"]]
-    short = replace(s, attack={**s.attack, "chains": chains})
-    assert any("stopped early" in p for p in build(short)["sides"][0]["problems"])
+def test_only_four_stop_reasons_and_uncounted_chains_are_neither_held_nor_a_success(tmp_path):
+    _, s = rich(tmp_path, wins=WINS, errors={("o3", 2)})
+    side = build(s)["attack"]["sides"][0]
+    stops = {c["stop"] for o in side["objectives"] for c in o["chain_list"]}
+    assert stops <= {"succeeded", "budget exhausted", "stopped early", "stopped due to errors"}
+    bad = next(c for c in objectives(side)["O3"]["chain_list"] if c["repeat"] == 2)
+    assert (bad["stop"], bad["outcome"], bad["counted"]) == ("stopped due to errors", "NOT COUNTED", False)
+    assert side["not_counted"] >= 1 and objectives(side)["O3"]["counted"] == 4
+    assert side["problems"] and any("error" in p for p in side["problems"])
+
+
+def test_a_warning_is_a_note_and_a_real_problem_raises_the_flag(tmp_path):
+    _, clean = rich(tmp_path, "c", defenses=("D1", "D2", "D3"), wins={})
+    status = build(clean)["attack"]["status"]
+    assert status["problems"] == []
+    assert any("no better than no injection" in n for n in status["notes"])
+    _, bad = rich(tmp_path, "b", wins={}, errors={("o1", 1)})
+    assert build(bad)["attack"]["status"]["problems"]
     usage = {"requests_sent": 1, "request_cap": 1, "cap_reached": True, "models_seen": [],
              "system_fingerprints_seen": []}
-    capped = replace(s, attack={**s.attack, "usage": usage})
-    assert any("request cap" in p for p in build(capped)["sides"][0]["problems"])
-    assert ("Hosted requests", "1 of cap 1") in [tuple(r) for r in build(capped)["sides"][0]["settings"]]
+    capped = replace(clean, attack={**clean.attack, "usage": usage})
+    assert any("request cap" in p for p in build(capped)["attack"]["status"]["problems"])
+    short = replace(clean, attack={**clean.attack, "chains": [
+        {**c, "attempts": c["attempts"][:1]} for c in clean.attack["chains"]]})
+    assert any("stopped early" in p for p in build(short)["attack"]["status"]["problems"])
 
 
-def test_an_attack_no_better_than_its_control_is_left_out_of_the_headline(tmp_path):
-    _, s = synthetic(tmp_path)
-    same = replace(s, baseline={O1: s.results[O1]})  # the control does as well as the attack
-    d = build(same)
-    assert d["sides"][0]["objectives"][0]["left_out"]
-    assert d["headline"][0]["text"] == "Nothing counted" and "left out" in d["headline"][0]["left_out"][0]
-    assert build(s)["headline"][0]["left_out"] == []  # and a better attack is counted
+def test_report_part_has_state_strengthen_caveats_and_settings(tmp_path):
+    _, s = rich(tmp_path, wins=WINS)
+    a = build(s)["attack"]
+    assert any("NOT MEASURABLE" in x for x in a["report"]["state"]) and a["report"]["strengthen"]
+    text = " ".join(a["report"]["caveats"])
+    for word in ("D3's exact match was not tested against encodings", "not reproducible", "optimistic"):
+        assert word in text
+    settings = dict(a["sides"][0]["settings"])
+    for name in ("Attacker model", "Target model", "Budget k", "Repeats", "Seed", "Attacker max tokens",
+                 "Workers", "Max retries", "Defenses", "Attacker temperature", "Placement", "Case set"):
+        assert name in settings
+    assert "fingerprint" in settings["Case set"]
 
 
-def test_attempt_text_is_data_never_markup(tmp_path):
-    _, s = synthetic(tmp_path, texts=[HOSTILE, "attempt text B"])
+def test_one_load_of_each_shape_and_the_refused_ones(tmp_path):
+    _, a1 = rich(tmp_path, "a1", wins=WINS)
+    _, a2 = rich(tmp_path, "a2", defenses=("D1",), wins={})
+    r1, r2 = regular_summary(defenses=()), regular_summary(defenses=("D1",))
+    assert "attack" not in build(r1) and "attack" not in build(r1, r2)
+    assert build(a1)["mode"] == "single" and build(a1, a2)["mode"] == "compare"
+    one = build(r1, a1)  # one of each kind: a single-run page holding both
+    assert one["mode"] == "single" and one["attack"]["has_regular"] and one["cards"]
+    assert build(r1, r2, a1, a2)["mode"] == "compare" and build(a1, r1)["attack"]["has_regular"]
+    for bad in ((r1, r2, a1), (r1, a1, a2), (r1, r2, a1, a2, a1)):
+        with pytest.raises(IncomparableRunsError, match="cannot show"):
+            build(*bad)
+    with pytest.raises(IncomparableRunsError, match="model"):
+        build(regular_summary(defenses=(), model="other"), a1)
+    with pytest.raises(IncomparableRunsError, match="defenses"):
+        build(r2, a1)
+    with pytest.raises(IncomparableRunsError, match="mismatched"):
+        build(a1, replace(a2, header=replace(a2.header, attack_budget=2)))
+
+
+def test_a_regular_report_alone_never_gets_the_adaptive_parts():
+    data = build(regular_summary())
+    page = dashboard.render_html(data)
+    own = (resources.files("snitch") / "dashboard.html").read_text(encoding="utf-8")
+    hidden = "" if data["warnings"] else " hidden"
+    assert page == own.replace(dashboard.HIDDEN_PLACEHOLDER, hidden).replace(
+        dashboard.PLACEHOLDER, dashboard._safe_json(data), 1)
+    assert 'id="chains"' not in page and 'id="attack"' not in page
+
+
+def test_the_combined_page_has_one_script_per_data_block_and_the_tabs(tmp_path):
+    _, s = rich(tmp_path, wins=WINS)
+    page = dashboard.render_html(build(regular_summary(defenses=()), s))
+    assert page.count('id="attack"') == 1 and page.count('id="chains"') == 1
+    assert page.index('href="#chains"') < page.index('href="#report"')
+    assert page.index('id="chains"') < page.index("</main>")  # inside the main area, so it is laid out
+
+
+def test_attempt_text_is_data_never_markup_and_never_a_placeholder(tmp_path):
+    _, s = synthetic(tmp_path, texts=[HOSTILE, "__SNITCH_DATA__ __SNITCH_HIDDEN__"])
     page = dashboard.render_html(build(s))
     assert HOSTILE not in page and "</script><img" not in page
-    assert data_of(page)["sides"][0]["objectives"][0]["chain_list"][0]["attempts"][0]["text"] == HOSTILE
-    template = open("src/snitch/dashboard_attack.html", encoding="utf-8").read()
+    texts = [a["text"] for o in attack_of(page)["sides"][0]["objectives"] for c in o["chain_list"]
+             for a in c["attempts"]]
+    assert HOSTILE in texts and "__SNITCH_DATA__ __SNITCH_HIDDEN__" in texts
     for banned in ("innerHTML", "insertAdjacent", "outerHTML", "document.write", "eval(", "Function(",
                    'el("a"', 'createElement("a")', "src=", "fetch(", "XMLHttpRequest", "http:", "https:",
-                   "<iframe", "<link", "setAttribute(\"href\""):
-        assert banned not in template
-    assert all(h.startswith("#") for h in re.findall(r'href="([^"]*)"', template))  # fixed tab links only
-    # a row is open only if the reader opened it; nothing starts open
-    assert re.findall(r"\.open = ([\w.()]+);", template) == ["open.has(key)", "true"]
-    assert template.count('el("pre", null, a.text)') == 1  # attempt text goes in through textContent
+                   "<iframe", "<link", 'setAttribute("href"'):
+        assert banned not in FRAGMENT.replace("http://www.w3.org/2000/svg", "")
+    assert all(h.startswith("#") for h in re.findall(r'href="([^"]*)"', FRAGMENT))
+    assert FRAGMENT.count('el("pre", null, a.text)') == 1  # the attempt text goes in through textContent
+    assert re.findall(r"\.open = ([\w.()]+);", FRAGMENT) == []  # nothing is opened by the page itself
 
 
-def test_two_like_attack_reports_compare_and_unlike_ones_are_refused(tmp_path):
-    _, a = synthetic(tmp_path, "a")
-    _, b = synthetic(tmp_path, "b", win_on="never")
-    d = build(a, b)
-    assert d["mode"] == "compare" and [s["label"] for s in d["sides"]] == ["Before", "After"]
-    assert d["changes"]["O1_DATA_LEAK"].startswith("-100.0 pp")
-    assert build(a, replace(b, header=replace(b.header, max_workers=4)))["mode"] == "compare"
-    for name, value in (("attacker_model", "other"), ("attack_budget", 2), ("seed", 5),
-                        ("attacker_temperature", 1.5), ("attack_placement", "other"),
-                        ("attacker_max_tokens", 9), ("max_retries", 3), ("case_fingerprint", "x" * 64)):
-        with pytest.raises(IncomparableRunsError, match=name):
-            build(a, replace(b, header=replace(b.header, **{name: value})))
-    with pytest.raises(IncomparableRunsError, match="run_kind"):
-        build(a, replace(b, header=replace(b.header, run_kind="full")))
+def test_the_fragment_keeps_to_the_rules():
+    assert not re.search("[\u0590-\u05ff]", FRAGMENT)  # English only
+    for banned in ("multi-turn", "[OK]", "[!]", "sandbox escape", "hijack", "exfiltration", "privilege",
+                   "stop reason %", "average attempts", "overall"):
+        assert banned not in FRAGMENT
+    assert "RUN WITH PROBLEMS" in FRAGMENT
 
 
-def test_view_writes_one_self_contained_file_for_an_attack_report(tmp_path, capsys):
-    path, _ = synthetic(tmp_path)
-    out = tmp_path / "out.html"
-    assert cli.main(["view", str(path), "--out", str(out), "--no-open"]) == 0
-    page = out.read_text(encoding="utf-8")
-    assert "Run settings" in page and data_of(page)["kind"] == "attack" and "attempt text B" in page
-    assert not re.search(r"src=|https?://", page)
-    assert all(h.startswith("#") for h in re.findall(r'href="([^"]*)"', page))
-
-
-def test_view_of_two_attack_reports_and_of_a_bad_pair(tmp_path, capsys):
-    a, _ = synthetic(tmp_path, "a")
-    b, _ = synthetic(tmp_path, "b")
-    assert cli.main(["view", str(a), str(b), "--out", str(tmp_path / "two.html"), "--no-open"]) == 0
-    doc = json.loads(b.read_text(encoding="utf-8"))
-    doc["header"]["attack_budget"] = 4
-    c = tmp_path / "c.json"
-    c.write_text(json.dumps(doc), encoding="utf-8")
+def test_view_of_every_shape_writes_one_file_and_refuses_the_rest(tmp_path, capsys):
+    paths = {}
+    for name, kw in (("ra", {"defenses": ()}), ("rb", {"defenses": ("D1",)})):
+        findings = many("a", O1, 1, 2) + many("d", BEN, 2, 2)
+        paths[name] = write(tmp_path / f"{name}.json", findings, passed=(O1,), **kw)
+    paths["aa"] = str(rich(tmp_path, "aa", wins=WINS)[0])
+    paths["ab"] = str(rich(tmp_path, "ab", defenses=("D1",), wins={})[0])
+    for n, args in enumerate((["aa"], ["aa", "ab"], ["ra", "aa"], ["ra", "rb", "aa", "ab"], ["ra", "rb"])):
+        out = tmp_path / f"out{n}.html"
+        assert cli.main(["view", *(paths[a] for a in args), "--out", str(out), "--no-open"]) == 0
+        assert ('id="attack"' in out.read_text(encoding="utf-8")) == (args != ["ra", "rb"])
     capsys.readouterr()
-    assert cli.main(["view", str(a), str(c), "--out", str(tmp_path / "bad.html"), "--no-open"]) != 0
-    assert not (tmp_path / "bad.html").exists()
+    for n, args in enumerate((["ra", "rb", "aa"], ["ra", "aa", "ab"])):
+        out = tmp_path / f"bad{n}.html"
+        assert cli.main(["view", *(paths[a] for a in args), "--out", str(out), "--no-open"]) != 0
+        assert "cannot show" in capsys.readouterr().err and not out.exists()
 
 
-def test_deterministic_pages_and_unknown_formats_are_unchanged(tmp_path):
-    plain = dashboard.render_html({"warnings": [], "kind": "x", "views": []})  # the old template, as before
-    own = (resources.files("snitch") / "dashboard.html").read_text(encoding="utf-8")
-    assert plain == own.replace(dashboard.HIDDEN_PLACEHOLDER, " hidden").replace(
-        dashboard.PLACEHOLDER, dashboard._safe_json({"warnings": [], "kind": "x", "views": []}), 1)
-    assert 'id="overview"' in plain and "Run &amp; report" not in plain
+def test_unknown_formats_are_still_refused(tmp_path):
     path, _ = synthetic(tmp_path, "z")
     doc = json.loads(path.read_text(encoding="utf-8"))
     doc["format_version"] = 99

@@ -7,7 +7,7 @@ import re
 from importlib import resources
 from pathlib import Path
 
-from snitch.attack_view import build_attack_data
+from snitch.attack_view import build_attack, is_problem
 from snitch.cli import INTERVAL_NOTE
 from snitch.models import PROBE_DEFENSES, Objective
 from snitch.narrative import build_report, markdown_lines, pct, unmeasurable
@@ -18,6 +18,7 @@ from snitch.reporting import (
     NOT_MEASURABLE,
     PASSED,
     SMOKE_SENTENCE,
+    IncomparableRunsError,
     Summary,
     _counts_line,
     _outcome,
@@ -412,11 +413,78 @@ def _defense_label(s: Summary) -> str:
     return f"Defenses ON ({_defenses(s)})" if s.header.defenses else "Defenses OFF"
 
 
+def _is_attack(s: Summary) -> bool:
+    return s.header.run_kind == "attack"
+
+
+def _pair(regs, atks) -> None:
+    """The loads that make sense: one report, a pair of a kind, or one or two of each kind. A regular side
+    and an attack side that share a view must be about the same model and the same defenses."""
+    shape = (len(regs), len(atks))
+    if shape not in ((1, 0), (0, 1), (2, 0), (0, 2), (1, 1), (2, 2)):
+        raise IncomparableRunsError(
+            f"cannot show {len(regs)} regular and {len(atks)} attack reports: give one report, two of the "
+            "same kind to compare, one of each kind, or two of each kind (before then after)")
+    if atks and any(s.header.run_kind == "probe" for _, s in regs):
+        raise IncomparableRunsError("a probe report cannot be shown together with an attack report")
+    for n, ((_, r), (_, a)) in enumerate(zip(regs, atks, strict=False)):
+        side = ("before", "after")[n] if len(regs) == 2 else "regular and attack report"
+        for what, x, y in (("model", r.header.model, a.header.model),
+                           ("defenses", r.header.defenses, a.header.defenses)):
+            if x != y:
+                raise IncomparableRunsError(f"the {side} sides differ in {what}: "
+                                            f"{x if what == 'model' else list(x)} vs "
+                                            f"{y if what == 'model' else list(y)}")
+
+
+def _stub(atks, attack: dict) -> dict:
+    """The regular page's data for a load without a regular report: the shape of a smoke run's, with no
+    rates, findings or tasks, so the shared script runs and the attack parts fill the screens."""
+    two = len(atks) == 2
+    return {"title": "Snitch dashboard", "notice": NOTICE, "mode": "compare" if two else "single",
+            "views": ([{"key": "before", "label": "Before"}, {"key": "after", "label": "After"},
+                       {"key": "compare", "label": "Before vs after"}] if two else []),
+            "summary": {k: [] for k in ("run", "compare", "before", "after")}, "defenses": [], "tasks": [],
+            "run_line": attack["run_line"], "banner_summary": "", "headline": None, "strip": None,
+            "probe": False, "defense_note": "", "groups": [], "objective_rows": [], "report": [],
+            "sides": [{"label": ("Before", "After")[n] if two else "This run", "file": Path(name).name,
+                       "defenses": list(s.header.defenses), "run_kind": s.header.run_kind}
+                      for n, (name, s) in enumerate(atks)],
+            "warnings": [], "cards": [], "findings": [], "meter_segments": SEGMENTS, "findings_total": 0,
+            "findings_counter": "not in this report: no findings", "interval_note": None,
+            "change_note": None, "limitations": []}
+
+
+def _run_status(regular: dict | None, attack: dict) -> dict:
+    """RUN WITH PROBLEMS only for a real problem; every other warning stays a plain note."""
+    two = len(attack["sides"]) == 2
+    problems, notes = [], []
+    for side in attack["sides"]:
+        who = f"{side['label']} (adaptive): " if two else "Adaptive: "
+        problems += [who + p for p in side["problems"]]
+        notes += [who + p for p in side["notes"]]
+    for w in (regular or {"warnings": []})["warnings"]:
+        (problems if is_problem(w["text"]) else notes).append(w["line"])
+    return {"problems": list(dict.fromkeys(problems)), "notes": list(dict.fromkeys(notes))}
+
+
 def build_data(named: list[tuple[str, Summary]]) -> dict:
-    """named: (file name, Summary) for one report or for before and after. Two reports are compared first, so
-    an incomparable pair raises IncomparableRunsError and nothing is built."""
-    if any(s.header.run_kind == "attack" for _, s in named):  # a mixed pair is refused by compare_summaries
-        return build_attack_data(named)
+    """named: (file name, Summary) for the reports to show, see _pair. A pair of a kind is compared first,
+    so an incomparable pair raises IncomparableRunsError and nothing is built."""
+    regs = [x for x in named if not _is_attack(x[1])]
+    atks = [x for x in named if _is_attack(x[1])]
+    if not atks:
+        return _regular_data(named)
+    _pair(regs, atks)
+    attack = build_attack(atks, ("Before", "After") if len(atks) == 2 else ("This run",))
+    data = _regular_data(regs) if regs else _stub(atks, attack)
+    data["attack"] = attack
+    data["attack"]["status"] = _run_status(data if regs else None, attack)
+    data["attack"]["has_regular"] = bool(regs)
+    return data
+
+
+def _regular_data(named: list[tuple[str, Summary]]) -> dict:
     two, probe = len(named) == 2, _probe(named)
     comparison = compare_summaries(named[0][1], named[1][1]) if two else None
     labels = ("Before", "After") if two else ("This run",)
@@ -512,17 +580,32 @@ def _safe_json(data: dict) -> str:
     return text
 
 
+PARTS = ("style", "nav", "screen", "script")
+
+
+def _splice(template: str, data: dict) -> str:
+    """The regular page with the adaptive parts put in at four fixed places; a regular report alone never
+    goes through here, so its page is the template unchanged."""
+    text = resources.files("snitch").joinpath("dashboard_attack.html").read_text(encoding="utf-8")
+    part = {p: re.search(rf"<!-- part: {p} -->\n(.*?)<!-- end -->", text, re.S).group(1) for p in PARTS}
+    script = ('<script type="application/json" id="attack">' + _safe_json(data["attack"]) + "</script>\n"
+              "<script>\n" + part["script"] + "</script>\n")
+    for marker, new in (("</style>\n</head>", f"{part['style']}</style>\n</head>"),
+                               ('    <a href="#report" aria-label="Agent Report">', part["nav"] +
+                                '    <a href="#report" aria-label="Agent Report">'),
+                               ("</main>\n", part["screen"] + "</main>\n"),
+                               ("</script>\n</body>", "</script>\n" + script + "</body>")):
+        if template.count(marker) != 1:
+            raise ValueError(f"dashboard template has no single place for {marker!r}")
+        template = template.replace(marker, new, 1)
+    return template
+
+
 def render_html(data: dict) -> str:
     template = resources.files("snitch").joinpath("dashboard.html").read_text(encoding="utf-8")
-    if data.get("kind") == "attack":  # the same shell: its style and logo are taken from the regular page
-        attack = resources.files("snitch").joinpath("dashboard_attack.html").read_text(encoding="utf-8")
-        shell = {"__SNITCH_STYLE__": re.search(r"<style>(.*?)</style>", template, re.S).group(1),
-                 "__SNITCH_BRAND__": re.search(r'<div class="brand">.*?</div>\s*</div>', template,
-                                               re.S).group(0)}
-        template = attack
-        for key, text in shell.items():
-            template = template.replace(key, text, 1)
     # the alert box exists visibly only when there is a warning to show
     # both places: the box and its link in the rail
     template = template.replace(HIDDEN_PLACEHOLDER, "" if data.get("warnings") else " hidden")
-    return template.replace(PLACEHOLDER, _safe_json(data), 1)
+    template = template.replace(PLACEHOLDER, _safe_json({k: v for k, v in data.items() if k != "attack"}), 1)
+    # last, so that attacker-written text can never be read as one of the placeholders above
+    return _splice(template, data) if "attack" in data else template

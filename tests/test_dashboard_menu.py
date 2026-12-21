@@ -23,7 +23,8 @@ def viewed(out):
 
 def test_the_dashboard_menu_offers_one_run_or_two(capsys):
     r = drive(capsys, "3", "q", "q")
-    assert "1  One run" in r.out and "2  Compare two runs" in r.out and "3  Back" in r.out
+    assert "1  One run" in r.out and "2  Compare two runs" in r.out and "4  Back" in r.out
+    assert "3  A regular and an attack report" in r.out
 
 
 def test_one_run_still_has_latest_and_pick(tmp_path, capsys, monkeypatch):

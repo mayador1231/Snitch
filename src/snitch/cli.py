@@ -710,11 +710,14 @@ def _write_new(first: Path, text: str, what: str) -> Path:
 
 def _view(args) -> int:
     from snitch import dashboard  # here, so a plain run never loads it
-    named = [(args.before, _load_report("before", args.before))]
-    if args.after is not None:
-        named.append((args.after, _load_report("after", args.after)))
+    paths = [args.before, *([args.after] if args.after is not None else []), *args.more]
+    which = ["before", "after", "third", "fourth"]
+    named = [(path, _load_report(which[n], path)) for n, path in enumerate(paths)]
     page = dashboard.render_html(dashboard.build_data(named))  # a refusal or error leaves no file
-    text = None if args.after is None else dashboard.comparison_markdown(named)
+    # one Markdown file for a pair to compare (of regular reports, else of attack reports)
+    regular = [x for x in named if x[1].header.run_kind != "attack"]
+    pair = regular if len(regular) == 2 else named if len(named) == 2 and not regular else None
+    text = None if pair is None else dashboard.comparison_markdown(pair)
     out = Path(args.out or f"reports/snitch-view-{time.strftime('%Y%m%d-%H%M%S')}.html")
     path = _write_new(out, page, "dashboard")
     print(f"Dashboard written: {path.resolve()}", flush=True)
@@ -811,9 +814,13 @@ def _parser():
     cmp_ = sub.add_parser("compare", allow_abbrev=False, help="compare two JSON reports")
     cmp_.add_argument("before")
     cmp_.add_argument("after")
-    view = sub.add_parser("view", allow_abbrev=False, help="write an HTML dashboard of one or two reports")
-    view.add_argument("before", help="a JSON report (with AFTER: the baseline of a comparison)")
-    view.add_argument("after", nargs="?", help="a second JSON report to compare with")
+    view = sub.add_parser("view", allow_abbrev=False, help="write an HTML dashboard of one to four reports")
+    view.add_argument("before", help="a JSON report (with more reports: the first, or the baseline of a "
+                                     "comparison)")
+    view.add_argument("after", nargs="?", help="a second JSON report: to compare with the first of the same "
+                                               "kind, or the other kind (regular and attack) shown together")
+    view.add_argument("more", nargs="*", metavar="more", help="with four reports: two regular (before, "
+                                                              "after) and two attack (before, after)")
     view.add_argument("--out", type=_path_arg, metavar="PATH",
                       help="the HTML file to write (default: ./reports/snitch-view-<time>.html)")
     view.add_argument("--no-open", action="store_true",

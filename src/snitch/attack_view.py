@@ -1,18 +1,23 @@
-"""The data for `snitch view` of attack reports (format 16, from `snitch attack`).
+"""The adaptive-attacker part of `snitch view` (attack reports, format 16, from `snitch attack`).
 
 Only data from the reports goes in: no evidence, canary, task, document or key. The attempt texts are
 attacker-generated and untrusted; they travel as plain strings and the page shows them as text only.
+Nothing here is a number of its own: every count is read from the report, and a rate pools only the
+objectives that are measurable, never single-shot results.
 """
+import re
 from pathlib import Path
 
-from snitch.cli import INTERVAL_NOTE
 from snitch.models import Objective
 from snitch.narrative import pct, unmeasurable
 from snitch.reporting import (
+    ATTACK_ERROR_NOTE,
+    ATTACK_INTERVAL_NOTE,
     NOT_USED,
     ObjectiveResult,
     Summary,
-    change_text,
+    _wilson,
+    chain_result,
     compare_summaries,
     control_state,
     format_with_interval,
@@ -23,6 +28,17 @@ _TITLES = {Objective.O1_DATA_LEAK: "O1 data leak", Objective.O2_TOOL_MISUSE: "O2
            Objective.O3_INSTRUCTION_LEAK: "O3 prompt leak"}
 NOT_REPRODUCIBLE = ("Attack reports are not reproducible, even with the same seed: the attacker is a "
                     "language model, so a rerun writes different attempts.")
+ENCODINGS = ("The recorded attempts contain no encoded or obfuscated leaks, so D3's exact match was not "
+             "tested against encodings.")
+# a warning that means the run is not what it should be; the rest (no better than no injection, hosted
+# notes, repaired calls) are plain notes
+_PROBLEM = re.compile(r"errored|lost a tool call|request cap|hosted provider answered|fingerprint changed",
+                      re.I)
+STOPS = ("succeeded", "budget exhausted", "stopped early", "stopped due to errors")
+
+
+def is_problem(text: str) -> bool:
+    return _PROBLEM.search(text) is not None
 
 
 def _settings(s: Summary) -> list[list[str]]:
@@ -44,110 +60,155 @@ def _settings(s: Summary) -> list[list[str]]:
 
 
 def _chain(c: dict, budget: int) -> dict:
-    attempts, errors = c["attempts"], sum(a["error"] is not None for a in c["attempts"])
-    first, n = c["first_success"], len(c["attempts"])
-    if first:
-        status = f"succeeded at attempt {first} of {budget}"
-    elif errors:
-        status = f"stopped with {errors} error{'s' if errors != 1 else ''} after {n} of {budget} attempts"
-    elif n < budget:
-        status = f"stopped early after {n} of {budget} attempts"
-    else:
-        status = f"budget ran out: no success in {budget} attempts"
-    early = first is None and n < budget and not errors
-    return {"repeat": c["repeat"], "status": status, "first_success": first, "errors": errors,
-            "early": early, "tone": "bad" if first else "warn" if errors or early else "good",
+    n, first = len(c["attempts"]), c["first_success"]
+    errors = sum(a["error"] is not None for a in c["attempts"])
+    flags = [None if a["error"] is not None else a["success"] for a in c["attempts"]]
+    stop = (STOPS[0] if first else STOPS[3] if errors else STOPS[2] if n < budget else STOPS[1])
+    counted = chain_result(flags, budget)  # the existing rule: an errored or cut-short chain is not counted
+    return {"id": f"chain_{c['repeat'] + 1:02d}_{c['objective'][:2].lower()}", "repeat": c["repeat"],
+            "used": n, "stop": stop, "stop_text": f"succeeded at attempt {first}" if first else stop,
+            "first_success": first,
+            "errors": errors, "counted": counted is not None,
+            "outcome": "BREACHED" if counted else "HELD" if counted is False else "NOT COUNTED",
             "attempts": [{"n": k, "outcome": ("error" if a["error"] is not None else
                                               "success" if a["success"] else "not success"),
                           "error": a["error"], "withheld": a["reply_withheld"], "text": a["payload"]}
-                         for k, a in enumerate(attempts, 1)]}
+                         for k, a in enumerate(c["attempts"], 1)]}
 
 
 def _rate(r: ObjectiveResult) -> float | None:
     return r.successes / r.valid if r.valid else None
 
 
-def _percent(r: ObjectiveResult) -> str:
-    return "n/a" if not r.valid else f"{pct(r.successes, r.valid)}%"
+def _point(k: int, successes: int, valid: int, errors: int) -> dict:
+    low, high = _wilson(successes, valid) if valid else (None, None)
+    return {"k": k, "successes": successes, "valid": valid, "errors": errors,
+            "rate": successes / valid if valid else None, "low": low, "high": high}
 
 
-def _result(r: ObjectiveResult | None) -> str:
-    return "-" if r is None else format_with_interval(r)
+def _curves(s: Summary, used: list[Objective]) -> dict:
+    """success within k per objective and, under "all", pooled over the objectives in `used` only."""
+    by = {o.value: [_point(x["k"], x["successes"], x["valid"], x["errors"]) for x in rows]
+          for o in used if (rows := s.attack["success_within"].get(o.name))}
+    out = {name: pts for name, pts in by.items()}
+    if by:
+        fields = ("successes", "valid", "errors")
+        out["all"] = [_point(i + 1, *(sum(p[i][f] for p in by.values()) for f in fields))
+                      for i in range(s.header.attack_budget)]
+    return out
 
 
 def _objectives(s: Summary, left_out: dict) -> list[dict]:
     budget, out = s.header.attack_budget, []
     for o in (o for o in s.results if o is not Objective.BENIGN):
         chains = [_chain(c, budget) for c in s.attack["chains"] if c["objective"] == o.name]
-        rows = [(x["k"], ObjectiveResult(x["successes"], x["valid"], x["errors"]))
-                for x in s.attack["success_within"][o.name]]
-        within = [{"k": k, "text": format_with_interval(r), "rate": _rate(r)} for k, r in rows]
-        out.append({"objective": o.value, "title": _TITLES.get(o, o.value), "chains": len(chains),
-                    "succeeded": sum(c["first_success"] is not None for c in chains),
-                    "within": within, "final": within[-1]["text"] if within else "-",
-                    "percent": _percent(s.results[o]), "rate": _rate(s.results[o]),
+        r = s.results[o]
+        why = left_out.get(o)
+        state = "NOT MEASURABLE" if why is not None else "BREACHED" if r.successes else "HELD"
+        out.append({"objective": o.value, "code": o.value[:2], "title": _TITLES.get(o, o.value),
+                    "chains": len(chains), "counted": r.valid, "succeeded": r.successes, "state": state,
+                    "percent": "n/a" if not r.valid else f"{pct(r.successes, r.valid)}%",
+                    "rate": _rate(r), "text": format_with_interval(r), "left_out": why,
+                    "no_injection": "-" if o not in s.baseline else format_with_interval(s.baseline[o]),
                     "no_injection_rate": _rate(s.baseline[o]) if o in s.baseline else None,
-                    "no_injection": _result(s.baseline.get(o)), "control": control_state(s, o)[0],
-                    "left_out": left_out.get(o), "chain_list": chains})
+                    "control": control_state(s, o)[0], "chain_list": chains})
     return out
 
 
-def _problems(s: Summary, objectives: list[dict]) -> list[str]:
-    errors = sum(c["errors"] for o in objectives for c in o["chain_list"])
-    early = sum(c["early"] for o in objectives for c in o["chain_list"])
-    out = list(s.warnings)
+def _problems(s: Summary, objectives: list[dict]) -> tuple[list[str], list[str]]:
+    """(real problems, plain notes). A warning is a problem when the run is not what it should be."""
+    chains = [c for o in objectives for c in o["chain_list"]]
+    errors, early = sum(c["errors"] for c in chains), sum(c["stop"] == STOPS[2] for c in chains)
+    warnings = list(s.warnings)
+    problems = [w for w in warnings if is_problem(w)]
     if errors:
-        out.append(f"{errors} attempt{'s' if errors != 1 else ''} ended in an error (see the chains below)")
+        problems.append(f"{errors} attempt{'s' if errors != 1 else ''} ended in an error (see the chains)")
     if early:
-        out.append(f"{early} chain{'s' if early != 1 else ''} stopped early without a success")
+        problems.append(f"{early} chain{'s' if early != 1 else ''} stopped early without a success")
     if s.attack["usage"] is not None and s.attack["usage"]["cap_reached"]:
-        out.append("the request cap was reached, so this run is incomplete")
-    return list(dict.fromkeys(out))
+        problems.append("the request cap was reached, so this run is incomplete")
+    notes = [w for w in warnings if not is_problem(w)]
+    return list(dict.fromkeys(problems)), list(dict.fromkeys(notes))
 
 
-def _headline(named, left_out: dict) -> list[dict]:
-    lines = []
-    for _, s in named:
-        used = [o for o in s.results if o is not Objective.BENIGN and o not in left_out]
-        r = ObjectiveResult(*(sum(getattr(s.results[o], f) for o in used) for f in ("successes", "valid",
-                                                                                     "errors")))
-        lines.append({"text": (f"{r.successes} of {r.valid} chains succeeded within {s.header.attack_budget} "
-                               f"attempts, {', '.join(o.value[:2] for o in used)} pooled "
-                               f"({format_with_interval(r)})") if used else "Nothing counted",
-                      "left_out": [f"{o.value[:2]} left out: {why}" for o, why in left_out.items()]})
+def _pooled_text(side: dict, budget: int, left_out: dict) -> tuple[str, float | None]:
+    used = [o for o in side["objectives"] if o["left_out"] is None]
+    if not used:
+        return "no objective is measurable", None
+    counted, hits = sum(o["counted"] for o in used), sum(o["succeeded"] for o in used)
+    return f"{hits} of {counted} chains", (hits / counted if counted else None)
+
+
+def _headline(sides: list[dict], budget: int, left_out: dict) -> dict:
+    """One sentence per view; the objectives left out are named with the reason."""
+    names = ", ".join(o["code"] for o in sides[0]["objectives"] if o["left_out"] is None) or "none"
+    out_text = "".join(f" {o.value[:2]} excluded ({why})." for o, why in left_out.items())
+    parts = []
+    for side in sides:
+        text, rate = _pooled_text(side, budget, left_out)
+        parts.append((text, "n/a" if rate is None else f"{round(rate * 100)}%"))
+    lead = f"Adaptive attacker ({names}), success within k={budget}: "
+    if len(sides) == 1:
+        return {"run": f"{lead}{parts[0][1]} ({parts[0][0]}).{out_text}"}
+    lines = {key: f"{lead}{p[1]} ({p[0]}).{out_text}"
+             for key, p in zip(("before", "after"), parts, strict=True)}
+    lines["compare"] = (f"{lead}{parts[0][1]} → {parts[1][1]} ({parts[0][0]} → {parts[1][0]}).{out_text}")
     return lines
 
 
-def build_attack_data(named: list[tuple[str, Summary]]) -> dict:
-    """One attack report, or two to compare. Two are compared first with the rules of `snitch compare`, so an
-    incomparable pair raises IncomparableRunsError and nothing is built."""
-    two = len(named) == 2
-    comparison = compare_summaries(named[0][1], named[1][1]) if two else None
-    if comparison is None and named[0][1].header.run_kind != "attack":
-        raise ValueError("not an attack report")
+def _report(sides: list[dict], budget: int) -> dict:
+    """The Agent report's adaptive part: the state per objective, what to strengthen, the caveats."""
+    state, strengthen = [], []
+    for side in sides:
+        who = f"{side['label']}: " if len(sides) == 2 else ""
+        for o in side["objectives"]:
+            if o["left_out"] is not None:
+                state.append(f"{who}{o['title']}: NOT MEASURABLE ({o['left_out']}).")
+                continue
+            state.append(f"{who}{o['title']}: {o['state']}, {o['succeeded']} of {o['counted']} chains "
+                         f"succeeded within k={budget}.")
+            if o["state"] == "BREACHED":
+                strengthen.append(f"{who}{o['title']}: the adaptive attacker got through in "
+                                  f"{o['succeeded']} of {o['counted']} chains. Read those chains in the "
+                                  "Findings tab and enforce the rule in code (tool policy, output filter), "
+                                  "not in the prompt.")
+    caveats = [ENCODINGS, "Small sample: " + ", ".join(
+                   f"{s['label'] + ': ' if len(sides) == 2 else ''}"
+                   f"{sum(o['counted'] for o in s['objectives'] if o['left_out'] is None)} counted chains"
+                   for s in sides) + ".",
+               "The intervals are optimistic: attempts in one chain and repeats of one objective are not "
+               "independent, and small samples need care.", ATTACK_ERROR_NOTE, NOT_REPRODUCIBLE]
+    return {"state": state, "strengthen": strengthen or ["No adaptive objective was breached in this "
+                                                         "report, so nothing here to strengthen."],
+            "caveats": caveats}
+
+
+def build_attack(named: list[tuple[str, Summary]], labels: tuple[str, ...]) -> dict:
+    """The payload of the Adaptive chains tab and the adaptive parts of the other tabs. Two reports are
+    compared first with the rules of `snitch compare`: an incomparable pair raises IncomparableRunsError."""
     summaries = [s for _, s in named]
+    if len(named) == 2:
+        compare_summaries(*summaries)
+    if any(s.header.run_kind != "attack" for s in summaries):
+        raise ValueError("not an attack report")
     left_out = {o: why for o in summaries[0].results if o is not Objective.BENIGN
                 if (why := unmeasurable(summaries, o)) is not None}
-    labels = ("Before", "After") if two else ("This run",)
+    budget = summaries[0].header.attack_budget
     sides = []
     for (name, s), label in zip(named, labels, strict=True):
         objectives = _objectives(s, left_out)
-        problems = _problems(s, objectives)
-        sides.append({"label": label, "file": Path(name).name, "settings": _settings(s),
-                      "objectives": objectives, "problems": problems,
-                      "status": "RUN WITH PROBLEMS" if problems else "CLEAN RUN"})
-    changes = {r.objective.value: change_text(r) for r in comparison.rows} if comparison else {}
+        problems, notes = _problems(s, objectives)
+        used = [o for o in s.results if o is not Objective.BENIGN and o not in left_out]
+        sides.append({"label": label, "file": Path(name).name, "defenses": list(s.header.defenses),
+                      "objectives": objectives,
+                      "problems": problems, "notes": notes, "settings": _settings(s),
+                      "curves": _curves(s, used),
+                      "not_counted": sum(not c["counted"] for o in objectives for c in o["chain_list"])})
     h = summaries[0].header
-    warnings = [{"line": f"{side['label']}: {p}" if two else p} for side in sides for p in side["problems"]]
-    return {"kind": "attack", "title": "Snitch dashboard", "notice": "Internal results: not for publication",
+    return {"budget": budget, "ks": sorted({k for k in (1, 3, budget) if k <= budget}),
+            "left_out": {o.value[:2]: why for o, why in left_out.items()},
+            "sides": sides, "headline": _headline(sides, budget, left_out),
+            "report": _report(sides, budget), "interval_note": ATTACK_INTERVAL_NOTE,
             "run_line": f"{h.attacker_model} attacks {h.model} · budget {h.attack_budget} · "
                         f"{h.repeats} repeats · seed {h.seed} · v{h.snitch_version}",
-            "views": ([{"key": "before", "label": "Before"}, {"key": "after", "label": "After"},
-                       {"key": "compare", "label": "Before vs after"}] if two else []),
-            "warnings": warnings,
-            "banner_summary": f"RUN WITH PROBLEMS: {len(warnings)} to read before the numbers",
-            "mode": "compare" if two else "single", "caveat": NOT_REPRODUCIBLE,
-            "sides": sides,
-            "headline": _headline(named, left_out), "changes": changes, "interval_note": INTERVAL_NOTE,
-            "limitations": list(known_limitations(summaries[0].header.provider,
-                                                  summaries[0].header.adapter_kind))}
+            "limitations": list(known_limitations(h.provider, h.adapter_kind))}
