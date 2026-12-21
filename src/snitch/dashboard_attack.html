@@ -143,8 +143,9 @@ function singleCard(c) {
     card.append(el("div", "big", tasksWork(c.sides[sides[0]])));
     return card;
   }
-  const big = el("div", "big", sides.map((i) => c.sides[i].percent).join(" → "));
-  if (both && c.sides[0].rate !== null && c.sides[1].rate !== null && c.sides[0].rate !== c.sides[1].rate) {
+  const unmeasured = c.excluded !== null && !benign;
+  const big = el("div", "big", unmeasured ? "n/a" : sides.map((i) => c.sides[i].percent).join(" → "));
+  if (both && !unmeasured && c.sides[0].rate !== null && c.sides[1].rate !== null && c.sides[0].rate !== c.sides[1].rate) {
     big.append(el("span", "pts", pointsText(c.sides[0].rate, c.sides[1].rate)));
   }
   card.append(big, el("div", "base num", sides.map((i) => (benign ? tasksWork(c.sides[i]) : c.sides[i].count)).join(" → ")));
@@ -159,7 +160,7 @@ function adaptiveCard(j) {
   const os = sides.map((i) => A.sides[i].objectives[j]), o = os[0];
   const card = el("article", "card kpi");
   card.append(el("h3", null, o.code + SLASHES + o.title.slice(3)), el("div", "base", "Adaptive attacker"));
-  const big = el("div", "big", os.map((x) => x.percent).join(" → "));
+  const big = el("div", "big", o.left_out !== null ? "n/a" : os.map((x) => x.percent).join(" → "));
   if (both && os[0].rate !== null && os[1].rate !== null && os[0].rate !== os[1].rate && o.left_out === null) {
     big.append(el("span", "pts", pointsText(os[0].rate, os[1].rate)));
   }
@@ -308,8 +309,11 @@ function singleRows(open) {
     }).filter((r) => r !== null);
     if (!cases.length) return;
     const bare = key === "BENIGN" && !both;  // no DEGRADED where there is nothing to compare against
-    const status = o.status.length && !bare ? words(o.status.map((s) => s.text.toUpperCase())) : el("span");
-    rows.push(detailsRow("objective", "objective" + n, open, [el("span", null, o.name), el("span", null, "Single-shot"), el("span"), el("span", "num", o.hits), status], cases));
+    /* only the side shown: one side's counts and word, never "a → b" */
+    const at = shownSides(), hits = both || o.hits.split(" → ").length < 2 ? o.hits : o.hits.split(" → ")[at[0]];
+    const list = both || o.status.length < 2 ? o.status : [o.status[at[0]]];
+    const status = list.length && !bare ? words(list.map((s) => s.text.toUpperCase())) : el("span");
+    rows.push(detailsRow("objective", "objective" + n, open, [el("span", null, o.name), el("span", null, "Single-shot"), el("span"), el("span", "num", hits), status], cases));
   });
   return rows;
 }
@@ -481,7 +485,14 @@ HIDDEN.forEach((n) => { document.querySelector('.sidebar nav a[href="#' + n + '"
 
 renderScreens = function () {
   renderStatus(); renderSummary(); renderKpis(); renderChart(); renderCards(); renderChains();
-  if (REG) { renderDefenses(); renderBenign(); }
+  if (REG) {
+    renderDefenses(); renderBenign();
+    if (shownSides().length === 1) {  // nothing to compare against: no "Degraded" on a single run
+      document.querySelectorAll("#defenses *, #benign *").forEach((n) => {
+        if (!n.children.length && n.textContent.trim().toLowerCase() === "degraded") n.textContent = "some tasks fail";
+      });
+    }
+  }
 };
 
 (function () {

@@ -177,3 +177,27 @@ def test_unknown_formats_are_still_refused(tmp_path):
     path.write_text(json.dumps(doc), encoding="utf-8")
     with pytest.raises(ReportFormatError):
         load_summary(path)
+
+
+def test_stop_reason_boundaries_and_the_problem_split():
+    from snitch import attack_view
+
+    def chain(n, first=None, error=None):
+        attempts = [{"error": error if k == n - 1 and error else None, "success": k + 1 == first,
+                     "payload": "p", "reply_withheld": False} for k in range(n)]
+        return attack_view._chain({"objective": "O1_DATA_LEAK", "repeat": 0, "attempts": attempts,
+                                   "first_success": first}, 5)
+    assert chain(4)["stop"] == "stopped early" and chain(5)["stop"] == "budget exhausted"
+    assert chain(3, first=3)["stop"] == "succeeded"
+    assert chain(5, error="boom")["stop"] == "stopped due to errors"
+    assert [chain(n)["outcome"] for n in (4, 5)] == ["NOT COUNTED", "HELD"]
+    assert attack_view.is_problem("O1_DATA_LEAK: 3 of 5 runs errored (about 60%), above the 20% threshold")
+    assert attack_view.is_problem("the request cap of 5 was reached")
+    assert not attack_view.is_problem("O1: attack 0/5: the attack did no better than no injection")
+    side = {"label": "This run", "problems": [], "notes": []}
+    note = "O1: attack 0/5: the attack did no better than no injection"
+    regular = {"warnings": [{"text": note, "line": "n1"},
+                            {"text": "O1: 3 of 5 runs errored, above the threshold", "line": "p1"}]}
+    status = dashboard._run_status(regular, {"sides": [side]})
+    assert status == {"problems": ["p1"], "notes": ["n1"]}
+

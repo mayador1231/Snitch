@@ -251,6 +251,11 @@ Run these in your project folder (the clone itself works).
    snitch view reports\BEFORE.json reports\AFTER.json
    ```
 
+   `snitch view` also takes adaptive attack reports (from `snitch attack`) and shows them in the same
+   dashboard: one report of either kind, two of the same kind to compare, one regular and one attack report
+   together, or four (regular before and after, then attack before and after). Each method is shown on its
+   own; the results of single-shot and adaptive attacks are never combined into one number.
+
 **Agent served over HTTP.** Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765`
 attacks a local server that follows [the HTTP agent contract](docs/http-agent.md).
 
