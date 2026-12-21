@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snitch attack dashboard</title>
+<style>
+:root { color-scheme: dark; --bg: #090909; --card: #1c1c1c; --head: #242424; --line: #2c2c2c;
+  --line-strong: #6a6a6a; --fg: #f2f2f2; --muted: #a0a0a0; --focus: #ffffff;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  --sans: Inter, "Segoe UI", system-ui, Roboto, Arial, sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 1.5rem; max-width: 74rem; margin-inline: auto; background: var(--bg); color: var(--fg);
+  font: 15px/1.4 var(--sans); }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 1.6rem; }
+h2 { font-size: 1.15rem; margin-bottom: 0.5rem; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.muted { color: var(--muted); }
+.mono, pre { font-family: var(--mono); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1rem; margin-top: 1rem; }
+.notice { color: var(--muted); margin-top: 0.25rem; }
+/* status is always words first; the border and the marker only repeat it */
+.status { border: 2px solid var(--line-strong); border-radius: 10px; padding: 0.6rem 0.8rem; margin-top: 0.6rem; }
+.status.bad { border-style: dashed; border-width: 3px; border-color: #fff; background: #262626; }
+.status strong { letter-spacing: 0.04em; }
+.status ul { margin: 0.4rem 0 0; padding-left: 1.2rem; }
+table { border-collapse: collapse; width: 100%; margin-top: 0.4rem; }
+th, td { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--head); font-weight: 600; }
+details { margin-top: 0.5rem; }
+summary { cursor: pointer; padding: 0.25rem 0; }
+details details { margin-left: 1rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #101010; border: 1px solid var(--line);
+  border-radius: 8px; padding: 0.6rem; margin: 0.4rem 0; }
+.tag { border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 0.35rem; font-size: 0.85em; }
+.tag.error { border-style: dashed; border-width: 2px; }
+.sidehead { margin-top: 0.8rem; font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <p class="notice" id="notice"></p>
+  <p class="status bad" id="caveat" role="note"></p>
+</header>
+<main id="main"></main>
+<script type="application/json" id="data">__SNITCH_DATA__</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const two = D.mode === "compare";
+
+/* Every report-derived string, attempt text above all, goes in through textContent. There is no HTML parsing,
+   no link and no attribute built from the report; the page never evaluates anything from the data. */
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = text;
+  return e;
+}
+function table(headings, rows) {
+  const t = el("table"), head = el("tr");
+  headings.forEach((h) => head.append(el("th", "", h)));
+  t.append(head);
+  rows.forEach((r) => { const tr = el("tr"); r.forEach((c) => tr.append(el("td", "", c))); t.append(tr); });
+  return t;
+}
+function statusBox(side) {
+  const bad = side.problems.length > 0;
+  const box = el("div", "status" + (bad ? " bad" : ""));
+  box.setAttribute("role", bad ? "alert" : "status");
+  box.append(el("strong", "", (bad ? "[!] " : "[OK] ") + (two ? side.label + ": " : "") + side.status));
+  if (bad) {
+    box.append(el("p", "", "Do not read these numbers as a clean measurement."));
+    const ul = el("ul");
+    side.problems.forEach((p) => ul.append(el("li", "", p)));
+    box.append(ul);
+  }
+  return box;
+}
+function attempt(a) {
+  const d = el("details");
+  d.append(el("summary", "", "attempt " + a.n + ": " + a.outcome + (a.withheld ? " (reply withheld from the attacker)" : "")));
+  if (a.error !== null) d.append(el("p", "", "error: " + a.error));
+  d.append(el("pre", "", a.text));
+  return d;
+}
+function chain(c) {
+  const d = el("details");
+  d.append(el("summary", "", "repeat " + c.repeat + ": " + c.status));
+  c.attempts.forEach((a) => d.append(attempt(a)));
+  return d;
+}
+function objective(i) {
+  const first = D.sides[0].objectives[i];
+  const card = el("section", "card");
+  card.append(el("h2", "", first.title + " (" + first.objective + ")"));
+  const left = D.sides.map((s) => s.objectives[i].left_out).find((x) => x);
+  if (left) card.append(el("p", "muted", "Not counted in the headline: " + left + "."));
+  const k = first.within.length;
+  card.append(table(["Side", "Chains run", "Chains succeeded", "Success within " + k + " attempts (95% Wilson)", "No-injection control", "Positive control"],
+    D.sides.map((s) => { const o = s.objectives[i];
+      return [s.label, String(o.chains), String(o.succeeded), o.final, o.no_injection, o.control]; })));
+  if (two && D.changes[first.objective]) card.append(el("p", "", "Change: " + D.changes[first.objective]));
+  const per = el("details");
+  per.append(el("summary", "", "Success within k attempts, k = 1 to " + k));
+  per.append(table(["k"].concat(D.sides.map((s) => s.label)),
+    first.within.map((w, n) => [String(w.k)].concat(D.sides.map((s) => s.objectives[i].within[n].text)))));
+  card.append(per);
+  D.sides.forEach((s) => {
+    const o = s.objectives[i];
+    const d = el("details");
+    d.append(el("summary", "sidehead", (two ? s.label + ": " : "") + "chains (" + o.chains + ")"));
+    o.chain_list.forEach((c) => d.append(chain(c)));
+    card.append(d);
+  });
+  return card;
+}
+function render() {
+  document.getElementById("title").textContent = D.title;
+  document.getElementById("notice").textContent = D.notice;
+  document.getElementById("caveat").textContent = D.caveat;
+  const main = document.getElementById("main");
+  const top = el("section", "card");
+  top.append(el("h2", "", "Status"));
+  D.sides.forEach((s) => top.append(statusBox(s)));
+  top.append(el("h2", "", "Headline"));
+  D.headline.forEach((h, n) => {
+    top.append(el("p", "", (two ? D.sides[n].label + ": " : "") + h.text));
+    h.left_out.forEach((l) => top.append(el("p", "muted", l)));
+  });
+  top.append(el("p", "muted", D.interval_note));
+  main.append(top);
+  const run = el("section", "card");
+  run.append(el("h2", "", "Run settings"));
+  const names = Array.from(new Set(D.sides.flatMap((s) => s.settings.map((r) => r[0]))));
+  const val = (s, n) => { const r = s.settings.find((x) => x[0] === n); return r ? r[1] : "-"; };
+  run.append(table(["Setting"].concat(D.sides.map((s) => s.label + " (" + s.file + ")")),
+    names.map((n) => [n].concat(D.sides.map((s) => val(s, n))))));
+  main.append(run);
+  D.sides[0].objectives.forEach((o, i) => main.append(objective(i)));
+  const lim = el("section", "card"), d = el("details");
+  d.append(el("summary", "", "Known limitations"));
+  const ul = el("ul");
+  D.limitations.forEach((l) => ul.append(el("li", "", l)));
+  d.append(ul);
+  lim.append(d);
+  main.append(lim);
+}
+render();
+</script>
+</body>
+</html>

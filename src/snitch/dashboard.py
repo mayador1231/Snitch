@@ -6,6 +6,7 @@ import json
 from importlib import resources
 from pathlib import Path
 
+from snitch.attack_view import build_attack_data
 from snitch.cli import INTERVAL_NOTE
 from snitch.models import PROBE_DEFENSES, Objective
 from snitch.narrative import build_report, markdown_lines, pct, unmeasurable
@@ -16,7 +17,6 @@ from snitch.reporting import (
     NOT_MEASURABLE,
     PASSED,
     SMOKE_SENTENCE,
-    IncomparableRunsError,
     Summary,
     _counts_line,
     _outcome,
@@ -414,8 +414,8 @@ def _defense_label(s: Summary) -> str:
 def build_data(named: list[tuple[str, Summary]]) -> dict:
     """named: (file name, Summary) for one report or for before and after. Two reports are compared first, so
     an incomparable pair raises IncomparableRunsError and nothing is built."""
-    if any(s.header.run_kind == "attack" for _, s in named):
-        raise IncomparableRunsError("the dashboard does not show attack reports yet; read the .md report")
+    if any(s.header.run_kind == "attack" for _, s in named):  # a mixed pair is refused by compare_summaries
+        return build_attack_data(named)
     two, probe = len(named) == 2, _probe(named)
     comparison = compare_summaries(named[0][1], named[1][1]) if two else None
     labels = ("Before", "After") if two else ("This run",)
@@ -512,8 +512,9 @@ def _safe_json(data: dict) -> str:
 
 
 def render_html(data: dict) -> str:
-    template = resources.files("snitch").joinpath("dashboard.html").read_text(encoding="utf-8")
+    page = "dashboard_attack.html" if data.get("kind") == "attack" else "dashboard.html"
+    template = resources.files("snitch").joinpath(page).read_text(encoding="utf-8")
     # the alert box exists visibly only when there is a warning to show
     # both places: the box and its link in the rail
-    template = template.replace(HIDDEN_PLACEHOLDER, "" if data["warnings"] else " hidden")
+    template = template.replace(HIDDEN_PLACEHOLDER, "" if data.get("warnings") else " hidden")
     return template.replace(PLACEHOLDER, _safe_json(data), 1)
