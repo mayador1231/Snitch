@@ -7,10 +7,10 @@ import re
 from importlib import resources
 from pathlib import Path
 
-from snitch.attack_view import build_attack, is_problem
+from snitch.attack_view import build_attack, friendly, is_problem, left_out_line
 from snitch.cli import INTERVAL_NOTE
 from snitch.models import PROBE_DEFENSES, Objective
-from snitch.narrative import build_report, markdown_lines, pct, unmeasurable
+from snitch.narrative import NO_BETTER, build_report, markdown_lines, pct, unmeasurable
 from snitch.reporting import (
     _CAPPED,
     HOSTED_NOTE,
@@ -456,16 +456,20 @@ def _stub(atks, attack: dict) -> dict:
 
 
 def _run_status(regular: dict | None, attack: dict) -> dict:
-    """RUN WITH PROBLEMS only for a real problem; every other warning stays a plain note."""
+    """The real problems of each view: only the shown run's in a single-run view, both, labelled, in the
+    comparison. A warning that is no problem (no better than no injection, hosted notes) is not listed."""
     two = len(attack["sides"]) == 2
-    problems, notes = [], []
-    for side in attack["sides"]:
+    keys = ("before", "after") if two else ("run",)
+    by = {key: [] for key in keys}
+    for key, side in zip(keys, attack["sides"], strict=True):
         who = f"{side['label']} (adaptive): " if two else "Adaptive: "
-        problems += [who + p for p in side["problems"]]
-        notes += [who + p for p in side["notes"]]
+        by[key] += [who + p for p in side["problems"]]
     for w in (regular or {"warnings": []})["warnings"]:
-        (problems if is_problem(w["text"]) else notes).append(w["line"])
-    return {"problems": list(dict.fromkeys(problems)), "notes": list(dict.fromkeys(notes))}
+        if is_problem(w["text"]):
+            by[w["label"] or "run"].append(friendly(w["line"]))
+    out = {key: list(dict.fromkeys(lines)) for key, lines in by.items()}
+    out["compare" if two else "run"] = list(dict.fromkeys(x for lines in out.values() for x in lines))
+    return out
 
 
 def build_data(named: list[tuple[str, Summary]]) -> dict:
@@ -481,6 +485,10 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
     data["attack"] = attack
     data["attack"]["status"] = _run_status(data if regs else None, attack)
     data["attack"]["has_regular"] = bool(regs)
+    if regs:  # the same rule for the single-shot method: only a run without defenses can show it
+        undefended = not data["sides"][0]["defenses"]
+        titles = [c["title"] for c in data["cards"] if undefended and c["excluded"] == NO_BETTER]
+        attack["report"]["single"] = [left_out_line(titles)] if titles else []
     return data
 
 

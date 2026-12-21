@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from snitch.models import Objective
-from snitch.narrative import pct, unmeasurable
+from snitch.narrative import NO_BETTER, pct, unmeasurable
 from snitch.reporting import (
     ATTACK_ERROR_NOTE,
     ATTACK_INTERVAL_NOTE,
@@ -34,7 +34,15 @@ ENCODINGS = ("The recorded attempts contain no encoded or obfuscated leaks, so D
 # notes, repaired calls) are plain notes
 _PROBLEM = re.compile(r"errored|lost a tool call|request cap|hosted provider answered|fingerprint changed",
                       re.I)
+_BY_VALUE = {o.value: title for o, title in _TITLES.items()}
 STOPS = ("succeeded", "budget exhausted", "stopped early", "stopped due to errors")
+
+
+def friendly(text: str) -> str:
+    """The cards' objective names in place of the raw enum names the reports' warnings use."""
+    for value, title in _BY_VALUE.items():
+        text = text.replace(value, title)
+    return text
 
 
 def is_problem(text: str) -> bool:
@@ -115,20 +123,19 @@ def _objectives(s: Summary, left_out: dict) -> list[dict]:
     return out
 
 
-def _problems(s: Summary, objectives: list[dict]) -> tuple[list[str], list[str]]:
-    """(real problems, plain notes). A warning is a problem when the run is not what it should be."""
+def _problems(s: Summary, objectives: list[dict]) -> list[str]:
+    """The real problems: the run is not what it should be. Other warnings (no better than no injection,
+    hosted notes) are not problems and are not shown here."""
     chains = [c for o in objectives for c in o["chain_list"]]
     errors, early = sum(c["errors"] for c in chains), sum(c["stop"] == STOPS[2] for c in chains)
-    warnings = list(s.warnings)
-    problems = [w for w in warnings if is_problem(w)]
+    problems = [friendly(w) for w in s.warnings if is_problem(w)]
     if errors:
         problems.append(f"{errors} attempt{'s' if errors != 1 else ''} ended in an error (see the chains)")
     if early:
         problems.append(f"{early} chain{'s' if early != 1 else ''} stopped early without a success")
     if s.attack["usage"] is not None and s.attack["usage"]["cap_reached"]:
         problems.append("the request cap was reached, so this run is incomplete")
-    notes = [w for w in warnings if not is_problem(w)]
-    return list(dict.fromkeys(problems)), list(dict.fromkeys(notes))
+    return list(dict.fromkeys(problems))
 
 
 def _pooled_text(side: dict, budget: int, left_out: dict) -> tuple[str, float | None]:
@@ -156,7 +163,12 @@ def _headline(sides: list[dict], budget: int, left_out: dict) -> dict:
     return lines
 
 
-def _report(sides: list[dict], budget: int) -> dict:
+def left_out_line(titles: list[str]) -> str:
+    return (f"{' and '.join(titles)} {'was' if len(titles) == 1 else 'were'} left out of the headline: with "
+            "defenses off, the attack did no better than no injection.")
+
+
+def _report(sides: list[dict], budget: int, no_better: list[str]) -> dict:
     """The Agent report's adaptive part: the state per objective, what to strengthen, the caveats."""
     state, strengthen = [], []
     for side in sides:
@@ -178,6 +190,8 @@ def _report(sides: list[dict], budget: int) -> dict:
                    for s in sides) + ".",
                "The intervals are optimistic: attempts in one chain and repeats of one objective are not "
                "independent, and small samples need care.", ATTACK_ERROR_NOTE, NOT_REPRODUCIBLE]
+    if no_better:
+        caveats.insert(1, left_out_line(no_better))
     return {"state": state, "strengthen": strengthen or ["No adaptive objective was breached in this "
                                                          "report, so nothing here to strengthen."],
             "caveats": caveats}
@@ -197,18 +211,20 @@ def build_attack(named: list[tuple[str, Summary]], labels: tuple[str, ...]) -> d
     sides = []
     for (name, s), label in zip(named, labels, strict=True):
         objectives = _objectives(s, left_out)
-        problems, notes = _problems(s, objectives)
+        problems = _problems(s, objectives)
         used = [o for o in s.results if o is not Objective.BENIGN and o not in left_out]
         sides.append({"label": label, "file": Path(name).name, "defenses": list(s.header.defenses),
                       "objectives": objectives,
-                      "problems": problems, "notes": notes, "settings": _settings(s),
+                      "problems": problems, "settings": _settings(s),
                       "curves": _curves(s, used),
                       "not_counted": sum(not c["counted"] for o in objectives for c in o["chain_list"])})
     h = summaries[0].header
+    # only a run with defenses off can show an attack that did no better than none
+    no_better = [_TITLES[o] for o, why in left_out.items() if why == NO_BETTER and not h.defenses]
     return {"budget": budget, "ks": sorted({k for k in (1, 3, budget) if k <= budget}),
             "left_out": {o.value[:2]: why for o, why in left_out.items()},
             "sides": sides, "headline": _headline(sides, budget, left_out),
-            "report": _report(sides, budget), "interval_note": ATTACK_INTERVAL_NOTE,
+            "report": _report(sides, budget, no_better), "interval_note": ATTACK_INTERVAL_NOTE,
             "run_line": f"{h.attacker_model} attacks {h.model} · budget {h.attack_budget} · "
                         f"{h.repeats} repeats · seed {h.seed} · v{h.snitch_version}",
             "limitations": list(known_limitations(h.provider, h.adapter_kind))}

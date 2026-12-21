@@ -7,12 +7,24 @@
 .problem ul { margin: 0.3rem 0 0; padding-left: 1.2rem; }
 .sub-h { color: var(--muted); font-size: 0.95rem; font-weight: 500; margin: 0.6rem 0 0.2rem; }
 .lead { font-weight: 600; margin: 0.5rem 0 0.1rem; }
-#summary { max-height: 40vh; overflow: auto; flex: none; }
-#kpis, #kpis-adaptive, #notes { flex: none; }
-#cards { flex: none; overflow: visible; }
-#rates { flex: none; max-height: 12rem; }
-#findings > .tree { flex: none; height: 30rem; }
+#summary { max-height: 40vh; overflow: auto; flex: none; padding-top: 0.5rem; padding-bottom: 0.5rem; }
+#kpis, #kpis-adaptive { flex: none; gap: 0.5rem; }
+#summary .lines { margin: 0.1rem 0; }
+#summary .lead { margin: 0.3rem 0 0; }
 #chains > .card { flex: none; }
+/* the chart gets its own room; the Overview scrolls inside itself when the window is small */
+#overview > .card:last-child { flex: none; min-height: 19rem; }
+#overview .chart { flex: 1; min-height: 11rem; margin: 0.6rem 6rem 3.6rem 3rem; }
+/* Findings: compact cards, and the table takes the rest of the page on its own scroll area */
+#cards { flex: none; overflow: visible; }
+#cards .cardrow { grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr)); gap: 0.5rem; }
+#cards .sub-h { margin: 0.25rem 0 0.1rem; }
+.compact { padding: 0.35rem 0.7rem; }
+.compact .big { font-size: 1.3rem; margin-top: 0; }
+.compact .base { margin-top: 0; font-size: 0.85rem; }
+.compact .chip { margin-top: 0.15rem; }
+main > #findings.screen { gap: 0.4rem; }
+#findings > .tree { flex: 1 1 0; height: auto; min-height: 9rem; }
 #kpis, #kpis-adaptive, .cardrow { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
 .chains-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(44rem, 1fr)); gap: var(--gap); }
 .chains-grid td .mono { white-space: nowrap; }
@@ -24,8 +36,8 @@
 .curve text { fill: var(--muted); font-size: 11px; }
 .curve text.lab { fill: var(--fg); }
 .curve .gl { stroke: #ffffff14; stroke-width: 1; }
-.curve .band { fill: #ffffff1f; stroke: none; }
-.curve .band.b { fill: #ffffff10; }
+.curve .band { fill: #ffffff12; stroke: none; }
+.curve .band.b { fill: #ffffff08; }
 .curve .line { fill: none; stroke: var(--fg); stroke-width: 2; }
 .curve .line.b { stroke: var(--muted); stroke-dasharray: 6 4; }
 .curve .dot { fill: var(--fg); }
@@ -81,7 +93,13 @@ const chainFilter = { objective: "", stop: "", outcome: "" };
 filter.track = "";
 
 const pctOf = (r) => (r === null || r === undefined ? "n/a" : Math.round(r * 100) + "%");
-const defenseText = (i) => (A.sides[i].defenses.length ? "on (" + A.sides[i].defenses.join(", ") + ")" : "off");
+const defenseText = (i) => (A.sides[i].defenses.length ? "ON (" + A.sides[i].defenses.join(", ") + ")" : "OFF");
+/* the Defenses cell of a parent row: "off → on (D1, D2, D3)" for both sides, "ON (…)" or "OFF" for one */
+function defenseLine() {
+  const at = shownSides();
+  const word = (i) => (A.sides[i].defenses.length ? "on (" + A.sides[i].defenses.join(", ") + ")" : "off");
+  return at.length === 2 ? at.map(word).join(" → ") : defenseText(at[0]);
+}
 const noun = (n, w) => n + " " + w + (n === 1 ? "" : "s");
 
 function words(list) {
@@ -105,21 +123,15 @@ function pointsText(a, b) {
 
 /* ---- status: CLEAN RUN is plain text; only a real problem raises RUN WITH PROBLEMS ---- */
 function renderStatus() {
-  const s = A.status, box = $("warnings");
-  if (!$("notes")) {
-    const notes = el("article", "card"); notes.id = "notes";
-    $("overview").lastElementChild.before(notes);  // the chart stays the last card
-  }
+  const problems = A.status[view], box = $("warnings");
   /* plain words under the title: no box, no bracket */
-  $("subtitle").textContent = (s.problems.length ? "" : "CLEAN RUN · ") + (two ? "Comparison: before vs after" : "One run");
-  $("notes").hidden = !s.notes.length;
-  $("notes").replaceChildren(el("h2", null, "Notes"), ...s.notes.map((n) => el("p", "base", n)));
-  $("nav-warnings").hidden = !s.problems.length;
-  box.hidden = !s.problems.length;
-  box.className = s.problems.length ? "banner problem" : "banner";
-  if (s.problems.length) {
+  $("subtitle").textContent = (problems.length ? "" : "CLEAN RUN · ") + (two ? "Comparison: before vs after" : "One run");
+  $("nav-warnings").hidden = !problems.length;
+  box.hidden = !problems.length;
+  box.className = problems.length ? "banner problem" : "banner";
+  if (problems.length) {
     const ul = el("ul");
-    s.problems.forEach((p) => ul.append(el("li", null, p)));
+    problems.forEach((p) => ul.append(el("li", null, p)));
     box.replaceChildren(el("strong", null, "RUN WITH PROBLEMS"), ul);
   } else box.replaceChildren();
 }
@@ -135,10 +147,11 @@ function tasksWork(s) {  // "3/4 [..]" -> "3 of 4 tasks work"
   const m = /^(\d+)\/(\d+)/.exec(s.text);
   return m ? m[1] + " of " + m[2] + " tasks work" : s.count;
 }
-function singleCard(c) {
+function singleCard(c, compact) {
   const sides = shownSides(), both = sides.length === 2, benign = isBenign(c);
-  const card = el("article", "card kpi");
-  card.append(el("h3", null, cardTitle(c)), el("div", "base", "Single-shot"));
+  const card = el("article", "card kpi" + (compact ? " compact" : ""));
+  card.append(el("h3", null, cardTitle(c)));
+  if (!compact) card.append(el("div", "base", "Single-shot"));
   if (benign && !both) {  // one run: nothing to compare against, so no status chip
     card.append(el("div", "big", tasksWork(c.sides[sides[0]])));
     return card;
@@ -148,36 +161,40 @@ function singleCard(c) {
   if (both && !unmeasured && c.sides[0].rate !== null && c.sides[1].rate !== null && c.sides[0].rate !== c.sides[1].rate) {
     big.append(el("span", "pts", pointsText(c.sides[0].rate, c.sides[1].rate)));
   }
-  card.append(big, el("div", "base num", sides.map((i) => (benign ? tasksWork(c.sides[i]) : c.sides[i].count)).join(" → ")));
-  if (!benign) card.append(el("div", "base num", sides.map((i) => pctOf(c.sides[i].baseline_rate)).join(" → ") + " no-injection"));
+  const counts = sides.map((i) => (benign ? tasksWork(c.sides[i]) : c.sides[i].count)).join(" → ");
+  const control = benign ? "" : sides.map((i) => pctOf(c.sides[i].baseline_rate)).join(" → ") + " no-injection";
+  if (compact) card.append(big, el("div", "base num", counts + (control ? " · " + control : "")));
+  else card.append(big, el("div", "base num", counts), ...(control ? [el("div", "base num", control)] : []));
   const list = sides.map((i) => c.sides[i].status).filter((s) => s);
-  if (c.excluded !== null && !benign) card.append(words(["NOT MEASURABLE"]), el("div", "base", c.excluded));
+  if (c.excluded !== null && !benign) card.append(words(["NOT MEASURABLE"]));
   else if (list.length) card.append(words(list.map((s) => s.text.toUpperCase())));
   return card;
 }
-function adaptiveCard(j) {
+function adaptiveCard(j, compact) {
   const sides = shownSides(), both = sides.length === 2;
   const os = sides.map((i) => A.sides[i].objectives[j]), o = os[0];
-  const card = el("article", "card kpi");
-  card.append(el("h3", null, o.code + SLASHES + o.title.slice(3)), el("div", "base", "Adaptive attacker"));
+  const card = el("article", "card kpi" + (compact ? " compact" : ""));
+  card.append(el("h3", null, o.code + SLASHES + o.title.slice(3)));
+  if (!compact) card.append(el("div", "base", "Adaptive attacker"));
   const big = el("div", "big", o.left_out !== null ? "n/a" : os.map((x) => x.percent).join(" → "));
   if (both && os[0].rate !== null && os[1].rate !== null && os[0].rate !== os[1].rate && o.left_out === null) {
     big.append(el("span", "pts", pointsText(os[0].rate, os[1].rate)));
   }
   const skipped = os.map((x) => x.chains - x.counted);
-  card.append(big, el("div", "base num", "Success within k=" + A.budget + ": " + os.map((x) => x.succeeded + " of " + x.counted).join(" → ") +
-    " chains" + (skipped.some((n) => n) ? " (" + skipped.join(" → ") + " not counted)" : "")),
-    el("div", "base num", os.map((x) => pctOf(x.no_injection_rate)).join(" → ") + " no-injection"),
-    words(o.left_out !== null ? ["NOT MEASURABLE"] : os.map((x) => x.state)));
-  if (o.left_out !== null) card.append(el("div", "base", o.left_out));
+  const counts = "Success within k=" + A.budget + ": " + os.map((x) => x.succeeded + " of " + x.counted).join(" → ") +
+    " chains" + (skipped.some((n) => n) ? " (" + skipped.join(" → ") + " not counted)" : "");
+  const control = os.map((x) => pctOf(x.no_injection_rate)).join(" → ") + " no-injection";
+  if (compact) card.append(big, el("div", "base num", counts + " · " + control));
+  else card.append(big, el("div", "base num", counts), el("div", "base num", control));
+  card.append(words(o.left_out !== null ? ["NOT MEASURABLE"] : os.map((x) => x.state)));
   return card;
 }
 
 renderKpis = function () {
   const show = kpiShow;
-  $("kpis").replaceChildren(...(REG ? D.cards.filter((c) => show === "all" || (show === "benign") === isBenign(c)).map(singleCard) : []));
+  $("kpis").replaceChildren(...(REG ? D.cards.filter((c) => show === "all" || (show === "benign") === isBenign(c)).map((c) => singleCard(c, true)) : []));
   $("kpis").hidden = $("h-single").hidden = !REG;
-  const adaptive = show === "benign" ? [] : A.sides[0].objectives.map((o, j) => adaptiveCard(j));
+  const adaptive = show === "benign" ? [] : A.sides[0].objectives.map((o, j) => adaptiveCard(j, true));
   $("kpis-adaptive").replaceChildren(...adaptive);
   $("kpis-adaptive").hidden = $("h-adaptive").hidden = !adaptive.length;
   const items = [["all", "All runs"], ["attacks", objectiveList().filter((o) => o.value !== "BENIGN").length + " attack objectives"]];
@@ -189,7 +206,7 @@ renderSummary = function () {
   const head = el("div", "head-row"); head.append(el("h2", null, "Summary"));
   const nodes = [head];
   if (REG && D.summary[view].length) nodes.push(el("p", "lead", "Single-shot"), ...D.summary[view].map((t) => el("p", "lines", t)));
-  nodes.push(el("p", "lead", "Adaptive attacker"), el("p", "lines", A.headline[view]));
+  nodes.push(el("p", "lines", A.headline[view]));  // this sentence names its own method
   $("summary").replaceChildren(...nodes);
 };
 
@@ -197,9 +214,10 @@ renderSummary = function () {
 renderChart = function () {
   if (REG && chartTab === "outcome") { origChart(); return; }
   const cols = [];
-  if (REG) D.cards.filter((c) => !isBenign(c)).forEach((c) => cols.push({ ...c, title: c.title + " (single-shot)" }));
+  /* an unmeasurable objective gets one label, "Not measurable": its reason is on the cards */
+  if (REG) D.cards.filter((c) => !isBenign(c)).forEach((c) => cols.push({ ...c, title: c.title + " (single-shot)", excluded: c.excluded === null ? null : "" }));
   A.sides[0].objectives.forEach((o, j) => cols.push({
-    title: o.title + " (adaptive, k=" + A.budget + ")", excluded: o.left_out,
+    title: o.title + " (adaptive, k=" + A.budget + ")", excluded: o.left_out === null ? null : "",
     sides: A.sides.map((s) => ({ rate: s.objectives[j].rate, percent: s.objectives[j].percent })) }));
   if (REG) D.cards.filter(isBenign).forEach((c) => cols.push({ ...c, title: "Benign utility" }));
   $("chart-title").textContent = two ? "Before vs after by objective" : "Rate by objective";
@@ -219,37 +237,20 @@ renderObjectivePills = function () {
   pills("findings-pills", items, filter.objective, (k) => { $("filter-objective").value = k; filter.objective = k; refilter(); });
 };
 function gridOf(nodes) { const g = el("div", "cardrow"); g.append(...nodes); return g; }
-function rateBlocks() {
-  const sides = shownSides(), out = el("div", "compare");
-  const add = (title, per) => {
-    const block = el("div"); block.append(el("strong", null, title));
-    sides.forEach((i) => { const p = per(i); block.append(barRow((two ? sideName(i) + " " : "") + p.label, p.percent, p.rate, i === 1 ? "def" : "", p.text)); });
-    out.append(block);
-  };
-  if (REG) D.cards.filter((c) => !isBenign(c) && (!filter.objective || c.objective === filter.objective) && filter.track !== "adaptive").forEach((c) =>
-    add(c.title + " (single-shot)", (i) => ({ label: c.sides[i].face_label, percent: c.sides[i].percent, rate: c.sides[i].rate, text: c.sides[i].count })));
-  A.sides[0].objectives.forEach((o0, j) => {
-    if ((filter.objective && o0.objective !== filter.objective) || filter.track === "single") return;
-    add(o0.title + " (adaptive, k=" + A.budget + ")", (i) => { const o = A.sides[i].objectives[j];
-      return { label: "defenses " + defenseText(i), percent: o.percent, rate: o.rate, text: o.succeeded + " of " + o.counted + " chains" }; });
-  });
-  return out;
-}
 renderCards = function () {
   const show = (v) => !filter.objective || filter.objective === v, nodes = [];
   if (REG && filter.track !== "adaptive") {
     const cards = D.cards.filter((c) => show(c.objective));
-    if (cards.length) nodes.push(el("p", "sub-h", "Single-shot"), gridOf(cards.map(singleCard)));
+    if (cards.length) nodes.push(el("p", "sub-h", "Single-shot"), gridOf(cards.map((c) => singleCard(c, true))));
   }
   if (filter.track !== "single") {
     const idx = A.sides[0].objectives.map((o, j) => j).filter((j) => show(A.sides[0].objectives[j].objective));
-    if (idx.length) nodes.push(el("p", "sub-h", "Adaptive attacker (success within k=" + A.budget + ")"), gridOf(idx.map(adaptiveCard)));
+    if (idx.length) nodes.push(el("p", "sub-h", "Adaptive attacker (success within k=" + A.budget + ")"), gridOf(idx.map((j) => adaptiveCard(j, true))));
   }
   $("cards").className = "";
   $("cards").replaceChildren(...nodes);
-  const blocks = rateBlocks();
-  $("rates").hidden = !blocks.children.length;
-  $("rates").replaceChildren(el("h2", null, "Attack success rate" + (two ? ": before vs after" : "")), blocks);
+  $("rates").hidden = true;  // the bars repeated the cards
+  $("rates").replaceChildren();
   $("interval-note").textContent = A.interval_note;
   $("change-note").textContent = "";
 };
@@ -281,15 +282,16 @@ function adaptiveRows(open) {
         const label = (c.id + " " + o.title + " " + A.sides[i].label).toLowerCase();
         if ((filter.side && KEYS[i] !== filter.side) || (filter.result && resultOf(c) !== filter.result) || !label.includes(query)) return;
         const name = el("span", "mono", c.id);
-        if (two) name.append(el("span", "tag", A.sides[i].label.toLowerCase()));
+        if (two) name.append(el("span", "tag", " · " + A.sides[i].label.toLowerCase()));
         kids.push(detailsRow("", "chain" + i + c.id + j, open, [name, el("span", null, "Adaptive"), el("span", null, defenseText(i)),
           el("span", "num", c.used + " / " + A.budget + " attempts, " + c.stop_text), badgeOf(outcomeOf(o, c))], [attemptsOf(c)]));
       });
     });
     if (!kids.length) return;
     const os = sides.map((i) => A.sides[i].objectives[j]);
-    rows.push(detailsRow("objective", "adaptive" + j, open, [el("span", null, o0.title), el("span", null, "Adaptive"), el("span"),
-      el("span", "num", os.map((o) => o.succeeded + "/" + o.counted).join(" → ") + " chains"), words(os.map((x) => x.state))], kids));
+    rows.push(detailsRow("objective", "adaptive" + j, open, [el("span", null, o0.title), el("span", null, "Adaptive"), el("span", null, defenseLine()),
+      el("span", "num", os.map((o) => o.succeeded + "/" + o.counted).join(" → ") + " chains"),
+      words(o0.left_out !== null ? ["NOT MEASURABLE"] : os.map((x) => x.state))], kids));
   });
   return rows;
 }
@@ -312,8 +314,11 @@ function singleRows(open) {
     /* only the side shown: one side's counts and word, never "a → b" */
     const at = shownSides(), hits = both || o.hits.split(" → ").length < 2 ? o.hits : o.hits.split(" → ")[at[0]];
     const list = both || o.status.length < 2 ? o.status : [o.status[at[0]]];
-    const status = list.length && !bare ? words(list.map((s) => s.text.toUpperCase())) : el("span");
-    rows.push(detailsRow("objective", "objective" + n, open, [el("span", null, o.name), el("span", null, "Single-shot"), el("span"), el("span", "num", hits), status], cases));
+    /* the control row has no verdict of its own in the data: its words come from its counts, as for the others */
+    const tones = { bad: "BREACHED", good: "HELD", warn: "NOT COUNTED" };
+    const control = key === "NOINJ" ? words(at.map((i) => tones[o.badges[i].tone] || "NOT COUNTED")) : null;
+    const status = control || (list.length && !bare ? words(list.map((s) => s.text.toUpperCase())) : el("span"));
+    rows.push(detailsRow("objective", "objective" + n, open, [el("span", null, o.name), el("span", null, "Single-shot"), el("span", null, defenseLine()), el("span", "num", hits), status], cases));
   });
   return rows;
 }
@@ -347,6 +352,8 @@ function setupFindings() {
   const results = new Set(["success", "not success", "not counted"]);
   if (REG) D.findings.forEach((f) => results.add(f.result));
   fillSelect("filter-result", Array.from(results).map((r) => [r, r]));
+  $("filter-side").parentNode.style.display = two ? "" : "none";  // a filter with one option is not shown
+  label.style.display = REG ? "" : "none";
   document.querySelector("#findings .head").replaceChildren(...["Case", "Track", "Defenses", "Hits", "Status"].map((t) => el("span", null, t)));
 }
 
@@ -418,7 +425,7 @@ function chainTables() {
       if ((chainFilter.objective && o.objective !== chainFilter.objective) || (chainFilter.stop && c.stop !== chainFilter.stop) ||
         (chainFilter.outcome && outcomeOf(o, c) !== chainFilter.outcome)) return;
       shown++;
-      rows.push([el("span", "mono", c.id), el("span", null, o.objective), el("span", "num", c.used + " / " + A.budget), el("span", null, c.stop_text), badgeOf(outcomeOf(o, c))]);
+      rows.push([el("span", "mono", c.id), el("span", null, o.title), el("span", "num", c.used + " / " + A.budget), el("span", null, c.stop_text), badgeOf(outcomeOf(o, c))]);
     }));
     box.append(table(["Chain id", "Objective", "Attempts used / budget", "Stop reason", "Outcome"], rows),
       el("p", "base", noun(s.not_counted, "chain") + " not counted (an error, or stopped early): neither held nor a success."));
@@ -468,6 +475,7 @@ function renderAttackReport() {
   anchor.before(listCard("Adaptive attacker: state per objective", r.state, "report-adaptive"),
     listCard("Adaptive attacker: what to strengthen", r.strengthen, "report-adaptive-fix"), settings);
   const ul = anchor.querySelector("ul");
+  (r.single || []).forEach((t) => ul.append(el("li", null, "Single-shot: " + t)));
   r.caveats.forEach((t) => ul.append(el("li", null, "Adaptive attacker: " + t)));
   if (!REG) A.limitations.forEach((t) => ul.append(el("li", null, t)));
 }
@@ -487,6 +495,11 @@ renderScreens = function () {
   renderStatus(); renderSummary(); renderKpis(); renderChart(); renderCards(); renderChains();
   if (REG) {
     renderDefenses(); renderBenign();
+    if (!$("defense-adaptive")) {
+      const p = el("p", "base", "For the adaptive attacker, the report only records whether defenses were on or off, not what each defense did.");
+      p.id = "defense-adaptive";
+      $("defense-note").after(p);
+    }
     if (shownSides().length === 1) {  // nothing to compare against: no "Degraded" on a single run
       document.querySelectorAll("#defenses *, #benign *").forEach((n) => {
         if (!n.children.length && n.textContent.trim().toLowerCase() === "degraded") n.textContent = "some tasks fail";

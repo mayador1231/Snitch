@@ -60,20 +60,44 @@ def test_only_four_stop_reasons_and_uncounted_chains_are_neither_held_nor_a_succ
     assert side["problems"] and any("error" in p for p in side["problems"])
 
 
-def test_a_warning_is_a_note_and_a_real_problem_raises_the_flag(tmp_path):
+def test_a_warning_is_no_problem_and_a_real_problem_raises_the_flag(tmp_path):
     _, clean = rich(tmp_path, "c", defenses=("D1", "D2", "D3"), wins={})
-    status = build(clean)["attack"]["status"]
-    assert status["problems"] == []
-    assert any("no better than no injection" in n for n in status["notes"])
+    assert build(clean)["attack"]["status"] == {"run": []}  # "no better than no injection" is no problem
     _, bad = rich(tmp_path, "b", wins={}, errors={("o1", 1)})
-    assert build(bad)["attack"]["status"]["problems"]
+    assert build(bad)["attack"]["status"]["run"]
     usage = {"requests_sent": 1, "request_cap": 1, "cap_reached": True, "models_seen": [],
              "system_fingerprints_seen": []}
     capped = replace(clean, attack={**clean.attack, "usage": usage})
-    assert any("request cap" in p for p in build(capped)["attack"]["status"]["problems"])
+    assert any("request cap" in p for p in build(capped)["attack"]["status"]["run"])
     short = replace(clean, attack={**clean.attack, "chains": [
         {**c, "attempts": c["attempts"][:1]} for c in clean.attack["chains"]]})
-    assert any("stopped early" in p for p in build(short)["attack"]["status"]["problems"])
+    assert any("stopped early" in p for p in build(short)["attack"]["status"]["run"])
+
+
+def test_each_view_lists_only_its_own_problems(tmp_path):
+    _, before = rich(tmp_path, "b", wins=WINS)
+    _, after = rich(tmp_path, "a", defenses=("D1",), wins={}, errors={("o3", 2)})
+    status = build(before, after)["attack"]["status"]
+    assert status["before"] == [] and status["after"] and set(status["compare"]) == set(status["after"])
+    assert all(p.startswith("After (adaptive): ") for p in status["compare"])
+    side = {"label": "Before", "problems": ["x"]}
+    other = {"label": "After", "problems": []}
+    text = "O1_DATA_LEAK: 3 of 5 runs errored"
+    regular = {"warnings": [{"label": "before", "text": text, "line": "before: " + text}]}
+    got = dashboard._run_status(regular, {"sides": [side, other]})
+    assert got["before"] == ["Before (adaptive): x", "before: O1 data leak: 3 of 5 runs errored"]
+    assert got["after"] == [] and len(got["compare"]) == 2  # a friendly name, never the raw enum
+
+
+def test_left_out_for_no_better_is_reported_per_method_and_only_without_defenses(tmp_path):
+    _, off = rich(tmp_path, "off", wins={})
+    _, on = rich(tmp_path, "on", defenses=("D1",), wins={})
+    line = "left out of the headline: with defenses off, the attack did no better than no injection."
+    caveats = build(off)["attack"]["report"]["caveats"]
+    assert any("O1 data leak and O3 prompt leak were " + line in c for c in caveats)
+    assert not any(line in c for c in build(on)["attack"]["report"]["caveats"])
+    assert "O1_DATA" not in " ".join(caveats)
+    assert build(regular_summary(defenses=()), off)["attack"]["report"]["single"] == []
 
 
 def test_report_part_has_state_strengthen_caveats_and_settings(tmp_path):
@@ -194,10 +218,18 @@ def test_stop_reason_boundaries_and_the_problem_split():
     assert attack_view.is_problem("O1_DATA_LEAK: 3 of 5 runs errored (about 60%), above the 20% threshold")
     assert attack_view.is_problem("the request cap of 5 was reached")
     assert not attack_view.is_problem("O1: attack 0/5: the attack did no better than no injection")
-    side = {"label": "This run", "problems": [], "notes": []}
+    side = {"label": "This run", "problems": []}
     note = "O1: attack 0/5: the attack did no better than no injection"
-    regular = {"warnings": [{"text": note, "line": "n1"},
-                            {"text": "O1: 3 of 5 runs errored, above the threshold", "line": "p1"}]}
-    status = dashboard._run_status(regular, {"sides": [side]})
-    assert status == {"problems": ["p1"], "notes": ["n1"]}
+    regular = {"warnings": [{"label": "", "text": note, "line": "n1"},
+                            {"label": "", "text": "O1: 3 of 5 runs errored, too many", "line": "p1"}]}
+    assert dashboard._run_status(regular, {"sides": [side]}) == {"run": ["p1"]}
 
+
+
+def test_the_fragment_drops_what_was_asked_to_go():
+    for gone in ('el("h2", null, "Notes")', "rateBlocks", 'el("h2", null, "Attack success rate'):
+        assert gone not in FRAGMENT
+    assert '$("rates").hidden = true' in FRAGMENT
+    assert "fill: #ffffff12" in FRAGMENT
+    assert "o.objective)," not in FRAGMENT.split("function chainTables")[1]  # the friendly name, not the enum
+    assert 'style.display = two ? "" : "none"' in FRAGMENT  # a filter with one option is not shown
