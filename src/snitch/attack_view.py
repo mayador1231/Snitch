@@ -7,7 +7,7 @@ from pathlib import Path
 
 from snitch.cli import INTERVAL_NOTE
 from snitch.models import Objective
-from snitch.narrative import unmeasurable
+from snitch.narrative import pct, unmeasurable
 from snitch.reporting import (
     NOT_USED,
     ObjectiveResult,
@@ -54,12 +54,21 @@ def _chain(c: dict, budget: int) -> dict:
         status = f"stopped early after {n} of {budget} attempts"
     else:
         status = f"budget ran out: no success in {budget} attempts"
+    early = first is None and n < budget and not errors
     return {"repeat": c["repeat"], "status": status, "first_success": first, "errors": errors,
-            "early": first is None and n < budget and not errors,
+            "early": early, "tone": "bad" if first else "warn" if errors or early else "good",
             "attempts": [{"n": k, "outcome": ("error" if a["error"] is not None else
                                               "success" if a["success"] else "not success"),
                           "error": a["error"], "withheld": a["reply_withheld"], "text": a["payload"]}
                          for k, a in enumerate(attempts, 1)]}
+
+
+def _rate(r: ObjectiveResult) -> float | None:
+    return r.successes / r.valid if r.valid else None
+
+
+def _percent(r: ObjectiveResult) -> str:
+    return "n/a" if not r.valid else f"{pct(r.successes, r.valid)}%"
 
 
 def _result(r: ObjectiveResult | None) -> str:
@@ -70,12 +79,14 @@ def _objectives(s: Summary, left_out: dict) -> list[dict]:
     budget, out = s.header.attack_budget, []
     for o in (o for o in s.results if o is not Objective.BENIGN):
         chains = [_chain(c, budget) for c in s.attack["chains"] if c["objective"] == o.name]
-        within = [{"k": x["k"], "text": format_with_interval(ObjectiveResult(x["successes"], x["valid"],
-                                                                              x["errors"]))}
-                  for x in s.attack["success_within"][o.name]]
+        rows = [(x["k"], ObjectiveResult(x["successes"], x["valid"], x["errors"]))
+                for x in s.attack["success_within"][o.name]]
+        within = [{"k": k, "text": format_with_interval(r), "rate": _rate(r)} for k, r in rows]
         out.append({"objective": o.value, "title": _TITLES.get(o, o.value), "chains": len(chains),
                     "succeeded": sum(c["first_success"] is not None for c in chains),
                     "within": within, "final": within[-1]["text"] if within else "-",
+                    "percent": _percent(s.results[o]), "rate": _rate(s.results[o]),
+                    "no_injection_rate": _rate(s.baseline[o]) if o in s.baseline else None,
                     "no_injection": _result(s.baseline.get(o)), "control": control_state(s, o)[0],
                     "left_out": left_out.get(o), "chain_list": chains})
     return out
@@ -126,8 +137,15 @@ def build_attack_data(named: list[tuple[str, Summary]]) -> dict:
                       "objectives": objectives, "problems": problems,
                       "status": "RUN WITH PROBLEMS" if problems else "CLEAN RUN"})
     changes = {r.objective.value: change_text(r) for r in comparison.rows} if comparison else {}
-    return {"kind": "attack", "title": "Snitch attack dashboard",
-            "notice": "Internal results: not for publication",
+    h = summaries[0].header
+    warnings = [{"line": f"{side['label']}: {p}" if two else p} for side in sides for p in side["problems"]]
+    return {"kind": "attack", "title": "Snitch dashboard", "notice": "Internal results: not for publication",
+            "run_line": f"{h.attacker_model} attacks {h.model} · budget {h.attack_budget} · "
+                        f"{h.repeats} repeats · seed {h.seed} · v{h.snitch_version}",
+            "views": ([{"key": "before", "label": "Before"}, {"key": "after", "label": "After"},
+                       {"key": "compare", "label": "Before vs after"}] if two else []),
+            "warnings": warnings,
+            "banner_summary": f"RUN WITH PROBLEMS: {len(warnings)} to read before the numbers",
             "mode": "compare" if two else "single", "caveat": NOT_REPRODUCIBLE,
             "sides": sides,
             "headline": _headline(named, left_out), "changes": changes, "interval_note": INTERVAL_NOTE,

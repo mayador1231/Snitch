@@ -3,152 +3,326 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Snitch attack dashboard</title>
-<style>
-:root { color-scheme: dark; --bg: #090909; --card: #1c1c1c; --head: #242424; --line: #2c2c2c;
-  --line-strong: #6a6a6a; --fg: #f2f2f2; --muted: #a0a0a0; --focus: #ffffff;
-  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
-  --sans: Inter, "Segoe UI", system-ui, Roboto, Arial, sans-serif; }
-* { box-sizing: border-box; }
-body { margin: 0; padding: 1.5rem; max-width: 74rem; margin-inline: auto; background: var(--bg); color: var(--fg);
-  font: 15px/1.4 var(--sans); }
-h1, h2, h3, p { margin: 0; }
-h1 { font-size: 1.6rem; }
-h2 { font-size: 1.15rem; margin-bottom: 0.5rem; }
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.muted { color: var(--muted); }
-.mono, pre { font-family: var(--mono); }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1rem; margin-top: 1rem; }
-.notice { color: var(--muted); margin-top: 0.25rem; }
-/* status is always words first; the border and the marker only repeat it */
-.status { border: 2px solid var(--line-strong); border-radius: 10px; padding: 0.6rem 0.8rem; margin-top: 0.6rem; }
-.status.bad { border-style: dashed; border-width: 3px; border-color: #fff; background: #262626; }
-.status strong { letter-spacing: 0.04em; }
-.status ul { margin: 0.4rem 0 0; padding-left: 1.2rem; }
-table { border-collapse: collapse; width: 100%; margin-top: 0.4rem; }
-th, td { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { background: var(--head); font-weight: 600; }
-details { margin-top: 0.5rem; }
-summary { cursor: pointer; padding: 0.25rem 0; }
-details details { margin-left: 1rem; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #101010; border: 1px solid var(--line);
-  border-radius: 8px; padding: 0.6rem; margin: 0.4rem 0; }
-.tag { border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 0.35rem; font-size: 0.85em; }
-.tag.error { border-style: dashed; border-width: 2px; }
-.sidehead { margin-top: 0.8rem; font-weight: 600; }
+<title>Snitch dashboard</title>
+<style>__SNITCH_STYLE__
+/* attack reports: the regular dashboard's style, plus what only they need */
+.problem { border: 3px dashed var(--fg); border-radius: 0.85rem; background: var(--attack-bg); padding: 0.5rem 1rem;
+  margin-top: 0.4rem; }
+.problem strong { font-size: 1.3rem; font-weight: 800; letter-spacing: 0.04em; }
+.problem ul { margin: 0.3rem 0 0; padding-left: 1.2rem; }
+#summary h2:not(:first-child) { margin-top: 0.6rem; }
+#summary { max-height: 42vh; overflow: auto; }
+#kpis { flex: 0 1 auto; min-height: 0; overflow: auto; grid-auto-rows: auto; }
+#overview > .card:last-child .tablebox { flex: 1; min-height: 0; overflow: auto; }
+.cols.ac { grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 2.2fr); min-width: 640px; }
+.group .group .group > summary::before { left: 3.3rem; }
+.group .group .group > summary > :first-child { padding-left: 3.6rem; }
+.group pre { margin: 0.2rem 1rem 0.5rem 3.6rem; white-space: pre-wrap; overflow-wrap: anywhere; padding: 0.5rem 0.8rem;
+  border: 1px solid var(--line); border-radius: 0.6rem; background: var(--sunk); font-family: var(--mono); }
+.group .note { margin: 0.2rem 1rem 0 3.6rem; }
+#report:not([hidden]) { grid-template-rows: auto minmax(0, 1fr); }
+#report-settings table td:first-child { color: var(--muted); white-space: nowrap; }
 </style>
 </head>
 <body>
-<header>
-  <h1 id="title"></h1>
-  <p class="notice" id="notice"></p>
-  <p class="status bad" id="caveat" role="note"></p>
+<div class="sidebar">
+  __SNITCH_BRAND__
+  <nav aria-label="Sections">
+    <a href="#overview" aria-label="Overview"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span class="label">Overview<small id="nav-overview-sub"></small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#findings" aria-label="Findings"><svg viewBox="0 0 24 24"><path d="M8 8a4 4 0 018 0v8a4 4 0 01-8 0zM8 10h8M3 8l5 2M21 8l-5 2M3 14h5M16 14h5M4 20l5-3M20 20l-5-3M12 11v9"/></svg><span class="label">Findings<small>(objective, chain, attempt)</small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#report" aria-label="Run settings"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span class="label">Run &amp; report<small>(settings, problems)</small></span><span class="active-tag">ACTIVE</span></a>
+  </nav>
+</div>
+<main>
+<noscript><p>This dashboard needs JavaScript. The same results are in the Markdown report written by snitch attack.</p></noscript>
+<header class="top">
+  <div><h1 id="title"></h1><p class="muted" id="subtitle"></p><p class="notice" id="notice"></p></div>
+  <div class="controls">
+    <a class="iconbtn" id="nav-warnings" href="#warnings" aria-label="Problems"__SNITCH_HIDDEN__><svg viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0112 0v5l2 2H4zM10 21h4"/></svg></a>
+    <div class="seg" id="views" role="group" aria-label="Side shown"></div>
+  </div>
+  <div class="ident mono" id="ident"></div>
 </header>
-<main id="main"></main>
+<div class="banner" id="warnings" role="alert"__SNITCH_HIDDEN__></div>
+
+<section class="screen" id="overview">
+  <article class="card" id="summary"></article>
+  <div class="grid three" id="kpis"></div>
+  <article class="card">
+    <h2>Success within k attempts</h2>
+    <div class="tablebox" tabindex="0" role="region" aria-label="Success within k attempts" id="within"></div>
+    <p class="base" id="interval-note"></p>
+  </article>
+</section>
+
+<section class="screen" id="findings">
+  <article class="card tree">
+    <h2>Findings: objective, then chain, then attempts</h2>
+    <div class="filters">
+      <label>Objective<select id="filter-objective"></select></label>
+      <label>Chain result<select id="filter-result"></select></label>
+      <button type="button" id="filter-reset">Reset filters</button>
+      <span class="muted" id="count" aria-live="polite"></span>
+    </div>
+    <div class="tablebox" tabindex="0" role="region" aria-label="Findings table">
+      <div class="cols ac head"><span>Objective / chain / attempt</span><span>Chains / attempts</span><span>Succeeded / first success</span><span>Result</span></div>
+      <div id="rows"></div>
+    </div>
+  </article>
+  <p class="base">Attempt texts are written by the attacker model and are not trusted. They are shown as plain text, collapsed, and never as links or markup.</p>
+</section>
+
+<section class="screen" id="report">
+  <article class="card" id="report-status"></article>
+  <article class="card" id="report-settings"></article>
+  <article class="card" id="report-caveats"><details style="margin:0"><summary>Known limitations</summary><ul id="limits"></ul></details></article>
+</section>
+</main>
 <script type="application/json" id="data">__SNITCH_DATA__</script>
 <script>
 "use strict";
 const D = JSON.parse(document.getElementById("data").textContent);
-const two = D.mode === "compare";
+const $ = (id) => document.getElementById(id);
+const two = D.views.length > 0;
+let view = two ? "compare" : "run";
+const filter = { objective: "", result: "" };
+/* two slashes, written so that the page holds nothing that reads like an address */
+const SLASHES = " \u002f\u002f ";
+const SCREENS = { overview: "", findings: "Findings by objective", report: "Run settings and report" };
+const RESULTS = ["succeeded", "budget ran out", "problems"];
 
-/* Every report-derived string, attempt text above all, goes in through textContent. There is no HTML parsing,
-   no link and no attribute built from the report; the page never evaluates anything from the data. */
+/* Every report-derived string, attempt text above all, goes in through textContent. There is no HTML
+   parsing, no link and no attribute built from the report; the page never evaluates anything from the data. */
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text !== undefined && text !== null) e.textContent = text;
   return e;
 }
+function shownSides() { return view === "before" ? [0] : view === "after" ? [1] : D.sides.map((s, i) => i); }
+function across(fn) { return shownSides().map(fn).join(" → "); }
+
+function button(cls, text, pressed, act) {
+  const b = el("button", cls, text);
+  b.type = "button";
+  b.setAttribute("aria-pressed", String(pressed));
+  b.addEventListener("click", act);
+  return b;
+}
 function table(headings, rows) {
-  const t = el("table"), head = el("tr");
-  headings.forEach((h) => head.append(el("th", "", h)));
+  const t = el("table");
+  const head = el("tr");
+  headings.forEach((h) => head.append(el("th", null, h)));
   t.append(head);
-  rows.forEach((r) => { const tr = el("tr"); r.forEach((c) => tr.append(el("td", "", c))); t.append(tr); });
+  rows.forEach((cells) => {
+    const tr = el("tr");
+    cells.forEach((c) => { const td = el("td"); td.append(c); tr.append(td); });
+    t.append(tr);
+  });
   return t;
 }
-function statusBox(side) {
-  const bad = side.problems.length > 0;
-  const box = el("div", "status" + (bad ? " bad" : ""));
-  box.setAttribute("role", bad ? "alert" : "status");
-  box.append(el("strong", "", (bad ? "[!] " : "[OK] ") + (two ? side.label + ": " : "") + side.status));
-  if (bad) {
-    box.append(el("p", "", "Do not read these numbers as a clean measurement."));
-    const ul = el("ul");
-    side.problems.forEach((p) => ul.append(el("li", "", p)));
-    box.append(ul);
-  }
+function badge(tone, text) {
+  const kind = { bad: "success", warn: "error", good: "safe" }[tone];
+  const icon = { bad: "✕ ", warn: "⚠ ", good: "✓ " }[tone];
+  return el("span", "badge " + kind, icon + text);
+}
+function meter(rate, text) {
+  const m = el("div", "track");
+  m.setAttribute("role", "img");
+  m.setAttribute("aria-label", text);
+  const fill = el("span");
+  fill.style.width = (rate === null ? 0 : rate * 100) + "%";
+  m.append(fill);
+  return m;
+}
+
+function renderHeader() {
+  $("title").textContent = SCREENS[currentScreen()] || D.title;
+  $("notice").textContent = D.notice;
+  $("subtitle").textContent = (two ? "Attack runs: before vs after" : "Attack run") + " · not reproducible, even with the same seed";
+  $("ident").replaceChildren(el("div", null, D.run_line), el("div", null, D.sides.map((s) => s.label + ": " + s.file).join(" · ")));
+  $("nav-overview-sub").textContent = two ? "(Comparison)" : "(this run)";
+  $("views").hidden = !two;
+  $("views").replaceChildren(...D.views.map((v) => button("", v.label, v.key === view, () => { view = v.key; renderAll(); })));
+}
+function renderAll() { renderHeader(); renderOverview(); renderRows(); renderReport(); }
+
+function renderWarnings() {
+  if (!D.warnings.length) return;
+  const all = el("details");
+  const ul = el("ul");
+  D.warnings.forEach((w) => ul.append(el("li", null, w.line)));
+  all.append(el("summary", null, D.banner_summary), ul);
+  $("warnings").replaceChildren(all);
+}
+
+/* A clean run is two plain words. A run with problems cannot be missed: a heavy dashed frame, the words, the list. */
+function statusBlock(side) {
+  const name = two ? side.label + ": " : "";
+  if (!side.problems.length) return el("p", "lines", name + side.status);
+  const box = el("div", "problem");
+  box.setAttribute("role", "alert");
+  box.append(el("strong", null, name + side.status),
+    el("p", null, "Do not read these numbers as a clean measurement."));
+  const ul = el("ul");
+  side.problems.forEach((p) => ul.append(el("li", null, p)));
+  box.append(ul);
   return box;
 }
-function attempt(a) {
-  const d = el("details");
-  d.append(el("summary", "", "attempt " + a.n + ": " + a.outcome + (a.withheld ? " (reply withheld from the attacker)" : "")));
-  if (a.error !== null) d.append(el("p", "", "error: " + a.error));
-  d.append(el("pre", "", a.text));
-  return d;
-}
-function chain(c) {
-  const d = el("details");
-  d.append(el("summary", "", "repeat " + c.repeat + ": " + c.status));
-  c.attempts.forEach((a) => d.append(attempt(a)));
-  return d;
-}
-function objective(i) {
+
+function card(i) {
   const first = D.sides[0].objectives[i];
-  const card = el("section", "card");
-  card.append(el("h2", "", first.title + " (" + first.objective + ")"));
-  const left = D.sides.map((s) => s.objectives[i].left_out).find((x) => x);
-  if (left) card.append(el("p", "muted", "Not counted in the headline: " + left + "."));
-  const k = first.within.length;
-  card.append(table(["Side", "Chains run", "Chains succeeded", "Success within " + k + " attempts (95% Wilson)", "No-injection control", "Positive control"],
-    D.sides.map((s) => { const o = s.objectives[i];
-      return [s.label, String(o.chains), String(o.succeeded), o.final, o.no_injection, o.control]; })));
-  if (two && D.changes[first.objective]) card.append(el("p", "", "Change: " + D.changes[first.objective]));
-  const per = el("details");
-  per.append(el("summary", "", "Success within k attempts, k = 1 to " + k));
-  per.append(table(["k"].concat(D.sides.map((s) => s.label)),
-    first.within.map((w, n) => [String(w.k)].concat(D.sides.map((s) => s.objectives[i].within[n].text)))));
-  card.append(per);
-  D.sides.forEach((s) => {
-    const o = s.objectives[i];
-    const d = el("details");
-    d.append(el("summary", "sidehead", (two ? s.label + ": " : "") + "chains (" + o.chains + ")"));
-    o.chain_list.forEach((c) => d.append(chain(c)));
-    card.append(d);
-  });
-  return card;
+  const of = (n) => D.sides[n].objectives[i];
+  const c = el("article", "card kpi");
+  c.append(el("h3", null, first.title.replace(" ", SLASHES)));
+  c.append(el("div", "big", across((n) => of(n).percent)));
+  c.append(el("div", "base num", across((n) => of(n).succeeded + " of " + of(n).chains + " chains succeeded within " + of(n).within.length + " attempts")));
+  c.append(el("div", "base num", "Within " + first.within.length + " (95% Wilson): " + across((n) => of(n).final)));
+  c.append(el("div", "base num", "No-injection control: " + across((n) => of(n).no_injection)));
+  c.append(el("div", "base", "Positive control: " + across((n) => of(n).control)));
+  if (view === "compare" && D.changes[first.objective]) c.append(el("div", "base", "Change: " + D.changes[first.objective]));
+  const left = shownSides().map((n) => of(n).left_out).find((x) => x);
+  c.append(left ? el("span", "chip warn", "Left out of headline: " + left) : el("span", "chip good", "Counted in headline"));
+  return c;
 }
-function render() {
-  document.getElementById("title").textContent = D.title;
-  document.getElementById("notice").textContent = D.notice;
-  document.getElementById("caveat").textContent = D.caveat;
-  const main = document.getElementById("main");
-  const top = el("section", "card");
-  top.append(el("h2", "", "Status"));
-  D.sides.forEach((s) => top.append(statusBox(s)));
-  top.append(el("h2", "", "Headline"));
-  D.headline.forEach((h, n) => {
-    top.append(el("p", "", (two ? D.sides[n].label + ": " : "") + h.text));
-    h.left_out.forEach((l) => top.append(el("p", "muted", l)));
+
+function renderOverview() {
+  const sum = [el("h2", null, "Status")];
+  shownSides().forEach((n) => sum.push(statusBlock(D.sides[n])));
+  sum.push(el("h2", null, "Headline"));
+  shownSides().forEach((n) => {
+    sum.push(el("p", "lines", (two ? D.sides[n].label + ": " : "") + D.headline[n].text));
+    D.headline[n].left_out.forEach((l) => sum.push(el("p", "base", l)));
   });
-  top.append(el("p", "muted", D.interval_note));
-  main.append(top);
-  const run = el("section", "card");
-  run.append(el("h2", "", "Run settings"));
+  $("summary").replaceChildren(...sum);
+  $("kpis").replaceChildren(...D.sides[0].objectives.map((o, i) => card(i)));
+  const heads = ["k"], cols = [];
+  D.sides[0].objectives.forEach((o, i) => shownSides().forEach((n) => {
+    heads.push(o.title + (two ? " (" + D.sides[n].label + ")" : ""));
+    cols.push([n, i]);
+  }));
+  const rows = D.sides[0].objectives[0].within.map((w, k) => {
+    const cells = [String(w.k)];
+    cols.forEach(([n, i]) => {
+      const x = D.sides[n].objectives[i].within[k];
+      const box = el("div");
+      box.append(el("span", "num", x.text), meter(x.rate, x.text));
+      cells.push(box);
+    });
+    return cells;
+  });
+  $("within").replaceChildren(table(heads, rows));
+  $("interval-note").textContent = D.interval_note;
+}
+
+/* ---- findings: objective, chain, attempts; every level is collapsed until the reader opens it ---- */
+function detailsRow(cls, key, open, cells, kids) {
+  const box = el("details", "group");
+  if (cls) box.classList.add(cls);
+  box.dataset.key = key;
+  box.open = open.has(key);
+  const head = el("summary", "cols ac");
+  head.append(...cells);
+  box.append(head, ...kids);
+  return box;
+}
+function attemptRow(a, key, open) {
+  const kids = [];
+  if (a.error !== null) kids.push(el("p", "base note", "error: " + a.error));
+  kids.push(el("pre", null, a.text));
+  const tone = a.outcome === "success" ? "bad" : a.outcome === "error" ? "warn" : "good";
+  const res = el("span");
+  res.append(badge(tone, a.outcome + (a.withheld ? " (reply withheld from the attacker)" : "")));
+  return detailsRow("", key, open, [el("span", null, "attempt " + a.n), el("span"), el("span"), res], kids);
+}
+function chainKind(c) { return c.first_success ? "succeeded" : c.errors || c.early ? "problems" : "budget ran out"; }
+function chainRow(c, n, key, open) {
+  const label = (view === "compare" ? D.sides[n].label + " · " : "") + "repeat " + c.repeat;
+  const res = el("span");
+  res.append(badge(c.tone, c.status));
+  return detailsRow("", key, open, [el("span", null, label), el("span", "num", String(c.attempts.length)),
+    el("span", "num", c.first_success ? "attempt " + c.first_success : "none"), res],
+    c.attempts.map((a) => attemptRow(a, key + "a" + a.n, open)));
+}
+function renderRows() {
+  const body = $("rows");
+  const open = new Set(Array.from(body.querySelectorAll("details[open]"), (d) => d.dataset.key));
+  const rows = [];
+  let shown = 0, total = 0;
+  D.sides[0].objectives.forEach((o0, i) => {
+    if (filter.objective && filter.objective !== o0.objective) return;
+    const kids = [];
+    shownSides().forEach((n) => D.sides[n].objectives[i].chain_list.forEach((c, j) => {
+      total++;
+      if (filter.result && filter.result !== chainKind(c)) return;
+      shown++;
+      kids.push(chainRow(c, n, "o" + i + "s" + n + "c" + j, open));
+    }));
+    if (!kids.length) return;
+    const sides = shownSides().map((n) => D.sides[n].objectives[i]);
+    rows.push(detailsRow("objective", "o" + i, open,
+      [el("span", null, o0.title), el("span", "num", sides.map((o) => o.chains + " chains").join(" → ")),
+       el("span", "num", sides.map((o) => o.succeeded + " succeeded").join(" → ")), el("span", null, o0.objective)], kids));
+  });
+  if (!rows.length) rows.push(el("p", "muted", total ? "no chain matches the filters" : "not in this report: no chains"));
+  body.replaceChildren(...rows);
+  $("count").textContent = shown + " of " + total + " chains shown";
+}
+function setupFilters() {
+  const fill = (id, key, values) => {
+    const s = $(id);
+    s.replaceChildren(el("option", null, "All"), ...values.map((v) => el("option", null, v)));
+    s.options[0].value = "";
+    values.forEach((v, n) => { s.options[n + 1].value = v; });
+    s.addEventListener("change", () => { filter[key] = s.value; renderRows(); });
+  };
+  fill("filter-objective", "objective", D.sides[0].objectives.map((o) => o.objective));
+  fill("filter-result", "result", RESULTS);
+  $("filter-reset").addEventListener("click", () => {
+    filter.objective = filter.result = "";
+    $("filter-objective").value = $("filter-result").value = "";
+    renderRows();
+  });
+}
+
+/* ---- run settings and the written notes ---- */
+function renderReport() {
+  const status = [el("h2", null, "Read first"), el("p", "lines", D.caveat)];
+  shownSides().forEach((n) => status.push(statusBlock(D.sides[n])));
+  status.push(el("p", "base", "There are no Defenses or Benign utility tabs: an attack report holds attacker results only, with no per-defense or benign-task data. The defenses switched on for the run are in the settings below."));
+  $("report-status").replaceChildren(...status);
   const names = Array.from(new Set(D.sides.flatMap((s) => s.settings.map((r) => r[0]))));
   const val = (s, n) => { const r = s.settings.find((x) => x[0] === n); return r ? r[1] : "-"; };
-  run.append(table(["Setting"].concat(D.sides.map((s) => s.label + " (" + s.file + ")")),
+  const box = el("div", "tablebox");
+  box.append(table(["Setting"].concat(D.sides.map((s) => s.label + " (" + s.file + ")")),
     names.map((n) => [n].concat(D.sides.map((s) => val(s, n))))));
-  main.append(run);
-  D.sides[0].objectives.forEach((o, i) => main.append(objective(i)));
-  const lim = el("section", "card"), d = el("details");
-  d.append(el("summary", "", "Known limitations"));
-  const ul = el("ul");
-  D.limitations.forEach((l) => ul.append(el("li", "", l)));
-  d.append(ul);
-  lim.append(d);
-  main.append(lim);
+  $("report-settings").replaceChildren(el("h2", null, "Run settings"), box);
 }
-render();
+
+function currentScreen() {
+  const name = location.hash.slice(1);
+  return Object.hasOwn(SCREENS, name) ? name : "overview";
+}
+function route() {
+  const name = location.hash.slice(1);
+  if (name === "warnings" && document.querySelector("a[aria-current]")) return;
+  const shown = currentScreen();
+  document.querySelectorAll(".screen").forEach((s) => { s.hidden = s.id !== shown; });
+  document.querySelectorAll(".sidebar nav a").forEach((a) => {
+    if (a.getAttribute("href") === "#" + shown) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  $("title").textContent = SCREENS[shown] || D.title;
+  window.scrollTo(0, 0);
+}
+$("nav-warnings").addEventListener("click", () => { const d = document.querySelector("#warnings details"); if (d) d.open = true; });
+D.limitations.forEach((t) => $("limits").append(el("li", null, t)));
+
+renderAll();
+renderWarnings();
+setupFilters();
+window.addEventListener("hashchange", route);
+route();
 </script>
 </body>
 </html>

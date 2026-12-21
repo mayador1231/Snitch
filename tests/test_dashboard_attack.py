@@ -2,6 +2,7 @@
 import json
 import re
 from dataclasses import replace
+from importlib import resources
 
 import pytest
 
@@ -52,7 +53,12 @@ def test_a_run_with_errors_is_not_shown_as_clean(tmp_path):
     assert side["status"] == "RUN WITH PROBLEMS"
     assert ATTACK_ERROR_NOTE in side["problems"] and any("ended in an error" in p for p in side["problems"])
     template = open("src/snitch/dashboard_attack.html", encoding="utf-8").read()
-    assert 'bad ? "[!] " : "[OK] "' in template and "\"alert\" : \"status\"" in template
+    # words, a heavy dashed frame and role=alert; a clean run is two plain words with no box
+    assert 'box.setAttribute("role", "alert")' in template
+    assert "[!]" not in template and "[OK]" not in template
+    assert "border: 3px dashed" in template
+    clean = build(synthetic(tmp_path, "c")[1])["sides"][0]
+    assert (clean["status"], clean["problems"]) == ("CLEAN RUN", []) and side["status"] == "RUN WITH PROBLEMS"
 
 
 def test_a_chain_cut_short_and_a_capped_run_are_problems(tmp_path):
@@ -83,10 +89,13 @@ def test_attempt_text_is_data_never_markup(tmp_path):
     assert data_of(page)["sides"][0]["objectives"][0]["chain_list"][0]["attempts"][0]["text"] == HOSTILE
     template = open("src/snitch/dashboard_attack.html", encoding="utf-8").read()
     for banned in ("innerHTML", "insertAdjacent", "outerHTML", "document.write", "eval(", "Function(",
-                   "<a ", "href", "src=", "fetch(", "XMLHttpRequest", "http:", "https:", "<iframe", "<link"):
+                   'el("a"', 'createElement("a")', "src=", "fetch(", "XMLHttpRequest", "http:", "https:",
+                   "<iframe", "<link", "setAttribute(\"href\""):
         assert banned not in template
-    assert not re.search(r"\.open\b|\"open\"|\bopen=", template)  # every details starts collapsed
-    assert template.count('el("pre", "", a.text)') == 1  # attempt text goes in through textContent
+    assert all(h.startswith("#") for h in re.findall(r'href="([^"]*)"', template))  # fixed tab links only
+    # a row is open only if the reader opened it; nothing starts open
+    assert re.findall(r"\.open = ([\w.()]+);", template) == ["open.has(key)", "true"]
+    assert template.count('el("pre", null, a.text)') == 1  # attempt text goes in through textContent
 
 
 def test_two_like_attack_reports_compare_and_unlike_ones_are_refused(tmp_path):
@@ -110,8 +119,9 @@ def test_view_writes_one_self_contained_file_for_an_attack_report(tmp_path, caps
     out = tmp_path / "out.html"
     assert cli.main(["view", str(path), "--out", str(out), "--no-open"]) == 0
     page = out.read_text(encoding="utf-8")
-    assert "Snitch attack dashboard" in page and "attempt text B" in page
-    assert not re.search(r"(src|href)=|https?://", page.replace("__", ""))
+    assert "Run settings" in page and data_of(page)["kind"] == "attack" and "attempt text B" in page
+    assert not re.search(r"src=|https?://", page)
+    assert all(h.startswith("#") for h in re.findall(r'href="([^"]*)"', page))
 
 
 def test_view_of_two_attack_reports_and_of_a_bad_pair(tmp_path, capsys):
@@ -129,7 +139,10 @@ def test_view_of_two_attack_reports_and_of_a_bad_pair(tmp_path, capsys):
 
 def test_deterministic_pages_and_unknown_formats_are_unchanged(tmp_path):
     plain = dashboard.render_html({"warnings": [], "kind": "x", "views": []})  # the old template, as before
-    assert "Snitch dashboard" in plain and "Snitch attack dashboard" not in plain
+    own = (resources.files("snitch") / "dashboard.html").read_text(encoding="utf-8")
+    assert plain == own.replace(dashboard.HIDDEN_PLACEHOLDER, " hidden").replace(
+        dashboard.PLACEHOLDER, dashboard._safe_json({"warnings": [], "kind": "x", "views": []}), 1)
+    assert 'id="overview"' in plain and "Run &amp; report" not in plain
     path, _ = synthetic(tmp_path, "z")
     doc = json.loads(path.read_text(encoding="utf-8"))
     doc["format_version"] = 99

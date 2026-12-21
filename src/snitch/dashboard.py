@@ -3,6 +3,7 @@
 Only data from the reports goes in: no evidence, canary, payload, task, document or key.
 """
 import json
+import re
 from importlib import resources
 from pathlib import Path
 
@@ -512,8 +513,15 @@ def _safe_json(data: dict) -> str:
 
 
 def render_html(data: dict) -> str:
-    page = "dashboard_attack.html" if data.get("kind") == "attack" else "dashboard.html"
-    template = resources.files("snitch").joinpath(page).read_text(encoding="utf-8")
+    template = resources.files("snitch").joinpath("dashboard.html").read_text(encoding="utf-8")
+    if data.get("kind") == "attack":  # the same shell: its style and logo are taken from the regular page
+        attack = resources.files("snitch").joinpath("dashboard_attack.html").read_text(encoding="utf-8")
+        shell = {"__SNITCH_STYLE__": re.search(r"<style>(.*?)</style>", template, re.S).group(1),
+                 "__SNITCH_BRAND__": re.search(r'<div class="brand">.*?</div>\s*</div>', template,
+                                               re.S).group(0)}
+        template = attack
+        for key, text in shell.items():
+            template = template.replace(key, text, 1)
     # the alert box exists visibly only when there is a warning to show
     # both places: the box and its link in the rail
     template = template.replace(HIDDEN_PLACEHOLDER, "" if data.get("warnings") else " hidden")
