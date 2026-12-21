@@ -308,7 +308,7 @@ class HostedClient:
                 code, header = e.code, e.headers.get("Retry-After")
                 try:
                     said = self._excerpt(e.read(EXCERPT_READ))
-                except OSError:  # http.client.HTTPException is not one: it is handled below as before
+                except (OSError, http.client.HTTPException, ValueError):  # a bad body: retried as before
                     said = ""
                 e.close()
             except OSError as e:  # timeouts and connection failures: the engine retries the attempt

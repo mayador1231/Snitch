@@ -449,10 +449,11 @@ def raised_for(fake, key, body, code=429):
 
 
 def test_error_keeps_the_providers_message_without_key_or_bearer(fake, key):
-    body = json.dumps({"error": {"message": f"quota used up for {key}; sent Bearer xyz123 and bearer {key}"}})
+    said = f"quota used up for {key}; sent Bearer xyz123, bearer abc789 and bearer {key}"
+    body = json.dumps({"error": {"message": said}})
     got = raised_for(fake, key, body.encode())
     assert got.startswith("HTTP 429 after 3 tries: ") and "quota used up for" in got
-    assert key not in got and "xyz123" not in got
+    assert key not in got and "xyz123" not in got and "abc789" not in got
 
 
 @pytest.mark.parametrize("code", [401, 403, 502, 503, 504])
@@ -464,12 +465,23 @@ def test_other_error_codes_carry_the_message_too(fake, key, code):
 def test_long_multiline_body_becomes_one_short_line(fake, key):
     got = raised_for(fake, key, ("line one\r\n\x1b[31mred\x00\n" + "x" * 500).encode())
     excerpt = got.split(": ", 1)[1]
-    assert len(excerpt) <= 200 and excerpt.isprintable() and excerpt.startswith("line one")
+    assert len(excerpt) == 200 and excerpt.isprintable() and excerpt.startswith("line one")
 
 
 def test_key_cannot_be_rebuilt_by_removing_control_characters(fake, key):
     got = raised_for(fake, key, (key[:8] + "\x00" + key[8:]).encode())
-    assert key not in got and key[:8] + key[8:] not in got
+    assert key not in got
+
+
+def test_an_unreadable_error_body_is_still_retried(fake, key, monkeypatch):
+    import http.client
+    import urllib.error
+
+    def cut(self, *a):
+        raise http.client.IncompleteRead(b"par")
+    monkeypatch.setattr(urllib.error.HTTPError, "read", cut, raising=False)
+    fake.reply = failing(1, 429, header="0")
+    assert client_for(fake, key)(MSGS, [], 0)["reply"] == "nothing" and len(fake.seen) == 2
 
 
 @pytest.mark.parametrize("body", [b"", b"  \r\n "])
