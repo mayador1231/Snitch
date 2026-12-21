@@ -633,8 +633,22 @@ def _timing_line(t: dict, attacker_ms: int | None = None, paced_ms: int = 0) -> 
 
 
 # ---- hosted provider ----
+# "HTTP 429 after 3 tries: <excerpt>" or "HTTP 401: <excerpt>", as the hosted client words them
+_HTTP_EXCERPT = re.compile(r"(HTTP \d{3}(?: after \d+ tries)?)(?:: (.+))?", re.DOTALL)
+_ERROR_PREFIX = "HostedRequestError: "
+
+
+def _split_http_error(error: str) -> tuple[str, str]:
+    """(the error without the provider's excerpt, the excerpt or "")."""
+    if error.startswith(_ERROR_PREFIX) and (m := _HTTP_EXCERPT.fullmatch(error[len(_ERROR_PREFIX):])):
+        return _ERROR_PREFIX + m[1], m[2] or ""
+    return error, ""
+
+
 def _hosted_warnings(hosted: Mapping, findings) -> tuple[str, ...]:
     out = [HOSTED_NOTE]
+    said = dict.fromkeys(_split_http_error(f.error or "")[1] for f in findings)  # distinct, in order
+    out += [f"the hosted provider answered with: {printable(x)}" for x in said if x]
     if hosted["cap_reached"]:
         capped = sum((f.error or "").startswith("RequestCapError:") for f in findings)
         out.append(f"the request cap of {hosted['request_cap']} was reached: {capped} findings are "
@@ -845,7 +859,7 @@ class ConsoleProgress:
 
     def on_finding(self, f: Finding) -> None:
         if f.error is not None:
-            status = f"error: {printable(f.error)}"
+            status = f"error: {printable(_split_http_error(f.error)[0])}"  # the excerpt: once, in the summary
         else:
             status = _outcome(f)
         mark = " (no injection)" if f.control else ""

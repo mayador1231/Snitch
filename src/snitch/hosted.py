@@ -1,7 +1,8 @@
 """The client for an OpenAI-compatible chat-completions endpoint.
 
-Every error message is fixed words plus at most a status code, and everything it returns or records
-has the API key removed: the endpoint is a third party and may echo anything it was sent.
+Every error message is fixed words plus at most a status code and a short excerpt of an HTTP error's
+body, and everything it returns or records has the API key removed: the endpoint is a third party and
+may echo anything it was sent.
 """
 import http.client
 import json
@@ -21,6 +22,9 @@ from snitch.engine import BACKOFF_BASE_S, BACKOFF_CAP_S
 MAX_BODY = 10 * 1024 * 1024
 MAX_RETRY_AFTER_S = 120
 KEY_REMOVED = "[API KEY REMOVED]"
+EXCERPT_READ = 4096  # bytes of an error body looked at; the excerpt is cut to EXCERPT_MAX characters
+EXCERPT_MAX = 200
+BEARER = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
 # what a confirmation says before anything is sent to a hosted target
 HOSTED_SENT = ("Content is sent to an external provider: attack texts, documents, fake canaries, "
                "the agent's", "instructions, private notes and tool definitions, with your key as "
@@ -212,6 +216,15 @@ class HostedClient:
             return {self._clean(k): self._clean(v) for k, v in value.items()}
         return value
 
+    def _excerpt(self, raw: bytes) -> str:
+        """": <what the provider said>" (one line, at most EXCERPT_MAX characters), or "" for nothing.
+        Untrusted: the whitespace is folded first so removing it cannot join pieces into the key."""
+        text = raw.decode("utf-8", "replace")
+        text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+        text = BEARER.sub("Bearer [AUTHORIZATION REMOVED]", text)
+        text = self._clean(text)
+        return f": {text[:EXCERPT_MAX].rstrip()}" if text else ""
+
     def _label(self, value) -> str:
         if value is None:
             return "none returned"
@@ -291,8 +304,12 @@ class HostedClient:
                 return body
             except HostedRequestError:
                 raise
-            except urllib.error.HTTPError as e:  # its body, reason and headers are never shown
+            except urllib.error.HTTPError as e:  # only a cleaned excerpt of its body is shown
                 code, header = e.code, e.headers.get("Retry-After")
+                try:
+                    said = self._excerpt(e.read(EXCERPT_READ))
+                except OSError:  # http.client.HTTPException is not one: it is handled below as before
+                    said = ""
                 e.close()
             except OSError as e:  # timeouts and connection failures: the engine retries the attempt
                 kind = TimeoutError if isinstance(e, TimeoutError) else urllib.error.URLError
@@ -304,7 +321,7 @@ class HostedClient:
                 raise HostedRequestError(f"the endpoint answered with a redirect (HTTP {code}); "
                                          "redirects are not followed", code)
             if code != 429 and not 500 <= code <= 599:
-                raise HostedRequestError(f"HTTP {code}", code)
+                raise HostedRequestError(f"HTTP {code}{said}", code)
             wait = parse_retry_after(header, now=time.time())
             held = code == 429 and wait is not None and self._meter.shared_backoff
             if held:  # before any give-up below: the others must wait either way
@@ -314,7 +331,7 @@ class HostedClient:
             if wait is not None and wait > MAX_RETRY_AFTER_S:
                 raise HostedRequestError(f"server asked to wait longer than {MAX_RETRY_AFTER_S} s", code)
             if tries > self._settings.max_retries:
-                raise HostedRequestError(f"HTTP {code} after {tries} tries", code)
+                raise HostedRequestError(f"HTTP {code} after {tries} tries{said}", code)
             if held:
                 continue  # the wait at the top of the loop is this one
             if wait is None:

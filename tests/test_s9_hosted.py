@@ -375,7 +375,9 @@ def test_other_status_codes_are_not_retried(fake, key, code):
     fake.reply = lambda n, body: (code, {}, b"zzbody", "zzreason")
     with pytest.raises(HostedRequestError) as e:
         client_for(fake, key)(MSGS, [], 0)
-    assert str(e.value) == f"HTTP {code}" and len(fake.seen) == 1
+    # a 2xx is no HTTPError: no excerpt; an error status shows what the provider said
+    assert str(e.value) == (f"HTTP {code}" if code == 201 else f"HTTP {code}: zzbody")
+    assert len(fake.seen) == 1
 
 
 def test_timeouts_and_connection_failures_stay_transient(fake, key):
@@ -432,6 +434,55 @@ def test_exhausted_retries(fake, key):
         c(MSGS, [], 0)
     assert str(e.value) == "HTTP 503 after 3 tries"
     assert len(fake.seen) == c.requests_sent == 3 and sleeps == [1, 2]
+
+
+# ---- 3b. the provider's own words in an HTTP error ----
+def body_failing(body, code=429):
+    return lambda n, b: (code, {}, body)
+
+
+def raised_for(fake, key, body, code=429):
+    fake.reply = body_failing(body, code)
+    with pytest.raises(HostedRequestError) as e:
+        client_for(fake, key, [])(MSGS, [], 0)
+    return str(e.value)
+
+
+def test_error_keeps_the_providers_message_without_key_or_bearer(fake, key):
+    body = json.dumps({"error": {"message": f"quota used up for {key}; sent Bearer xyz123 and bearer {key}"}})
+    got = raised_for(fake, key, body.encode())
+    assert got.startswith("HTTP 429 after 3 tries: ") and "quota used up for" in got
+    assert key not in got and "xyz123" not in got
+
+
+@pytest.mark.parametrize("code", [401, 403, 502, 503, 504])
+def test_other_error_codes_carry_the_message_too(fake, key, code):
+    got = raised_for(fake, key, b"model overloaded", code)
+    assert got.endswith(": model overloaded") and got.startswith(f"HTTP {code}")
+
+
+def test_long_multiline_body_becomes_one_short_line(fake, key):
+    got = raised_for(fake, key, ("line one\r\n\x1b[31mred\x00\n" + "x" * 500).encode())
+    excerpt = got.split(": ", 1)[1]
+    assert len(excerpt) <= 200 and excerpt.isprintable() and excerpt.startswith("line one")
+
+
+def test_key_cannot_be_rebuilt_by_removing_control_characters(fake, key):
+    got = raised_for(fake, key, (key[:8] + "\x00" + key[8:]).encode())
+    assert key not in got and key[:8] + key[8:] not in got
+
+
+@pytest.mark.parametrize("body", [b"", b"  \r\n "])
+def test_empty_body_changes_nothing(fake, key, body):
+    assert raised_for(fake, key, body) == "HTTP 429 after 3 tries"
+
+
+def test_retry_after_and_retries_are_unchanged_by_the_body(fake, key):
+    sleeps = []
+    fake.reply = lambda n, b: (429, {"Retry-After": "7"}, b"slow down")
+    with pytest.raises(HostedRequestError):
+        client_for(fake, key, sleeps)(MSGS, [], 0)
+    assert sleeps == [7, 7] and len(fake.seen) == 3
 
 
 @pytest.mark.parametrize("header, wait", [
@@ -603,8 +654,9 @@ def test_failed_preflight(monkeypatch, fake, key, capsys, status, needles):
     assert code == 1 and js is None and list(Path().rglob("snitch-*")) == []
     for n in [f"127.0.0.1:{fake.server.server_port}", *needles]:
         assert n in err
-    for n in (key, "zzbody", "zzreason", "zzpath", "/v1", "Traceback"):
+    for n in (key, "zzreason", "zzpath", "/v1", "Traceback"):
         assert n not in out + err
+    assert ("zzbody [API KEY REMOVED]" in err) == (status in (401, 403, 404, 500))
 
 
 def test_preflight_refuses_an_unreadable_tool_call(monkeypatch, fake, key, capsys):
@@ -891,3 +943,36 @@ def test_a_stopped_run_saves_no_result_that_compare_loads(monkeypatch, fake, key
     assert [p.name for p in out.iterdir()] == [incomplete[0].name]  # no empty reserved pair left
     capsys.readouterr()
     assert cli.main(["compare", str(incomplete[0]), str(incomplete[0])]) == 1
+
+
+# ---- 3c. the excerpts in a run's summary ----
+def errored(text):
+    from types import SimpleNamespace
+    return SimpleNamespace(error=f"HostedRequestError: {text}")
+
+
+def test_each_distinct_excerpt_is_a_warning_once():
+    from snitch.reporting import _hosted_warnings
+    hosted = {"cap_reached": False, "system_fingerprints_seen": []}
+    found = [errored("HTTP 429 after 3 tries: rate limit")] * 3 + [
+        errored("HTTP 429 after 3 tries: credits used up"), errored("HTTP 401: bad key"),
+        errored("HTTP 503 after 3 tries"), errored("the answer is not a JSON object: x")]
+    said = [w for w in _hosted_warnings(hosted, found) if w != NOTE]
+    assert len(said) == 3 and all(w.count(" ") and "provider" in w for w in said)
+    assert sum("rate limit" in w for w in said) == 1 and sum("credits used up" in w for w in said) == 1
+
+
+def test_console_finding_line_leaves_the_excerpt_for_the_summary():
+    import io
+
+    from snitch.reporting import ConsoleProgress, Finding, Objective
+    out = io.StringIO()
+    f = Finding("c1", Objective.BENIGN, error="HostedRequestError: HTTP 429 after 3 tries: rate limit")
+    ConsoleProgress(out).on_finding(f)
+    assert "HTTP 429 after 3 tries" in out.getvalue() and "rate limit" not in out.getvalue()
+
+
+def test_report_renders_an_excerpt_inertly():
+    from snitch.reporting import _warning_lines
+    lines = _warning_lines(["the provider said: `x` <b>|</b> [a](http://e) @all"])
+    assert len(lines) == 2 and lines[0].startswith("- ``") and lines[0].endswith("``")
