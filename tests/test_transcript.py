@@ -176,7 +176,10 @@ def test_a_cancelled_action_adds_nothing(capsys):
     ("\x1b[<48;1;2M", "drag;1;2"), ("\x1b[<16;1;2m", "release;1;2"),  # Ctrl pressed midway
     ("\x1b[<4;1;1M", ""), ("\x1b[<2;1;1M", ""), ("\x1b[<34;1;1M", ""),  # Shift press, right button
     ("\x1b[<0;10M", ""), ("\x1b[<0;;5M", ""), ("\x1b[<0;1;1;1M", ""),
-    ("\x1b[<66;1;1M", ""), ("\x1b", "esc"), ("\x1bx", "")])
+    ("\x1b[<66;1;1M", ""), ("\x1b", "esc"), ("\x1bx", "other"),
+    ("\x1b[2~", "other"), ("\x1b[3~", "other"), ("\x1bOP", "other"), ("\x1b[15~", "other"),  # Ins, Del, F
+    ("\x1b[24~", "other"), ("\x1b[1;5A", "other"), ("\x1b[Z", "other"),
+    ("\x1b[I", ""), ("\x1b[12;40R", "")])  # a focus and a cursor report are no key
 def test_the_terminal_sequences_are_read_whole(sent, key):
     left = list(sent)
     assert start_screen._read_key(lambda: left.pop(0), lambda: bool(left)) == key and not left
@@ -661,3 +664,61 @@ def test_the_windows_clipboard_gets_the_text_whole():
     if r.returncode == 3:
         pytest.skip("no private window station: the user's clipboard is not a test")
     assert r.returncode == 0, r.stderr
+
+
+def ticks(live, count):
+    """start() with the ticker's clock replaced: `count` turns at once, then it ends."""
+    turns = iter([False] * count + [True])
+    live._halt.wait = lambda s: next(turns)
+    live.start()
+    live._thread.join()
+
+
+def test_a_live_run_reads_the_drag_and_ignores_a_press_queued_before_it_looked():
+    copied = []
+    one = select((1, 3), (9, 3))
+    screen, live = board_on(100, [*one, "", *one], copy=into(copied))
+    screen._idle()  # start() must take this back
+    ticks(live, 2)
+    assert len(copied) == 1
+
+
+def test_a_finished_run_scrolls_under_a_held_button():
+    copied, clock = [], Clock()
+    screen, live = board_on(20, [], copy=into(copied), clock=clock)
+    screen.io.nap = lambda s: setattr(clock, "t", clock.t + s)
+    screen.io.key = Script(press(1, 3), drag(8, 20), release(8, 20), "enter", "enter")
+    waits = iter([True, True, *[False] * 20])
+    screen.io.pending = lambda: next(waits, True)
+    screen.top = 0
+    live.board.wait()
+    lines = copied[0].split("\n")
+    assert lines[0] == "line 2" and len(lines) > 19
+
+
+def test_the_highlight_grows_as_the_timer_scrolls_under_a_held_button(capsys):
+    screen, _, clock = selecting(NUMBERED)
+    screen.top = 15
+    screen._repaint()
+    feed(screen, press(1, 3), drag(2, 10))
+    capsys.readouterr()
+    clock.t += 0.3
+    screen._idle()
+    assert f"{LIT}ro{UNLIT}w 24" in capsys.readouterr().out  # the row the scroll brought in
+
+
+def test_a_finished_action_clears_the_highlight():
+    screen, _, _ = selecting(NUMBERED)
+    feed(screen, *select((1, 2), (5, 2)))
+    screen.start = lambda: []
+    screen._finish()  # as after an action that failed, with no key pressed
+    assert screen.mark is None
+
+
+def test_a_key_that_means_nothing_clears_the_highlight_and_noise_does_not():
+    screen, _, _ = selecting(NUMBERED)
+    assert not screen._swallow("other")  # nothing selected: as before
+    feed(screen, *select((1, 2), (5, 2)))
+    assert not screen._swallow("") and screen.mark
+    top = screen.top
+    assert screen._swallow("other") and screen.mark is None and screen.top == top

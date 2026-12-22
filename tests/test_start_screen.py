@@ -529,7 +529,7 @@ def test_q_goes_back_from_a_submenu_without_changing_anything(capsys):
 
 @pytest.mark.parametrize("chars,key", [(["\xe0", "H"], "up"), (["\x00", "P"], "down"),
                                        (["\xe0", "K"], "left"), (["\xe0", "M"], "right"),
-                                       (["\xe0", "S"], ""), (["\r"], "enter"),
+                                       (["\xe0", "S"], "other"), (["\x00", ";"], "other"), (["\r"], "enter"),
                                        (["Q"], "q"), (["3"], "3")])
 def test_reading_one_key(chars, key):
     assert start_screen._read_key(Script(*chars)) == key

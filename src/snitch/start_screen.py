@@ -84,6 +84,8 @@ SCROLL_KEYS = ("pageup", "pagedown", "home", "end", "wheelup", "wheeldown")
 SEQUENCES = {"[A": "up", "[B": "down", "[C": "right", "[D": "left", "[H": "home", "[F": "end", "[1~": "home",
              "[7~": "home", "[4~": "end", "[8~": "end", "[5~": "pageup", "[6~": "pagedown", "OA": "up",
              "OB": "down", "OC": "right", "OD": "left", "OH": "home", "OF": "end"}
+# sequences of keys that do nothing here (Ins, Del, F1-F12, modified arrows, Shift+Tab), unlike reports
+OTHER_KEYS = re.compile(r"O.|\[Z|\[[0-9;]*~|\[1;[0-9]+[A-DFHPQS]|\[1;[2-8]R")
 ENLARGE = "Please enlarge the window"
 
 
@@ -94,6 +96,7 @@ def _is_windows() -> bool:
 def _read_key(getwch=None, waiting=None) -> str:
     """One key press: an arrow, home, end, pageup, pagedown, the wheel, enter, esc or the lowercased
     character, or a left button report "press;x;y", "drag;x;y" or "release;x;y" (1-based cells).
+    "other" is a key with no use here; "" is input that is no key press.
     `waiting` tells a lone Esc from the start of a terminal sequence."""
     if getwch is None:
         import msvcrt
@@ -101,7 +104,7 @@ def _read_key(getwch=None, waiting=None) -> str:
     ch = getwch()
     if ch in ("\x00", "\xe0"):  # arrows and other special keys arrive as two characters
         return {"H": "up", "P": "down", "K": "left", "M": "right", "G": "home", "O": "end",
-                "I": "pageup", "Q": "pagedown"}.get(getwch(), "")
+                "I": "pageup", "Q": "pagedown"}.get(getwch(), "other")
     if ch == "\x03":
         raise KeyboardInterrupt
     if ch == "\x1a":
@@ -112,16 +115,16 @@ def _read_key(getwch=None, waiting=None) -> str:
 
 
 def _sequence(getwch) -> str:
-    """The key of one terminal sequence, read to its last character; "" for one that means nothing here."""
+    """The key of one terminal sequence, read to its last character."""
     seen = getwch()
     if seen not in ("[", "O"):
-        return ""  # Alt and a key: not Esc, so it must not leave
+        return "other"  # Alt and a key: not Esc, so it must not leave
     while len(seen) < 32:
         seen += getwch()
         if "@" <= seen[-1] <= "~":
             break
     if not seen.startswith("[<"):
-        return SEQUENCES.get(seen, "")
+        return SEQUENCES.get(seen) or ("other" if OTHER_KEYS.fullmatch(seen) else "")
     report = re.fullmatch(r"\[<([0-9]+);([0-9]+);([0-9]+)([Mm])", seen)
     if not report:
         return ""
@@ -1336,7 +1339,7 @@ class _Screen:
             return True
         if self.mark and key and key not in ("wheelup", "wheeldown"):
             self._unmark()
-            if key in ("esc", "enter"):
+            if key in ("esc", "enter", "other"):
                 return True
         if key in SCROLL_KEYS:
             last = max(self.total - self.room, 0)
@@ -2470,6 +2473,7 @@ class _Screen:
     def _finish(self) -> None:
         """A main menu action is over: if it said or showed anything, it joins the transcript with the
         start screen it was chosen on; if not, nothing is added."""
+        self._unmark()  # a failed action gets here with no key pressed
         shown = self.board is not None and self.board.shown
         if self.brief:  # the live start screen follows: only the message is kept
             self._keep([*self._said(self.fresh), ("", "", False)])
