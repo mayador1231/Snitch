@@ -72,7 +72,8 @@ CHECK_S = 1.5  # how long each status check may take before its item reads UNKNO
 NO_REPORTS = "No reports yet. Run an evaluation first."
 SCROLL_HELP = ("Start screen: everything since the start stays on one screen. Scroll it with the\n"
                "mouse wheel, PgUp/PgDn, Home and End; Up and Down only move in menus. While scrolled up,\n"
-               "Enter only returns to the end. To select text, hold Shift and drag.")
+               "Enter only returns to the end. Drag with the left button to select; it is copied when you\n"
+               "release. Esc clears it. Shift and drag is the terminal's own selection.")
 # the alternate screen: nothing from before shows, and leaving it brings the terminal back untouched
 ENTER_ALT, LEAVE_ALT = "\x1b[?1049h", "\x1b[0m\x1b[?25h\x1b[?1049l"
 # buttons, wheel and movement with a button held, SGR form

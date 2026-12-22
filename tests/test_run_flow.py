@@ -306,7 +306,8 @@ def test_the_page_and_end_keys_are_read():
 
 def test_help_says_how_to_scroll(capsys):
     r = drive(capsys, keys=["5", "enter", "q", "q"], height=lambda: 90)
-    assert "PgUp/PgDn" in r.out and "Shift and drag" in r.out
+    assert "PgUp/PgDn" in r.out and "Drag with the left button to select" in r.out
+    assert "it is copied when you" in r.out and "Shift and drag is the terminal's own selection" in r.out
 
 
 # ---- the dashboard ----

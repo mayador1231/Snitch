@@ -311,7 +311,7 @@ prompt takes the menu's place, and `q` or `Back` brings the menu back; only a fl
 
 - Scroll with the mouse wheel, PgUp/PgDn, Home and End. Up/Down only move in menus.
 - While you are scrolled up, new output does not move the view, and Enter only returns to the end.
-- The mouse is reported to Snitch, so **hold Shift while dragging to select text**.
+- **Drag with the left button to select text**; it is copied when you release, and Esc clears it. Shift and drag is the terminal's own selection. See [Scroll and copy](docs/cli.md#scroll-and-copy).
 
 The transcript is held in memory and gone after you quit; the report files stay. Where single keys
 cannot be read, or output is not a terminal, the menu is typed and everything is printed as usual.
