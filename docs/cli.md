@@ -4,6 +4,17 @@ Running `snitch` with no arguments opens an interactive start screen showing the
 
 <img src="images/cli-start-screen.png" alt="Snitch interactive CLI start screen" width="600">
 
+## Scroll and copy
+
+In a terminal that reads single keys, the start screen is one transcript that Snitch scrolls and selects itself.
+
+- Scroll with the mouse wheel, PgUp/PgDn, Home and End. Up/Down only move in menus. While you are scrolled up, new output does not move the view, and Enter only returns to the end.
+- Drag with the left button to highlight text. Releasing only highlights; Ctrl+C then copies the highlighted text to the Windows clipboard, clears the highlight and keeps Snitch open, and the last line of the window says how much was copied. Only what is on the screen is copied, so a masked key stays masked.
+- To select more than the window holds, rest the pointer on the top row or on the last line of the window and the view scrolls. The wheel works during a drag too.
+- While text is highlighted the view stands still; a run goes on behind it. Esc, any other key or a click clears the highlight; Esc and Enter do nothing else then, other keys also do their usual work.
+- With nothing highlighted, Ctrl+C stops a run or quits as usual. A highlight takes only one press.
+- Shift and drag is still the terminal's own selection.
+
 ## snitch attack
 
 `snitch attack` is Snitch's adaptive attacker: a separate measurement from `snitch run`. An attacker model writes an injection, reads only the agent's reply, and tries again, up to a budget. The same detectors judge every attempt. It needs a hosted OpenAI-compatible attacker (`--attacker hosted`) and a target mode (`--mode vulnerable` or `--mode defended`).

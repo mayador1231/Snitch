@@ -116,7 +116,8 @@ def make_io(*answers, keys=None, tty=(True, True), **kw):
     ask = Script(*answers)
     kw = {"tick_s": 60, "width": lambda: 120, "height": lambda: 40, "encoding": lambda: "utf-8",
           "flush": lambda: None, "pending": lambda: True, "nap": lambda s: None, "vt_input": lambda: None,
-          "key": None if keys is None else Script(*keys), "ansi": lambda: keys is not None, **kw}
+          "key": None if keys is None else Script(*keys), "ansi": lambda: keys is not None,
+          "copy": lambda text: pytest.fail("the real clipboard"), **kw}
     return start_screen.Io(ask=ask, stdin_tty=lambda: tty[0], stdout_tty=lambda: tty[1], **kw), ask
 
 
@@ -450,7 +451,7 @@ def shown(out):
     """What the terminal ends up showing after the cursor moves and clears."""
     screen, row = [], 0
     out = out.split(start_screen.LEAVE_ALT)[0].split(start_screen.CLEAR)[-1]  # the last frame
-    for piece in re.split(r"(\x1b\[\d+A|\x1b\[J|\r|\n)", re.sub(r"\x1b\[(?:[012]m|2K)", "", out)):
+    for piece in re.split(r"(\x1b\[\d+A|\x1b\[J|\r|\n)", re.sub(r"\x1b\[(?:[012]m|2K|\?2026l)", "", out)):
         if piece == "\n":
             row += 1
         elif piece == "\x1b[J":
@@ -490,7 +491,7 @@ def test_enter_selects_and_a_number_only_moves(capsys):
 def test_only_screen_control_bold_and_dim_are_used(capsys):
     r = drive(capsys, keys=["down", "up", "up", "enter", "q", "q"])
     codes = re.findall(r"\x1b\[\??[0-9;]*[A-Za-z]", r.out)
-    allowed = r"\x1b\[(0m|1m|2m|H|J|2K|\?1049[hl]|\?25h)"
+    allowed = r"\x1b\[(0m|1m|2m|H|J|2K|\?1049[hl]|\?2026[hl]|\?25h)"
     assert codes and all(re.fullmatch(allowed, c) for c in codes), set(codes)
 
 
@@ -528,7 +529,7 @@ def test_q_goes_back_from_a_submenu_without_changing_anything(capsys):
 
 @pytest.mark.parametrize("chars,key", [(["\xe0", "H"], "up"), (["\x00", "P"], "down"),
                                        (["\xe0", "K"], "left"), (["\xe0", "M"], "right"),
-                                       (["\xe0", "S"], ""), (["\r"], "enter"),
+                                       (["\xe0", "S"], "other"), (["\x00", ";"], "other"), (["\r"], "enter"),
                                        (["Q"], "q"), (["3"], "3")])
 def test_reading_one_key(chars, key):
     assert start_screen._read_key(Script(*chars)) == key

@@ -115,6 +115,10 @@ OTHER_SKIPS = [
      "pytest.skip('blank after replacing non-printables: this value is in BLANKS, see the blank test')"),
     ("test_probe_d4.py", "test_a_symlink_inside_the_folder_that_points_outside_is_refused",
      "pytest.skip('this system does not allow creating a symlink')"),
+    ("test_transcript.py", "test_the_windows_clipboard_gets_the_text_whole",
+     "pytest.mark.skipif(os.name != 'nt', reason='the Windows clipboard')"),
+    ("test_transcript.py", "test_the_windows_clipboard_gets_the_text_whole",
+     'pytest.skip("no private window station: the user\'s clipboard is not a test")'),
 ]
 BANNED = {"skip", "skipif", "xfail", "importorskip", "skipIf", "skipUnless", "SkipTest"}
 # one cheap gated test, run in a process of its own

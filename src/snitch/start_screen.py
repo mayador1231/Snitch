@@ -72,16 +72,22 @@ CHECK_S = 1.5  # how long each status check may take before its item reads UNKNO
 NO_REPORTS = "No reports yet. Run an evaluation first."
 SCROLL_HELP = ("Start screen: everything since the start stays on one screen. Scroll it with the\n"
                "mouse wheel, PgUp/PgDn, Home and End; Up and Down only move in menus. While scrolled up,\n"
-               "Enter only returns to the end. To select text, hold Shift and drag.")
+               "Enter only returns to the end. Drag with the left button to highlight; Ctrl+C copies the\n"
+               "highlighted text and Esc clears it. Shift and drag is the terminal's own selection.")
 # the alternate screen: nothing from before shows, and leaving it brings the terminal back untouched
-ENTER_ALT, LEAVE_ALT = "\x1b[?1049h", "\x1b[0m\x1b[?25h\x1b[?1049l"
-MOUSE_ON, MOUSE_OFF = "\x1b[?1000h\x1b[?1006h", "\x1b[?1006l\x1b[?1000l"  # buttons and wheel, SGR form
-CLEAR = "\x1b[H"  # each row then erases itself; nothing ever clears the scrollback
+ENTER_ALT, LEAVE_ALT = "\x1b[?1049h", "\x1b[?2026l\x1b[0m\x1b[?25h\x1b[?1049l"
+# buttons, wheel and movement with a button held, SGR form
+MOUSE_ON, MOUSE_OFF = "\x1b[?1002h\x1b[?1006h", "\x1b[?1006l\x1b[?1002l"
+# 2026: the terminal shows a frame only once it is whole, so scrolling does not flicker
+SYNC_ON, SYNC_OFF = "\x1b[?2026h", "\x1b[?2026l"
+CLEAR = SYNC_ON + "\x1b[H"  # each row then erases itself; nothing ever clears the scrollback
 SCROLL_KEYS = ("pageup", "pagedown", "home", "end", "wheelup", "wheeldown")
 # what follows ESC in virtual terminal input
 SEQUENCES = {"[A": "up", "[B": "down", "[C": "right", "[D": "left", "[H": "home", "[F": "end", "[1~": "home",
              "[7~": "home", "[4~": "end", "[8~": "end", "[5~": "pageup", "[6~": "pagedown", "OA": "up",
              "OB": "down", "OC": "right", "OD": "left", "OH": "home", "OF": "end"}
+# sequences of keys that do nothing here (Ins, Del, F1-F12, modified arrows, Shift+Tab), unlike reports
+OTHER_KEYS = re.compile(r"O.|\[Z|\[[0-9;]*~|\[1;[0-9]+[A-DFHPQS]|\[1;[2-8]R")
 ENLARGE = "Please enlarge the window"
 
 
@@ -90,7 +96,9 @@ def _is_windows() -> bool:
 
 
 def _read_key(getwch=None, waiting=None) -> str:
-    """One key press: an arrow, home, end, pageup, pagedown, the wheel, enter or the lowercased character.
+    """One key press: an arrow, home, end, pageup, pagedown, the wheel, enter, esc or the lowercased
+    character, or a left button report "press;x;y", "drag;x;y" or "release;x;y" (1-based cells).
+    "other" is a key with no use here; "" is input that is no key press.
     `waiting` tells a lone Esc from the start of a terminal sequence."""
     if getwch is None:
         import msvcrt
@@ -98,30 +106,38 @@ def _read_key(getwch=None, waiting=None) -> str:
     ch = getwch()
     if ch in ("\x00", "\xe0"):  # arrows and other special keys arrive as two characters
         return {"H": "up", "P": "down", "K": "left", "M": "right", "G": "home", "O": "end",
-                "I": "pageup", "Q": "pagedown"}.get(getwch(), "")
+                "I": "pageup", "Q": "pagedown"}.get(getwch(), "other")
     if ch == "\x03":
         raise KeyboardInterrupt
     if ch == "\x1a":
         raise EOFError
-    if ch == "\x1b":  # Esc goes back, like q
-        return _sequence(getwch) if waiting and waiting() else "q"
+    if ch == "\x1b":  # where q goes back, so does Esc
+        return _sequence(getwch) if waiting and waiting() else "esc"
     return "enter" if ch == "\r" else ch.lower()
 
 
 def _sequence(getwch) -> str:
-    """The key of one terminal sequence, read to its last character; "" for one that means nothing here."""
+    """The key of one terminal sequence, read to its last character."""
     seen = getwch()
     if seen not in ("[", "O"):
-        return ""  # Alt and a key: not Esc, so it must not leave
+        return "other"  # Alt and a key: not Esc, so it must not leave
     while len(seen) < 32:
         seen += getwch()
         if "@" <= seen[-1] <= "~":
             break
     if not seen.startswith("[<"):
-        return SEQUENCES.get(seen, "")
-    button = seen[2:].split(";")[0]  # a mouse report: 64 up, 65 down, plus 4, 8, 16 for Shift, Alt, Ctrl
-    wheel = int(button) & ~28 if button.isdigit() and seen.endswith("M") else 0
-    return {64: "wheelup", 65: "wheeldown"}.get(wheel, "")
+        return SEQUENCES.get(seen) or ("other" if OTHER_KEYS.fullmatch(seen) else "")
+    report = re.fullmatch(r"\[<([0-9]+);([0-9]+);([0-9]+)([Mm])", seen)
+    if not report:
+        return ""
+    button, x, y = (int(n) for n in report.groups()[:3])
+    base, down = button & ~28, report[4] == "M"  # 4, 8, 16 are Shift, Alt, Ctrl; 32 is movement
+    if down and base in (64, 65):
+        return "wheelup" if base == 64 else "wheeldown"
+    # a press with a modifier is the terminal's own; midway one must not leave a drag stuck
+    kind = ("press" if down and button == 0 else "drag" if down and base == 32
+            else "release" if not down and base == 0 else "")
+    return kind and f"{kind};{x};{y}"
 
 
 def _vt_input() -> Callable[[], None] | None:
@@ -171,7 +187,10 @@ def _poll_key() -> str:
     import msvcrt
     try:
         return _read_key() if msvcrt.kbhit() else ""
-    except (EOFError, KeyboardInterrupt):  # Ctrl+Z is no key of the run screen, and must not end its thread
+    except EOFError:  # Ctrl+Z is no key of the run screen, and must not end its thread
+        return ""
+    except KeyboardInterrupt:  # Ctrl+C read as a key: handled as the signal is
+        signal.raise_signal(signal.SIGINT)
         return ""
 
 
@@ -181,6 +200,50 @@ def _flush_keys() -> None:
         import msvcrt
         while msvcrt.kbhit():
             msvcrt.getwch()
+
+
+def _to_clipboard(text: str) -> bool:
+    """Put the text on the Windows clipboard; False when it could not be written."""
+    if not _is_windows():
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+        user, kernel = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+        for function, result, arguments in (  # handles are pointers: undeclared, 64 bits are cut to 32
+                (user.OpenClipboard, w.BOOL, [w.HWND]), (user.EmptyClipboard, w.BOOL, []),
+                (user.SetClipboardData, w.HANDLE, [w.UINT, w.HANDLE]), (user.CloseClipboard, w.BOOL, []),
+                (kernel.GlobalAlloc, w.HGLOBAL, [w.UINT, ctypes.c_size_t]),
+                (kernel.GlobalLock, w.LPVOID, [w.HGLOBAL]), (kernel.GlobalUnlock, w.BOOL, [w.HGLOBAL]),
+                (kernel.GlobalFree, w.HGLOBAL, [w.HGLOBAL])):
+            function.restype, function.argtypes = result, arguments
+        data = (text.replace("\n", "\r\n") + "\0").encode("utf-16-le", errors="replace")
+        memory = kernel.GlobalAlloc(2, len(data))  # GMEM_MOVEABLE, as the clipboard requires
+        if not memory:
+            return False
+        try:
+            where = kernel.GlobalLock(memory)
+            if not where:
+                return False
+            ctypes.memmove(where, data, len(data))
+            kernel.GlobalUnlock(memory)
+            for _ in range(5):  # another program may hold it for a moment
+                if user.OpenClipboard(None):
+                    break
+                time.sleep(0.02)
+            else:
+                return False
+            try:
+                if user.EmptyClipboard() and user.SetClipboardData(13, memory):  # 13: CF_UNICODETEXT
+                    memory = None  # the clipboard owns it now
+            finally:
+                user.CloseClipboard()
+            return memory is None
+        finally:
+            if memory:
+                kernel.GlobalFree(memory)
+    except (AttributeError, OSError):
+        return False
 
 
 @dataclass
@@ -201,6 +264,7 @@ class Io:
     encoding: Callable[[], str] = lambda: sys.stdout.encoding or "ascii"
     poll: Callable[[], str] = _poll_key  # keys pressed while a run is going
     vt_input: Callable[[], Callable[[], None] | None] = _vt_input
+    copy: Callable[[str], bool] = _to_clipboard  # whether the clipboard took it
 
 
 # ---- live progress ----
@@ -370,7 +434,7 @@ class Board:
             return True
         if key == "v":
             self.verbose = not self.verbose
-        elif key == "q" and self.verbose:
+        elif key in ("q", "esc") and self.verbose:
             self.verbose = False
         else:
             return False
@@ -378,23 +442,33 @@ class Board:
 
     def wait(self) -> None:
         """The finished screen stays until Enter or q."""
-        self.io.flush()
+        if not self.screen.pointer:  # a drag under way must still get its release
+            self.io.flush()
+            self.screen.stale = False
         size = None
         while True:
             if size != (size := (self.io.width(), self.io.height())):
                 self.draw()
             while not self.io.pending():
-                self.io.nap(0.05)
+                self.screen._idle()
+                self.io.nap(0.015)
                 if size != (self.io.width(), self.io.height()):
                     break
             else:
-                key = self.io.key()
-                if key == "enter" or (not self.key(key) and key == "q"):  # Enter leaves even when scrolled up
+                try:
+                    key = self.io.key()
+                except KeyboardInterrupt:
+                    if not self.screen._interrupt():
+                        raise
+                    continue
+                # Enter leaves even when scrolled up, but with a highlight it only clears
+                if (key == "enter" and not self.screen.mark) or (not self.key(key) and key in ("q", "esc")):
                     return
                 self.draw()
 
     def ask(self, question: str) -> bool:
         self.status, self.verbose, self.screen.top = question, False, None
+        self.screen._unmark()  # a question is never hidden behind a frozen frame
         self.io.flush()
         self.draw()
         while True:
@@ -477,6 +551,7 @@ class LiveRun(Progress):
 
     def start(self) -> None:
         self._t0 = self._clock()  # the preflight is not part of the run's time
+        self.board.screen.stale = True  # nothing was read since the frame a queued press was aimed at
         super().start()
 
     def _count(self, f) -> None:
@@ -509,11 +584,13 @@ class LiveRun(Progress):
 
     def _ticker(self) -> None:
         waited, stopping = 0.0, False
-        step = min(0.03, self._tick)  # short, so the wheel is followed as it turns
+        step = min(0.015, self._tick)  # short, so the wheel is followed as it turns
         while not self._halt.wait(step):
             waited += step
             with self._lock:
                 changed = self._keys()
+                if stopping != self.control.stop.is_set():
+                    self.board.screen._unmark()  # "STOPPING..." must show
                 if changed or waited >= self._tick or stopping != self.control.stop.is_set():
                     waited, stopping = 0.0, self.control.stop.is_set()
                     self.refresh()
@@ -524,12 +601,15 @@ class LiveRun(Progress):
         changed = False
         for _ in range(100):
             if not (key := self.board.io.poll()):
+                self.board.screen._idle()
                 break
+            note = self.board.screen.copied
             if self.board.screen._swallow(key):
                 self.board.screen._repaint()
                 changed = True
             else:
                 changed = self.board.key(key) or changed
+            changed = changed or note != self.board.screen.copied
         return changed
 
     def stop(self) -> None:
@@ -632,6 +712,33 @@ def _wrapped(line: str, width: int) -> list[str]:
             row, used = "", 0
         row, used = row + c, used + size
     return [*out, row]
+
+
+_PIECE = re.compile(r"\x1b\[[0-9;]*m|.")  # a colour code, or one character
+
+
+@lru_cache(4096)  # a scroll repaints mostly the same rows
+def _marked(row: str, width: int, first: int = 0, end: int = 0) -> tuple[str, str]:
+    """A screen row cut to `width` cells, with cells first..end (end excluded) in reverse video, and the
+    printable text of those cells. Painting and copying share it, so what is lit is what is copied."""
+    painted, text, used, lit, full = [], [], 0, False, False
+    for piece in _PIECE.findall(row):
+        if len(piece) > 1:
+            painted += [piece, "\x1b[7m"] if lit else [piece]  # a reset in the row must not end the highlight
+            continue
+        size = views.cells(piece)
+        full = full or used + size > width
+        if full:
+            continue
+        on = first < end and used < end and used + size > first if size else lit  # a mark goes with its base
+        if on != lit:
+            painted.append("\x1b[7m" if on else "\x1b[27m")
+            lit = on
+        painted.append(piece)
+        if on and piece.isprintable():
+            text.append(piece)
+        used += size
+    return "".join(painted) + ("\x1b[27m" if lit else ""), "".join(text)
 
 
 def _cut_name(item: str, excess: int, dots: str) -> str:
@@ -1187,6 +1294,16 @@ class _Screen:
         self.dialog: list[str] = []  # the open dialog's latest message; never part of the transcript
         self.top = None  # first row shown; None: the end, which follows new output
         self.total, self.room = 0, 1  # rows of the last frame and how many of them the window showed
+        # selecting: the rows last painted and the first one shown; `mark` is [start, end] of (row, cell)
+        self.rows: list[str] = []
+        self.at = 0
+        self.mark = self.held = None  # held: the window size at the press
+        self.pointer = None  # (x, y) while the button is down
+        self.due = None  # when the next edge scroll happens
+        self.copied = ""  # said on the spare row
+        self.wheeled = float("-inf")  # when the last wheel report was read
+        self.interrupted = False  # Ctrl+C asked for the highlight and no reader has taken it yet
+        self.stale = True  # no look for input yet: a waiting press was aimed at another frame
         self.live: list[str] = []
         self.anchor = None  # a row of `live` that following the end must not scroll above
         self.follow = None  # the first row shown while following; None: the last rows
@@ -1231,13 +1348,30 @@ class _Screen:
 
     def _swallow(self, key: str) -> bool:
         """Whether the key only moved the view. Scrolled up, Enter returns to the end: nothing is chosen
-        unseen."""
+        unseen. The mouse selects, and any key but the wheel clears the selection."""
+        copied = self._copy_asked()
+        if key.startswith(("press;", "drag;", "release;")):
+            self._drag(key)
+            return True
+        if copied and key in ("esc", "enter", "other"):
+            return True  # typed behind the Ctrl+C, so still meant for the highlight
+        if key and key not in ("wheelup", "wheeldown"):
+            if self.mark:
+                self._unmark()
+                if key in ("esc", "enter", "other"):
+                    return True
+            self.copied = ""
         if key in SCROLL_KEYS:
             last = max(self.total - self.room, 0)
             follow = last if self.follow is None else min(self.follow, last)
             at = follow if self.top is None else min(self.top, last)
             page = max(self.room - 1, 1)
-            step = {"pageup": -page, "pagedown": page, "wheelup": -3, "wheeldown": 3}
+            notch = 3
+            if key.startswith("wheel"):
+                # shortcut: a fast-spun mouse wheel moves 1 row a notch too, as a touchpad stream does
+                now = self.io.clock()
+                notch, self.wheeled = 3 if now - self.wheeled >= 0.1 else 1, now
+            step = {"pageup": -page, "pagedown": page, "wheelup": -notch, "wheeldown": notch}
             new = max(0, min({"home": 0, "end": follow}.get(key, at + step.get(key, 0)), last))
             # back at the live end: reached, or passed on the way down
             self.top = None if new == follow or (step.get(key, 0) > 0 and at < follow < new) else new
@@ -1246,6 +1380,91 @@ class _Screen:
         else:
             return False
         return True
+
+    def _unmark(self) -> None:
+        self.mark = self.pointer = self.due = None
+        self.copied, self.interrupted = "", False
+
+    def _interrupt(self) -> bool:
+        """Ctrl+C: with a highlight it asks for a copy and is used up. It only sets a flag, since a signal
+        may land in the middle of a paint."""
+        mark = self.mark
+        if not mark or mark[1] is None or self.interrupted:
+            return False
+        self.interrupted = True
+        return True
+
+    def _copy_asked(self) -> bool:
+        """Copy and clear the highlight if Ctrl+C asked for it."""
+        if not self.interrupted:
+            return False
+        if self.mark and self.mark[1] is not None:
+            self._copy()
+            note = self.copied
+            self._unmark()
+            self.copied = note
+        self.interrupted = False
+        return True
+
+    def _point(self, x: int, y: int) -> tuple[int, int]:
+        """The (row, cell) of `rows` under a terminal cell; the spare row counts as the last one shown."""
+        return self.at + max(min(y, self.room), 1) - 1, max(x - 1, 0)
+
+    def _span(self, row: int) -> tuple[int, int]:
+        """The cells of one row that are selected, end excluded."""
+        if not self.mark or self.mark[1] is None:
+            return 0, 0
+        (a, x), (b, y) = sorted(self.mark)
+        if not a <= row <= b:
+            return 0, 0
+        return x if row == a else 0, y + 1 if row == b else self.size[0]
+
+    def _drag(self, key: str) -> None:
+        kind, x, y = key.split(";")
+        x, y = int(x), int(y)
+        if kind == "press":
+            if not self.stale:
+                self._unmark()
+                self.mark, self.pointer, self.held = [self._point(x, y), None], (x, y), self.size
+            return
+        if self.pointer is None:
+            return
+        if y != self.pointer[1]:  # only arriving at an edge arms it: moving along the top row does not
+            self.due = self.io.clock() + 0.3 if y == 1 or y >= self.size[1] else None
+        self.pointer = x, y
+        point = self._point(x, y)
+        if self.mark[1] or point != self.mark[0]:
+            self.mark[1] = point
+        if kind == "release":
+            self.pointer = self.due = None
+            if self.mark[1] is None:
+                self._unmark()  # a click
+
+    def _copy(self) -> None:
+        (a, _), (b, _) = sorted(self.mark)
+        lines = [_marked(self.rows[r], self.size[0], *self._span(r))[1].rstrip()
+                 for r in range(a, min(b + 1, len(self.rows)))]
+        text = "\n".join(lines)
+        if not text.strip():
+            self.copied = "Nothing to copy"
+        elif self.io.copy(text):
+            count, n = sum(map(len, lines)), len(lines)
+            self.copied = f"Copied {count} character{'s' * (count != 1)}, {n} line{'s' * (n != 1)}"
+        else:
+            self.copied = "Could not copy: the clipboard is not available"
+
+    def _idle(self) -> None:
+        """A reader found no input waiting: a press from now on is aimed at this frame, and a pointer
+        resting at an edge scrolls."""
+        self.stale = False
+        if self._copy_asked():
+            self._repaint()
+        if self.due is None or self.io.clock() < self.due:
+            return
+        new = self.at - 1 if self.pointer[1] == 1 else self.at + 1
+        if 0 <= new <= self.total - self.room:
+            self.top, self.due = new, self.io.clock() + 0.05
+            self._repaint()
 
     def _rows_of(self, rows, width: int) -> list[str]:
         """(text, dimmed tail, bold) as terminal rows. A tail of None bold is wrapped, the rest is cut."""
@@ -1276,20 +1495,29 @@ class _Screen:
         only, for the plea for a larger window."""
         width, height = self.size
         rows = ([] if alone else [row for block in self.blocks for row in block(width)]) + live
-        self.live, self.anchor, self.total = live, anchor, len(rows)
+        self.live, self.anchor = live, anchor
+        if self.mark and (alone or self.size != self.held):
+            self._unmark()  # a resize moves the text
         self.room = max(height - 1, 1)
+        if not self.mark:  # with a selection the old frame stands still, whatever a run has added
+            self.rows, self.total = rows, len(rows)
+            self.follow = None if anchor is None else len(rows) - len(live) + anchor
         last = max(self.total - self.room, 0)
-        self.follow = None if anchor is None else len(rows) - len(live) + anchor
         follow = last if self.follow is None else min(self.follow, last)
         if self.top is not None:
             self.top = min(self.top, last)
             if self.top == follow:
                 self.top = None
-        at = follow if self.top is None else self.top
+        at = self.at = follow if self.top is None else self.top
+        if self.pointer and self.mark[1]:
+            self.mark[1] = self._point(*self.pointer)  # scrolling under a held button extends it
         out = "" if self.entered else ENTER_ALT
         first, self.entered = not self.entered, True  # before the write: a failed one is still undone
-        out += CLEAR + "".join(f"\x1b[2K{row}\n" for row in rows[at:at + self.room]) + "\x1b[J"
-        self.out.write(out)
+        out += CLEAR + "".join(f"\x1b[2K{_marked(self.rows[r], width, *self._span(r))[0]}\n"
+                               for r in range(at, min(at + self.room, len(self.rows)))) + "\x1b[J"
+        if self.copied:  # the spare row, so no text moves
+            out += f"\x1b[{height};1H\x1b[2K{self.copied[:max(width - 1, 0)]}"
+        self.out.write(out + SYNC_OFF)
         self.out.flush()
         if first:
             self._mouse(True)
@@ -1325,6 +1553,7 @@ class _Screen:
         write. Typed menus are printed and the terminal scrolls; `head` says whether with the logo."""
         self.size = self._size()
         width, height = self.size
+        self.stale = True
         if self.notice:
             # before the footer's last lines: an added row could make the menu not fit
             at = -3 if head else -1
@@ -1391,6 +1620,7 @@ class _Screen:
     def _ask(self, prompt: str) -> str:
         if self.arrows:
             self.top = None
+            self._unmark()
             self._draw([], top=self._top(self.status), text=self.fresh)
             self._mouse(False)  # a typed line must not receive the mouse
         try:
@@ -1418,10 +1648,16 @@ class _Screen:
             while not self.io.pending():
                 if self._size() != self.size:
                     return "resize"
-                self.io.nap(0.1)
-            key = self.io.key()
+                self._idle()
+                self.io.nap(0.015)
+            try:
+                key = self.io.key()
+            except KeyboardInterrupt:
+                if not self._interrupt():
+                    raise
+                continue
             if self.too_small or not self._swallow(key):
-                return key
+                return "q" if key == "esc" else key
             self._repaint()
 
     # -- choosing --
@@ -1996,6 +2232,8 @@ class _Screen:
         handler = []
 
         def on_interrupt(*_):  # once: stop; twice: stop waiting; then as usual
+            if self._interrupt():
+                return
             control = live.control
             if not control.stop.is_set():
                 control.stop.set()
@@ -2287,6 +2525,7 @@ class _Screen:
     def _finish(self) -> None:
         """A main menu action is over: if it said or showed anything, it joins the transcript with the
         start screen it was chosen on; if not, nothing is added."""
+        self._unmark()  # a failed action gets here with no key pressed
         shown = self.board is not None and self.board.shown
         if self.brief:  # the live start screen follows: only the message is kept
             self._keep([*self._said(self.fresh), ("", "", False)])
@@ -2304,13 +2543,25 @@ class _Screen:
 
 def run_screen(io: Io, *, fetch, make_target, sleep) -> int:
     screen = _Screen(io, fetch, make_target, sleep)
+    previous = signal.getsignal(signal.SIGINT)
+    handled = screen.arrows and callable(previous)
+
+    def on_interrupt(signum, frame):  # with a highlight, Ctrl+C copies it
+        if not screen._interrupt():
+            previous(signum, frame)
+    if handled:
+        signal.signal(signal.SIGINT, on_interrupt)
     try:
         screen.show()
     except (EOFError, KeyboardInterrupt):  # Ctrl+Z Enter / Ctrl+C: leave, never loop
         if not screen.arrows:
             print()
     finally:
-        screen.close()  # on every way out, errors included
+        try:
+            screen.close()  # on every way out, errors included
+        finally:
+            if handled:
+                signal.signal(signal.SIGINT, previous)
     if not screen.arrows:  # leaving the alternate screen prints nothing else
         print("Bye.")
     return 0
