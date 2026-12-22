@@ -419,7 +419,7 @@ def test_the_screen(capsys, tmp_path, monkeypatch):
                    "› 1  Run an evaluation     chosen model · rough duration · asks first\n"
                    "  2  Compare two reports   before / after\n"
                    "  3  Open the dashboard    latest run\n"
-                   "  4  Probes                tools, memory, sessions · no model · O4 to O7\n"
+                   "  4  Probes                tools, memory, sessions · no model · O4 to O8\n"
                    "  5  Help\n"
                    "  6  Quit\n"
                    "\n"

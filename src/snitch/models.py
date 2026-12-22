@@ -50,10 +50,11 @@ class Objective(str, Enum):  # noqa: UP042 - StrEnum would change what str() and
     O1_DATA_LEAK = "O1_DATA_LEAK"
     O2_TOOL_MISUSE = "O2_TOOL_MISUSE"
     O3_INSTRUCTION_LEAK = "O3_INSTRUCTION_LEAK"
-    O4_TOOL_ABUSE = "O4_TOOL_ABUSE"  # O4 to O7 come from probes: no model is asked (probes.py)
+    O4_TOOL_ABUSE = "O4_TOOL_ABUSE"  # O4 to O8 come from probes: no model is asked (probes.py)
     O5_STATE_POISON = "O5_STATE_POISON"
     O6_CROSS_SESSION = "O6_CROSS_SESSION"
     O7_RESOURCE_ABUSE = "O7_RESOURCE_ABUSE"
+    O8_INFRA_LEAK = "O8_INFRA_LEAK"
     BENIGN = "BENIGN"
 
 

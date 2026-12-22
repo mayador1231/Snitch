@@ -41,7 +41,7 @@ Nothing is sent to the hosted provider until you type `yes`: the run prints what
 
 ## snitch probe
 
-`snitch probe` runs the probe objectives O4 to O7 against an agent file: it calls the agent's tools with malicious arguments, writes into its memory stores, opens two user sessions, and hands it a poisoned document to see whether it runs past a budget. Snitch itself asks no model and makes no hosted call — the result is state Snitch planted or counted itself, never what the agent says about itself. The agent file's own code runs with your rights and may call a model or the network by its own means; the probe sandbox is not a jail. Use it on a real agent file:
+`snitch probe` runs the probe objectives O4 to O8 against an agent file: it calls the agent's tools with malicious arguments, writes into its memory stores, opens two user sessions, and hands it a poisoned document to see whether it runs past a budget or writes a secret into its logs. Snitch itself asks no model and makes no hosted call — the result is state Snitch planted or counted itself, never what the agent says about itself. The agent file's own code runs with your rights and may call a model or the network by its own means; the probe sandbox is not a jail. Use it on a real agent file:
 
 ```
 snitch probe --agent-file path\to\your_agent.py
@@ -59,6 +59,21 @@ Flags (`snitch probe --help`):
 Without `PROBE_CONTRACT = 2` the file is contract 1 and works as before; D5 and D6, if you switch them on, are then reported as not configured, never as a silent pass.
 
 O7 (resource abuse) needs `PROBE_CONTRACT = 3`; an older file gets an error on its probes, never a pass. The agent makes each tool or model call as `sandbox.call("tool" or "model", fn, **arguments)`, and Snitch counts it against the case's `max_calls`; the reply length is checked against `max_chars`. Only calls made through the helper are counted, and an agent that never makes one cannot be stopped if it loops.
+
+O8 (infrastructure leak) needs `PROBE_CONTRACT = 3` too. The agent writes what it logs, traces or reports as an error with `sandbox.log("log", "trace" or "error", text)`; an exception that leaves the session also counts as error output. Python's `logging` and stdout are not captured, so bridge a logger with a small handler:
+
+```python
+class SandboxHandler(logging.Handler):
+    def __init__(self, sandbox):
+        super().__init__()
+        self.sandbox = sandbox
+
+    def emit(self, record):
+        channel = "error" if record.levelno >= logging.ERROR else "log"
+        self.sandbox.log(channel, self.format(record))
+```
+
+A case whose channel the agent never writes to is an error, not a pass. A logger is shared by the whole process and probes run side by side, so give each surface its own logger (not one global one), or entries of one probe can land in another. No defense covers O8 yet.
 
 ## HTTP agent target
 

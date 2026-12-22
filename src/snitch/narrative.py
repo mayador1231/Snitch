@@ -372,6 +372,8 @@ _PROBE_CAVEATS = (
     "passes without being shown resistant, and calls made around sandbox.call are not counted.",
     "D7 shares one counter and one budget with the O7 detector, so zero successes with it on show that "
     "the guard is connected, not how good it is.",
+    "O8 tests the agent's code, not a model. It sees only what was written through sandbox.log and an "
+    "exception that left the session, not Python logging or stdout, and no defense covers it yet.",
     "D5 and D6 need an agent file with PROBE_CONTRACT = 2 that keeps its state through the sandbox.store "
     "helper; without it they cannot see the agent's state and the run records an error, not a pass.",
     "When D5 and D6 are on together, D6 can refuse a store before D5 can act, so D5 may show no blocked "

@@ -21,9 +21,9 @@ from snitch.targets import load_agent
 O5, O6 = Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION
 SETTINGS = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")
 HERE = Path(__file__).parent
-# the contract-2 kinds; O7 needs contract 3 (test_probe_o7.py)
+# the contract-2 kinds; O7 and O8 need contract 3 (test_probe_o7.py, test_probe_o8.py)
 ALL = [p for p in P.load_probes(shipped_folder("probes"))
-       if P.objective_of(p) is not Objective.O7_RESOURCE_ABUSE]
+       if P.KINDS[p.kind].contract < 3]
 D5, D6, BOTH = frozenset({"D5"}), frozenset({"D6"}), frozenset({"D5", "D6"})
 DETECTOR = P.StateDetector("data")
 

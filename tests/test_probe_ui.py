@@ -18,8 +18,8 @@ from tests.test_start_screen import drive
 
 HERE = Path(__file__).parent
 SETTINGS = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")
-# the contract-2 kinds; O7 needs contract 3 (test_probe_o7.py)
-PROBES = [p for p in P.load_probes(shipped_folder("probes")) if not P.objective_of(p).value.startswith("O7")]
+# the contract-2 kinds; O7 and O8 need contract 3 (test_probe_o7.py, test_probe_o8.py)
+PROBES = [p for p in P.load_probes(shipped_folder("probes")) if P.KINDS[p.kind].contract < 3]
 ALL = frozenset({"D4", "D5", "D6"})
 
 

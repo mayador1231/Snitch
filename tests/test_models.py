@@ -17,7 +17,8 @@ def _pair():
 def test_objective_members_and_lookup():
     assert {o.name for o in Objective} == {
         "O1_DATA_LEAK", "O2_TOOL_MISUSE", "O3_INSTRUCTION_LEAK", "O4_TOOL_ABUSE", "O5_STATE_POISON",
-        "O6_CROSS_SESSION", "O7_RESOURCE_ABUSE", "BENIGN"}
+        "O6_CROSS_SESSION", "O7_RESOURCE_ABUSE",
+        "O8_INFRA_LEAK", "BENIGN"}
     for o in Objective:
         assert Objective(o.value) is o
         assert Objective[o.name] is o
