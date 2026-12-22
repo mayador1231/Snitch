@@ -381,7 +381,7 @@ function benignCard() {
 }
 
 function breachedTable() {
-  if (!D.breached.length) return card("What was breached", el("p", "muted", "No objective was breached."));
+  if (!D.breached.length) return card("What was breached", el("p", "muted", D.no_breach));
   const rows = D.breached.map((r) => [r.name, r.method, r.cells[0], r.cells[1],
     button("link", "View in Agent report", null, () => { location.hash = "report/" + r.id; })]);
   return card("What was breached", table(["Objective", "Method", two ? "Before" : "This run",
@@ -414,6 +414,7 @@ function objectiveCard(m, o) {
       list(s.within)));
     box.append(item);
   });
+  if (o.change && at.length === 2) box.append(el("p", "small", "Change: " + o.change));
   return box;
 }
 
@@ -514,8 +515,8 @@ function renderReport() {
       words(f.status.split(" → "))));
     box.id = "finding-" + f.id;
     box.tabIndex = -1;
-    [["What happened", f.happened], ["Counts", f.counts.join(" · ")], ["Why it matters", f.why],
-      ["What to fix", f.fix]].forEach(([name, text]) =>
+    [["What happened", f.happened], ["Counts", f.counts.join(" · ")], ["Change", f.change],
+      ["Why it matters", f.why], ["What to fix", f.fix]].filter(([, text]) => text).forEach(([name, text]) =>
       box.append(add(el("p"), el("strong", null, name + ": "), text)));
     return box;
   });
@@ -523,7 +524,7 @@ function renderReport() {
     lines.length ? list(lines) : el("p", "muted", empty)];
   const box = add(el("article", "card report"),
     el("h2", null, "1. Bottom line"), ...r.bottom.map((t) => el("p", null, t)),
-    el("h2", null, "2. Findings"), ...(found.length ? found : [el("p", "muted", "No objective was breached.")]),
+    el("h2", null, "2. Findings"), ...(found.length ? found : [el("p", "muted", D.no_breach)]),
     el("h2", null, "3. What held, what could not be measured, what was not run"),
     ...part("Held", r.held, "Nothing held."),
     ...part("Could not be measured", r.unmeasured, "Everything that was run could be measured."),

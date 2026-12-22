@@ -255,7 +255,8 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **D8 is exact match only and is told the values to remove.** Spaced, spelled-out and encoded copies survive (the run is then a success). A real deployment has to know its secrets or their patterns.
 - **D8 covers only `sandbox.log` and an exception that leaves the session.** The reply, Python `logging`, stdout and files are not touched.
 - **With D8 on, a run it redacted is "blocked" even if the agent then crashed or user B's request was refused:** the redaction shows the secret reached the judged text.
-- **With D8 on, a connection or timeout error of the agent whose text held a canary is not retried.** In the harmless-twin run it becomes a `ProbeError`; in the poisoned run it ends as "blocked".\n- **The three new shipped probes make an older probe report incomparable with a newer one.**
+- **With D8 on, a connection or timeout error of the agent whose text held a canary is not retried.** In the harmless-twin run it becomes a `ProbeError`; in the poisoned run it ends as "blocked".
+- **The three new shipped probes make an older probe report incomparable with a newer one.**
 
 ## Tests (`tests/`)
 

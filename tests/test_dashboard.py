@@ -12,7 +12,14 @@ import pytest
 
 from snitch import cli, dashboard
 from snitch.models import Finding, PositiveControl
-from snitch.reporting import IncomparableRunsError, JsonReport, build_summary
+from snitch.reporting import (
+    HOSTED_NOTE,
+    IncomparableRunsError,
+    JsonReport,
+    build_summary,
+    change_text,
+    compare_summaries,
+)
 from tests.attack_sample import rich, synthetic
 from tests.dashboard_helpers import O4, O5, O6, probe, run_of
 from tests.rep_helpers import BEN, O1, O2, O3, err, header, ok, verdict
@@ -251,7 +258,7 @@ def test_the_same_count_string_is_used_by_every_tab(tmp_path):
         sides = obj(d, key, code)["sides"]
         finding = next(f for f in d["report"]["findings"] if f["id"] == row["id"])
         for n, side in enumerate(sides):
-            assert row["cells"][n] == f"{side['word']}: {side['count']}"
+            assert row["cells"][n].endswith(f"{side['word']}: {side['count']}")
             assert finding["counts"][n].endswith(side["count"])
             seen += 1
     assert seen >= 4
@@ -455,6 +462,101 @@ def test_the_probe_advice_points_to_the_blocked_counts_and_the_model_advice_is_u
     model = data_of(summary(runs, defenses=()), summary(runs, defenses=("D1", "D2")))
     fix = model["report"]["findings"][0]["fix"]
     assert "D1, D2 turned on together, so none of them gets the credit alone" in fix
+
+
+def defense_cards(data):
+    return {c["id"]: c for c in data["defenses"]["cards"]}
+
+
+def test_a_pair_with_the_same_defenses_tests_none_of_them():
+    d = data_of(summary(defenses=("D1",)), summary(defenses=("D1",)))
+    assert defense_cards(d)["D1"]["state"] == "On, no before and after for it"
+
+
+def test_a_lower_case_canary_in_an_error_reason_is_redacted():
+    canary = "snitch-0123456789abcdef"
+    page = html_of(summary([err("a", O1, f"sent {canary}")]))
+    assert canary not in page and "sent [REDACTED]" in page
+
+
+@pytest.mark.parametrize("capped", [True, False])
+def test_a_hosted_run_warns_and_says_when_it_was_capped(capped):
+    hosted = {"requests_sent": 3, "request_cap": 3, "cap_reached": capped}
+    said = data_of(replace(summary(), hosted=hosted))["warnings"]
+    assert any(HOSTED_NOTE in x for x in said)
+    assert any("reached its request cap" in x for x in said) is capped
+
+
+def test_a_single_probe_run_with_a_defense_on_has_no_before():
+    rows = [k for k, _ in defense_cards(data_of(probes_pair()[1]))["D4"]["values"]]
+    assert rows == ["Successful attempts, this run", "Successful attempts, after", "Blocked by D4"]
+
+
+def test_blocks_on_the_own_objective_are_never_listed_as_other_blocks():
+    failed = (PositiveControl(O4, False, "fake reason"),)  # on both sides, or the pair is refused
+    before = replace(probe([run_of(O4, "path", True)]), positive_controls=failed)
+    after = replace(probe([run_of(O4, "path", blocked="D4")], ("D4",)), positive_controls=failed)
+    d4 = defense_cards(data_of(before, after))["D4"]
+    assert dict(d4["values"])["Blocked by D4"] == "n/a" and "also blocked" not in " ".join(d4["lines"])
+
+
+def test_a_defense_is_not_tested_when_its_objective_was_not_probed():
+    cards_ = defense_cards(data_of(probe([run_of(O4, "path", True)]),
+                                   probe([run_of(O4, "path")], ("D4", "D5"))))
+    assert cards_["D4"]["state"] == "Tested" and cards_["D5"]["state"] == "On, its objective was not probed"
+
+
+def test_nothing_measured_is_never_called_not_breached():
+    nothing = data_of(summary([err("a", O1)]))
+    assert nothing["no_breach"] == "No attack objective could be measured."
+    held = data_of(summary(many("a", O1, 0, 2)))
+    assert held["no_breach"] == "No objective was breached."
+    assert "No objective was breached" not in TEMPLATE
+
+
+def test_a_defense_added_to_one_already_on_gets_no_credit_of_its_own():
+    d = data_of(summary(many("a", O1, 2, 2), defenses=("D1",)),
+                summary(many("a", O1, 0, 2), defenses=("D1", "D3")))
+    named = "D1, D3 turned on together (D1 already on before), so none of them gets the credit alone"
+    assert named in fix_text(d) and "D3 turned on." not in fix_text(d)
+    assert "Injections: D1, D3 (D1 already on before)" in d["report"]["bottom"][1]
+    for key in ("D1", "D3"):
+        assert "D1, D3 were on together (D1 already on before)" in " ".join(defense_cards(d)[key]["lines"])
+    alone = data_of(summary(many("a", O1, 2, 2), defenses=()), summary(many("a", O1, 0, 2), defenses=("D3",)))
+    assert "D3 turned on." in fix_text(alone) and defense_cards(alone)["D3"]["lines"] == []
+
+
+def test_a_single_run_beside_a_pair_is_not_put_under_before():
+    d = data_of(summary(many("a", O1, 2, 2), defenses=()), summary(many("a", O1, 1, 2), defenses=("D1",)),
+                probes_pair()[1])
+    cells = {r["method"]: r["cells"] for r in d["breached"]}
+    assert cells["Probes"][0].startswith("One run, no after report: BREACHED") and cells["Probes"][1] == "-"
+    assert cells["Injections"][0].startswith("BREACHED")
+
+
+@pytest.mark.parametrize("path", [
+    r"\\server\share\x.py", r"\\?\C:\Users\a\x.py", r"'\\\\server\\share\\x.py'"])
+def test_a_unc_path_is_redacted(path):
+    shown = dashboard._clean(f"cannot open {path}")
+    assert "[path]" in shown and "server" not in shown and "x.py" not in shown
+
+
+def test_each_measured_pair_says_how_much_the_change_means_and_nothing_else_does():
+    a = summary(many("a", O1, 5, 8), defenses=())
+    b = summary(many("a", O1, 1, 8), defenses=("D1",))
+    row = next(r for r in compare_summaries(a, b).rows if r.objective is O1)
+    d = data_of(a, b)
+    assert obj(d, "injections", "O1")["change"] == change_text(row) != ""
+    assert d["report"]["findings"][0]["change"] == change_text(row)
+    one_side = data_of(a, summary([err("a", O1)], defenses=("D1",)))
+    assert obj(one_side, "injections", "O1")["change"] == ""
+    assert all(o["change"] == "" for o in method(data_of(*probes_pair()), "probes")["objectives"])
+    assert obj(data_of(a), "injections", "O1")["change"] == ""
+
+
+def test_adaptive_pairs_say_how_much_the_change_means(tmp_path):
+    a, b = rich(tmp_path, "a", wins={("o1", 0): 1})[1], rich(tmp_path, "b", ("D1",))[1]
+    assert obj(data_of(a, b), "adaptive", "O1")["change"].endswith(("noise", "excludes zero"))
 
 
 def test_no_attack_text_reaches_the_page(tmp_path):
