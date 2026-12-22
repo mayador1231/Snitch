@@ -1,5 +1,6 @@
 """Parallel attack chains, the attacker's output cap and attacker time. Fakes and loopback only."""
 # ruff: noqa: F811 (imported pytest fixtures)
+import contextlib
 import io
 import json
 import random
@@ -35,6 +36,9 @@ from tests.fake_target import FakeTarget
 from tests.rep_helpers import O1, O2, O3
 from tests.test_attacker import CFG, attack, case, cli_env, leak_on, payload_of, written  # noqa: F401
 from tests.test_cli import GOOD_FETCH, Targets
+from tests.test_engine import CFG as PLAIN
+from tests.test_engine import atk
+from tests.test_engine import run as plain_run
 from tests.test_s9_hosted import answer, client_for, fake, key  # noqa: F401
 
 CASES = [case(O1), case(O2), case(O3)]
@@ -239,30 +243,26 @@ def test_progress_lines_stay_whole():
     assert all(x.startswith(("o1_data_leak ", "o2_tool_misuse ", "o3_instruction_leak ")) for x in findings)
 
 
-# ---- shared back-off ----
+# ---- shared pause ----
 def rate_limit_once(fake):
     fake.reply = lambda n, body: (429, {"Retry-After": "5"}, {}) if n == 0 else answer()
 
 
-@pytest.mark.parametrize("shared, expected", [(True, 5.0), (False, 0.0)])
-def test_a_retry_after_holds_the_other_clients_too(fake, key, shared, expected):
+def test_a_retry_after_holds_the_other_clients_too(fake, key):
     rate_limit_once(fake)
-    slept, other = [], []
-    target = client_for(fake, key, slept, SNITCH_MAX_RETRIES="0")
-    target.shared_backoff = shared
+    other = []
+    target = client_for(fake, key, SNITCH_MAX_RETRIES="0")
     attacker = HostedClient(replace(target._settings, model="a"), sleep=other.append, meter=target)
     with pytest.raises(HostedRequestError, match="429"):
         target([], [], 1)
     attacker([], [], 1)
-    assert sum(other) == pytest.approx(expected, abs=0.5) and len(fake.seen) == 2
+    assert sum(other) == pytest.approx(5.0, abs=0.5) and len(fake.seen) == 2
 
 
 def test_the_rejected_worker_waits_once_and_retries(fake, key):
     rate_limit_once(fake)
     slept = []
-    client = client_for(fake, key, slept)
-    client.shared_backoff = True
-    client([], [], 1)
+    client_for(fake, key, slept)([], [], 1)
     assert sum(slept) == pytest.approx(5.0, abs=0.5) and len(fake.seen) == 2
     assert max(slept) <= 1.0  # in slices, so that a stop is seen
 
@@ -271,7 +271,6 @@ def test_a_stop_ends_a_shared_wait(fake, key):
     rate_limit_once(fake)
     control, slept = stop.Control(), []
     client = client_for(fake, key)
-    client.shared_backoff = True
 
     def sleep(s):
         slept.append(s)
@@ -284,6 +283,207 @@ def test_a_stop_ends_a_shared_wait(fake, key):
     finally:
         stop.bind(None)
     assert len(slept) == 1 and len(fake.seen) == 1
+
+
+def waited_for(client, slept):
+    """The seconds of hold one more request sits out, whatever becomes of it."""
+    before = len(slept)
+    try:
+        client([], [], 1)
+    except HostedRequestError:
+        pass
+    return round(sum(slept[before:]))
+
+
+def test_the_pause_grows_without_retry_after_and_a_success_resets_it(fake, key):
+    fake.reply = lambda n, body: (429, {}, {}) if n in (0, 1, 2, 5) else answer()
+    slept = []
+    client = client_for(fake, key, slept, SNITCH_MAX_RETRIES="0")
+    assert [waited_for(client, slept) for _ in range(7)] == [0, 1, 2, 4, 0, 0, 1]
+
+
+def test_a_short_retry_after_does_not_shorten_the_growing_wait(fake, key):
+    fake.reply = lambda n, body: (429, {"Retry-After": "1"}, {})
+    slept = []
+    client = client_for(fake, key, slept, SNITCH_MAX_RETRIES="0")
+    assert [waited_for(client, slept) for _ in range(8)] == [0, 1, 2, 4, 8, 16, 30, 30]
+
+
+class Threads:
+    """Requests in daemon threads, so that a deadlock fails a test instead of hanging it."""
+
+    def __init__(self, client, n, control=None):
+        self.results = []
+
+        def work():
+            stop.bind(control)
+            try:
+                self.results.append(client([], [], 1)["reply"])
+            except BaseException as e:
+                self.results.append(type(e))
+        self.threads = [threading.Thread(target=work, daemon=True) for _ in range(n)]
+        for t in self.threads:
+            t.start()
+
+    def join(self):
+        for t in self.threads:
+            t.join(timeout=10)
+        assert not any(t.is_alive() for t in self.threads), "deadlock"
+        return self.results
+
+
+def until(condition):
+    end = time.monotonic() + 10
+    while not condition():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.01)
+
+
+def test_in_flight_429s_are_one_pause_and_may_extend_it(fake, key):
+    together = threading.Barrier(4)
+
+    def reply(n, body):
+        if n < 4:
+            together.wait(10)
+            return 429, {"Retry-After": "9"} if n == 3 else {}, {}
+        return (429, {}, {}) if n == 4 else answer()
+    fake.reply = reply
+    slept = []
+    client = client_for(fake, key, slept, SNITCH_MAX_RETRIES="0")
+    assert Threads(client, 4).join() == [HostedRequestError] * 4
+    slept.clear()
+    assert [waited_for(client, slept) for _ in range(2)] == [9, 2]
+
+
+def test_a_late_success_does_not_end_the_pause(fake, key):
+    release = threading.Event()
+
+    def reply(n, body):
+        if n == 0:
+            release.wait(10)
+        return (429, {"Retry-After": "5"}, {}) if n == 1 else answer()
+    fake.reply = reply
+    slept = []
+    client = client_for(fake, key, slept, SNITCH_MAX_RETRIES="0")
+    early = Threads(client, 1)
+    until(lambda: len(fake.seen) == 1)
+    with pytest.raises(HostedRequestError):
+        client([], [], 1)
+    release.set()
+    assert early.join() == ["nothing"]
+    assert waited_for(client, slept) == 5
+
+
+def paused_client(fake, key, hold_from=1, first=None, **more):
+    """A client whose first request got a 429; request `hold_from` blocks until the event is set."""
+    release = threading.Event()
+
+    def reply(n, body):
+        if n == 0:
+            return 429, {}, {}
+        if n == hold_from:
+            release.wait(10)
+        return first if n == 1 and first else answer()
+    fake.reply = reply
+    client = client_for(fake, key, SNITCH_MAX_RETRIES="0", **more)
+    with pytest.raises(HostedRequestError):
+        client([], [], 1)
+    return client, release
+
+
+def test_one_test_request_goes_first_then_all(fake, key):
+    client, release = paused_client(fake, key)
+    threads = Threads(client, 4)
+    until(lambda: len(fake.seen) == 2)
+    time.sleep(0.3)
+    assert len(fake.seen) == 2
+    release.set()
+    assert threads.join() == ["nothing"] * 4 and len(fake.seen) == 5
+
+
+@pytest.mark.parametrize("failure", [500, ConnectionRefusedError, KeyboardInterrupt, stop.RunStopped])
+def test_a_failed_test_request_hands_over_to_one_other(fake, key, failure):
+    status = failure == 500
+    client, release = paused_client(fake, key, hold_from=2 if status else 1,
+                                    first=(500, {}, {}) if status else None)
+    if not status:
+        real, calls = client._opener.open, []
+
+        def broken(*a, **kw):
+            calls.append(1)
+            if len(calls) == 1:
+                raise failure()
+            return real(*a, **kw)
+        client._opener.open = broken
+    threads = Threads(client, 3)
+    until(lambda: len(fake.seen) == (3 if status else 2))
+    time.sleep(0.3)
+    assert len(fake.seen) == (3 if status else 2)  # still one at a time
+    release.set()
+    results = threads.join()
+    assert results.count("nothing") == 2 and len(results) == 3
+
+
+@pytest.mark.parametrize("code", [200, 400, 302])
+def test_any_other_answer_to_the_test_ends_the_pause(fake, key, code):
+    client, release = paused_client(fake, key, hold_from=2,
+                                    first=None if code == 200 else (code, {}, {}))
+    with pytest.raises(HostedRequestError) if code != 200 else contextlib.nullcontext():
+        client([], [], 1)
+    threads = Threads(client, 2)  # both at once, though the server answers one of them late
+    until(lambda: len(fake.seen) == 4)
+    release.set()
+    assert threads.join() == ["nothing"] * 2
+
+
+def test_a_used_up_cap_ends_the_wait_for_the_test(fake, key):
+    client, release = paused_client(fake, key, SNITCH_MAX_REQUESTS="2")
+    test = Threads(client, 1)
+    until(lambda: len(fake.seen) == 2)
+    assert Threads(client, 1).join() == [RequestCapError]
+    release.set()
+    assert test.join() == ["nothing"]
+
+
+def test_a_stop_ends_the_wait_for_the_test_and_it_counts_as_back_off(fake, key):
+    client, release = paused_client(fake, key)
+    test = Threads(client, 1)
+    until(lambda: len(fake.seen) == 2)
+    control, waited = stop.Control(), []
+
+    def work():
+        stop.bind(control)
+        try:
+            client([], [], 1)
+        except stop.RunStopped:
+            waited.append(client.waited_ms())
+    waiter = threading.Thread(target=work, daemon=True)
+    waiter.start()
+    time.sleep(0.3)
+    control.stop.set()
+    waiter.join(timeout=3)
+    assert waited and waited[0] >= 250 and len(fake.seen) == 2
+    release.set()
+    assert test.join() == ["nothing"]
+
+
+@pytest.mark.parametrize("workers, released", [(1, False), (2, True)])
+def test_ctrl_c_releases_parallel_workers_of_a_plain_run(monkeypatch, workers, released):
+    seen, started = [], threading.Event()
+
+    def script(*a):
+        started.set()
+        time.sleep(0.2)
+        seen.append(stop.current().stop.is_set())
+        return Response("no")
+
+    def interrupted(*a, **kw):
+        assert started.wait(5)
+        raise KeyboardInterrupt
+    monkeypatch.setattr("snitch.engine.wait", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        plain_run(FakeTarget(script), [atk("a")], cfg=replace(PLAIN, repeats=1, max_workers=workers))
+    assert seen and seen[0] is released
 
 
 # ---- settings ----
@@ -303,7 +503,8 @@ def test_new_attack_settings():
     for name in ("SNITCH_ATTACKER_MAX_TOKENS",):
         assert settings(**{name: "0"}).max_tokens == 0 and settings(**{name: ""}).max_tokens == 0
     assert settings(SNITCH_ATTACK_WORKERS="").max_workers == 1
-    for bad in ("0", "5", "x"):
+    assert settings(SNITCH_ATTACK_WORKERS="16").max_workers == 16
+    for bad in ("0", "17", "x"):
         with pytest.raises(ConfigError, match="SNITCH_ATTACK_WORKERS"):
             settings(SNITCH_ATTACK_WORKERS=bad)
     for bad in ("-1", "100001", "x"):
@@ -340,7 +541,7 @@ def test_flags_win_over_the_env(cli_env, monkeypatch):
 
 def test_too_many_workers_sends_nothing(cli_env, capsys):
     fake, _ = cli_env
-    assert attack("--workers", "5") == 1
+    assert attack("--workers", "17") == 1
     assert "SNITCH_ATTACK_WORKERS" in capsys.readouterr().err and fake.seen == []
 
 
@@ -408,20 +609,19 @@ def test_ctrl_c_stops_parallel_chains(monkeypatch):
     assert len(calls) < 50
 
 
-@pytest.mark.parametrize("workers, sliced", [("1", False), ("2", True)])
-def test_the_command_shares_the_back_off_only_in_parallel(cli_env, workers, sliced):
+@pytest.mark.parametrize("workers", ["1", "2"])
+def test_the_command_pauses_with_any_number_of_workers(cli_env, workers):
     fake, _ = cli_env
     fake.reply = lambda n, body: (429, {"Retry-After": "5"}, {}) if n == 1 else answer("x")
     slept = []
     assert cli.main(["attack", "--attacker", "hosted", "--mode", "vulnerable", "--budget", "1",
                      "--workers", workers], fetch=GOOD_FETCH, make_target=Targets(), sleep=slept.append) == 0
-    assert (bool(slept) and max(slept) <= 1.0) is sliced and sum(slept) >= 4
+    assert slept and max(slept) <= 1.0 and sum(slept) >= 4
 
 
 def test_a_hold_extended_during_the_wait_is_waited_out(fake, key):
     client = client_for(fake, key)
-    client.shared_backoff = True
-    client._hold_until = time.monotonic() + 2
+    client._paused, client._hold_until = True, time.monotonic() + 2
     slept = []
 
     def sleep(s):

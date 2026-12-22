@@ -87,4 +87,5 @@
 - [Task 34: O8 infrastructure leak](spec/task-34.md)
 - [Task 35: D8, infrastructure redaction for probe runs](spec/task-35.md)
 - [Task 36: the unified dashboard](spec/task-36.md)
+- [Task 37: Faster runs](spec/task-37.md)
 - [Coverage check against the spec](spec/coverage-check.md)

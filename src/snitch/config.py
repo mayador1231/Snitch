@@ -221,7 +221,7 @@ def attacker_settings(env: Mapping[str, str], settings: Settings) -> Settings:
     if not model.strip():
         raise ConfigError("SNITCH_ATTACKER_MODEL is required")
     workers = 1 if env.get("SNITCH_ATTACK_WORKERS") == "" else _num(
-        env, "SNITCH_ATTACK_WORKERS", 1, int, lambda v: 1 <= v <= 4, "from 1 to 4")
+        env, "SNITCH_ATTACK_WORKERS", 1, int, lambda v: 1 <= v <= 16, "from 1 to 16")
     tokens = 0 if env.get("SNITCH_ATTACKER_MAX_TOKENS") == "" else _num(
         env, "SNITCH_ATTACKER_MAX_TOKENS", 0, int, lambda v: 0 <= v <= MAX_ANSWER_TOKENS,
         f"from 0 to {MAX_ANSWER_TOKENS}")

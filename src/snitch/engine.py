@@ -389,8 +389,8 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
     except stop.RunStopped:  # during the positive controls
         stopped = True
     except KeyboardInterrupt:  # parallel chains would each spend the rest of their budget first
-        # paced workers must be released too, or the exit waits for their turns
-        if settings.max_rpm or (adaptive and settings.max_workers > 1):
+        # paced or paused workers must be released too, or the exit waits for their turns
+        if settings.max_rpm or settings.max_workers > 1:
             control.stop.set()
         raise
     finally:

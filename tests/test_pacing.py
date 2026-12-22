@@ -138,8 +138,7 @@ def test_a_coarse_hold_clock_costs_no_extra_turn(fake, key, monkeypatch):
     clock = Clock()
     monkeypatch.setattr("snitch.hosted.time.monotonic", lambda: 0.0)  # reads early after the hold
     client = paced_client(fake, key, clock)
-    client.shared_backoff = True
-    client._hold_until = 5.0
+    client._paused, client._hold_until = True, 5.0
 
     def sleep(seconds):
         assert len(clock.slept) < 20, "waited the same hold again"
@@ -167,16 +166,15 @@ def test_a_hold_set_just_after_the_hold_wait_is_not_missed(fake, key, monkeypatc
     monkeypatch.setattr("snitch.hosted.time.monotonic", clock)
     fake.reply = lambda n, body: (sent.append(clock.now), answer())[1]
     client = paced_client(fake, key, clock)
-    client.shared_backoff = True
     client._sleep = clock.sleep
-    waited = client._wait_for_hold
+    waited = client._wait_pause
 
     def then_another_worker_gets_a_429():
         result = waited()
         if client._hold_until == 0.0:
-            client._hold_until = 10.0
+            client._paused, client._hold_until = True, 10.0
         return result
-    client._wait_for_hold = then_another_worker_gets_a_429
+    client._wait_pause = then_another_worker_gets_a_429
     client([], [], 1)
     assert sent == [10.0]
 
@@ -186,12 +184,11 @@ def test_a_hold_that_arrives_during_the_wait_is_waited_out(fake, key, monkeypatc
     monkeypatch.setattr("snitch.hosted.time.monotonic", clock)  # the hold's clock
     fake.reply = lambda n, body: (sent.append(clock.now), answer())[1]
     client = paced_client(fake, key, clock)
-    client.shared_backoff = True
     client([], [], 1)
 
     def sleep(seconds):
         if client._hold_until == 0.0:
-            client._hold_until = clock.now + 10
+            client._paused, client._hold_until = True, clock.now + 10
         clock.sleep(seconds)
     client._sleep = sleep
     client([], [], 1)
