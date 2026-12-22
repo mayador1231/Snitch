@@ -12,7 +12,7 @@ In a terminal that reads single keys, the start screen is one transcript that Sn
 - Drag with the left button to highlight text. Releasing only highlights; Ctrl+C then copies the highlighted text to the Windows clipboard, clears the highlight and keeps Snitch open, and the last line of the window says how much was copied. Only what is on the screen is copied, so a masked key stays masked.
 - To select more than the window holds, rest the pointer on the top row or on the last line of the window and the view scrolls. The wheel works during a drag too.
 - While text is highlighted the view stands still; a run goes on behind it. Esc, any other key or a click clears the highlight; Esc and Enter do nothing else then, other keys also do their usual work.
-- With nothing highlighted, Ctrl+C stops a run or quits as usual, so pressing it twice always gets you out.
+- With nothing highlighted, Ctrl+C stops a run or quits as usual. A highlight takes only one press.
 - Shift and drag is still the terminal's own selection.
 
 ## snitch attack
