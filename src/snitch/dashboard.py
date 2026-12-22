@@ -467,6 +467,10 @@ def _run_status(regular: dict | None, attack: dict) -> dict:
     for w in (regular or {"warnings": []})["warnings"]:
         if is_problem(w["text"]):
             by[w["label"] or "run"].append(friendly(w["line"]))
+    for key in keys:  # an errored single-shot attempt is a problem even under the warning threshold
+        n = sum(f["result"] == "error" and f["side"] == key for f in (regular or {}).get("findings", []))
+        if n:
+            by[key].append(f"{n} single-shot attempt{'s' if n != 1 else ''} ended in an error (see Findings)")
     out = {key: list(dict.fromkeys(lines)) for key, lines in by.items()}
     out["compare" if two else "run"] = list(dict.fromkeys(x for lines in out.values() for x in lines))
     return out

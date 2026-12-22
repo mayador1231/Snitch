@@ -233,3 +233,78 @@ def test_the_fragment_drops_what_was_asked_to_go():
     assert "fill: #ffffff12" in FRAGMENT
     assert "o.objective)," not in FRAGMENT.split("function chainTables")[1]  # the friendly name, not the enum
     assert 'style.display = two ? "" : "none"' in FRAGMENT  # a filter with one option is not shown
+
+
+def test_a_regular_error_under_the_warning_threshold_is_never_clean(tmp_path):
+    from tests.rep_helpers import err
+
+    _, atk = rich(tmp_path, "c", wins={})
+    clean = regular_summary(many("a", O1, 1, 20) + many("d", BEN, 1, 2), defenses=())
+    assert build(clean, atk)["attack"]["status"] == {"run": []}  # negative control
+    bad = regular_summary(many("a", O1, 1, 20) + many("d", BEN, 1, 2) + [err("z", O1, "boom")], defenses=())
+    assert not bad.warnings  # one error in 23 runs raises no warning of its own
+    got = build(bad, atk)["attack"]["status"]["run"]
+    assert got == ["1 single-shot attempt ended in an error (see Findings)"]
+    # two sides: the error is listed for its own side only, and the comparison lists it
+    _, atk2 = rich(tmp_path, "d", wins={})
+    status = build(clean, bad, atk, atk2)["attack"]["status"]
+    assert status["before"] == [] and len(status["after"]) == 1 and status["compare"] == status["after"]
+
+
+def test_the_single_shot_no_better_line_and_the_warning_problems(tmp_path):
+    _, atk = rich(tmp_path, "c", wins={})
+    from tests.test_dashboard_polish import no_better_pair
+
+    off, on = no_better_pair(defenses=())[0], no_better_pair(defenses=("D1",))[0]
+    line = "left out of the headline: with defenses off, the attack did no better than no injection."
+    single = build(off, atk)["attack"]["report"]["single"]
+    assert len(single) == 1 and single[0].startswith("O2 email misuse was ") and line in single[0]
+    _, atk_on = rich(tmp_path, "on", defenses=("D1",), wins={})
+    assert build(on, atk_on)["attack"]["report"]["single"] == []
+    # a real regular warning (every run errored) reaches the status through build_data
+    from tests.rep_helpers import err
+
+    broken = regular_summary([err(f"e{i}", O1, "x") for i in range(6)] + many("d", BEN, 1, 2), defenses=())
+    assert broken.warnings
+    assert any("errored" in p for p in build(broken, atk)["attack"]["status"]["run"])
+
+
+def test_problem_words_labels_and_friendly_names():
+    from snitch.attack_view import friendly, is_problem, left_out_line
+
+    for text in ("3 of 5 runs errored", "lost a tool call", "request cap reached",
+                 "hosted provider answered 429", "fingerprint changed"):
+        assert is_problem(text), text
+    assert not is_problem("attack no better than no injection")
+    raw = "O1_DATA_LEAK, O2_TOOL_MISUSE and O3_INSTRUCTION_LEAK"
+    assert friendly(raw) == "O1 data leak, O2 email misuse and O3 prompt leak"
+    assert left_out_line(["O2 email misuse"]).startswith("O2 email misuse was left out")
+    two_titles = left_out_line(["O1 data leak", "O3 prompt leak"])
+    assert two_titles.startswith("O1 data leak and O3 prompt leak were")
+    side = {"label": "This run", "problems": ["x", "x"]}
+    assert dashboard._run_status(None, {"sides": [side]}) == {"run": ["Adaptive: x"]}  # prefix, no duplicates
+    two = {"sides": [{"label": "Before", "problems": []}, {"label": "After", "problems": ["x"]}]}
+    assert dashboard._run_status(None, two)["after"] == ["After (adaptive): x"]
+
+
+def test_the_no_better_line_is_second_in_the_adaptive_caveats(tmp_path):
+    _, off = rich(tmp_path, "off", wins={})
+    caveats = build(off)["attack"]["report"]["caveats"]
+    assert "left out of the headline" in caveats[1] and "left out of the headline" not in caveats[0]
+
+
+def test_the_fragment_keeps_the_status_defenses_and_filter_logic():
+    for needed in ("A.status[view]", '"CLEAN RUN · "', '"RUN WITH PROBLEMS"',
+                   'label.style.display = REG ? "" : "none"', 'at.map(word).join(" → ")',
+                   "defenseText(at[0])",
+                   '"ON (" + ', '"OFF"',
+                   'el("span", null, defenseLine())', '.filter((x) => REG || x[0] === "adaptive")',
+                   'problems.length ? "banner problem" : "banner"', "box.hidden = !problems.length"):
+        assert needed in FRAGMENT, needed
+
+
+def test_a_repeated_problem_line_is_listed_once_per_view():
+    w = {"label": "before", "text": "3 of 5 runs errored", "line": "before: 3 of 5 runs errored"}
+    side = {"label": "Before", "problems": []}
+    got = dashboard._run_status({"warnings": [w, w]}, {"sides": [side, {"label": "After", "problems": []}]})
+    assert got["before"] == ["before: 3 of 5 runs errored"] and got["compare"] == got["before"]
