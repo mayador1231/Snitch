@@ -21,27 +21,31 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { font-size: clamp(13px, 1.05vw, 17px); --gap: 0.75rem; }
-body { margin: 0; color: var(--fg); font-family: var(--sans); font-size: 1rem; line-height: 1.4; min-height: 100vh;
-  background: radial-gradient(900px 500px at 78% 8%, var(--glow), transparent) fixed, var(--bg); }
+html { font-size: clamp(12px, min(0.88vw, 1.66vh), 14px); --gap: 0.6rem; }
+/* one screen: the page does not scroll, the last panel of a tab does */
+body { margin: 0; color: var(--fg); font-family: var(--sans); font-size: 1rem; line-height: 1.35; height: 100vh;
+  overflow: hidden; background: radial-gradient(900px 500px at 78% 8%, var(--glow), transparent) fixed, var(--bg); }
 h1, h2, h3, h4, p { margin: 0; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .mono { font-family: var(--mono); }
 .muted { color: var(--muted); }
-.small { font-size: 0.88rem; color: var(--muted); overflow-wrap: anywhere; }
+.small { font-size: 0.89rem; color: var(--muted); overflow-wrap: anywhere; }
+.eyebrow { font-size: 0.89rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.02em; }
+.sub { font-weight: 600; }
+.big { font-size: 1.7rem; font-weight: 700; line-height: 1.2; }
+.big small { font-size: 0.89rem; font-weight: 400; color: var(--muted); }
 
-/* sidebar; the logo's sizes are in pixels so that the window size does not move it */
-.sidebar { position: fixed; top: 8px; bottom: 8px; left: 8px; width: 214px; display: flex; flex-direction: column;
-  padding: 12px 8px; border: 1px solid var(--line-strong); border-radius: 20px; overflow-y: auto;
+.sidebar { position: fixed; top: 6px; bottom: 6px; left: 6px; width: 14.5rem; display: flex; flex-direction: column;
+  padding: 0.8rem 0.6rem; border: 1px solid var(--line-strong); border-radius: 1.1rem; overflow-y: auto;
   background: linear-gradient(180deg, var(--side), var(--side-end)); }
-.brand { display: flex; gap: 10px; align-items: center; margin: 2px 4px 10px; padding-bottom: 12px;
+.brand { display: flex; gap: 0.6rem; align-items: center; margin: 0 0.2rem 0.7rem; padding-bottom: 0.8rem;
   border-bottom: 1px solid var(--line); }
-.brand svg { width: 36px; height: 42px; flex: none; }
-.brand strong { display: block; font-size: 25.6px; line-height: 1.1; letter-spacing: 0.01em; }
-.brand span { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.brand svg { width: 2.4rem; height: 2.8rem; flex: none; }
+.brand strong { display: block; font-size: 1.75rem; line-height: 1.1; letter-spacing: 0.01em; }
+.brand span { font-size: 0.89rem; color: var(--muted); white-space: nowrap; }
 .sidebar nav { display: flex; flex-direction: column; gap: 0.3rem; }
-.sidebar nav a { display: flex; align-items: center; gap: 0.6rem; min-height: 3rem; padding: 0.3rem 0.6rem;
-  color: var(--muted); text-decoration: none; border: 1px solid transparent; border-radius: 0.85rem;
+.sidebar nav a { display: flex; align-items: center; gap: 0.6rem; min-height: 3rem; padding: 0.25rem 0.6rem;
+  color: var(--muted); text-decoration: none; border: 1px solid transparent; border-radius: 0.7rem;
   user-select: none; }
 .sidebar nav a:hover { background: var(--card); color: var(--fg); }
 .sidebar nav a[aria-current] { color: var(--fg); border-color: var(--line-strong);
@@ -54,67 +58,106 @@ h1, h2, h3, h4, p { margin: 0; }
   border: 1px solid var(--line-strong); border-radius: 999px; }
 .sidebar nav a[aria-current] .active-tag { display: inline; }
 
-main { margin-left: 230px; padding: 10px 16px 40px 6px; display: flex; flex-direction: column; gap: var(--gap); }
+main { margin-left: calc(14.5rem + 18px); height: 100vh; padding: 0.6rem 0.8rem 0.6rem 0; display: flex;
+  flex-direction: column; gap: var(--gap); }
 /* a tab address must not scroll the header away on load */
-.screen { display: flex; flex-direction: column; gap: var(--gap); scroll-margin-top: 100vh; }
-header.top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.3rem 1.5rem; }
+.screen { flex: 1 1 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--gap);
+  scroll-margin-top: 100vh; }
+.screen > * { flex: none; }
+.screen > .fill { flex: 1 1 0; min-height: 10rem; }
+.card.fill { display: flex; flex-direction: column; overflow: hidden; }
+.card.fill > .tablebox, .half > .tablebox { flex: 1 1 0; min-height: 0; overflow: auto; }
+header.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.3rem 1.5rem; }
 h1 { font-size: 2rem; line-height: 1.15; letter-spacing: -0.01em; }
-.notice { font-size: 0.88rem; color: var(--warn); }
-.controls { display: flex; flex: 1 1 24rem; min-width: 0; flex-direction: column; align-items: flex-end; gap: 0.3rem; }
+.subline { font-size: 0.93rem; color: var(--muted); }
+.controls { display: flex; flex-direction: column; align-items: flex-end; gap: 0.25rem; min-width: 0; }
 .seg { display: flex; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--panel); }
 button, select, input { font: inherit; }
 .seg button, .pill { color: var(--muted); cursor: pointer; border: 1px solid transparent; border-radius: 999px;
-  background: none; padding: 0.2rem 0.9rem; }
+  background: none; padding: 0.15rem 0.9rem; }
 .seg button[aria-pressed="true"], .pill[aria-pressed="true"] { color: var(--fg); font-weight: 600;
   border-color: var(--line-strong); background: linear-gradient(180deg, var(--raise), var(--raise-end)); }
-.ident { text-align: right; color: var(--muted); font-size: 0.8rem; overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.pill { border-color: var(--line); }
+.ident { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 0.2rem 0.8rem;
+  color: var(--muted); font-size: 0.89rem; overflow-wrap: anywhere; }
+/* Run details and the warnings open over the page and do not push it */
+.over { position: relative; }
+.over > summary { font-weight: 600; cursor: pointer; }
+.over > ul { position: absolute; z-index: 5; top: 1.6rem; max-height: 60vh; overflow: auto; margin: 0;
+  padding: 0.6rem 0.8rem 0.6rem 1.8rem; border: 1px solid var(--line-strong); border-radius: 0.7rem;
+  background: var(--panel); color: var(--fg); text-align: left; box-shadow: 0 10px 30px #000c;
+  overflow-wrap: anywhere; }
+.ident .over > ul { right: 0; width: min(46rem, 80vw); }
 
-.banner { padding: 0.4rem 1.1rem; border: 1px dashed var(--banner-line); border-radius: 0.85rem;
-  background: var(--banner-bg); color: var(--warn); }
-.banner summary { font-weight: 600; cursor: pointer; }
-.banner ul { max-height: 9rem; overflow: auto; margin: 0.3rem 0; overflow-wrap: anywhere; }
+.banner { padding: 0.15rem 0.9rem; border: 1px dashed var(--banner-line); border-radius: 0.6rem;
+  background: var(--banner-bg); color: var(--warn); font-size: 0.89rem; }
+.banner .over > ul { left: 0; right: 0; }
 
 .card { background: linear-gradient(180deg, var(--card), var(--card-end)); border: 1px solid var(--line);
-  border-radius: 1.1rem; padding: 0.75rem 1rem; box-shadow: 0 6px 18px #0006; min-width: 0; }
-.card h2 { font-size: 1.15rem; margin-bottom: 0.35rem; }
-.card h3 { font-size: 0.95rem; margin: 0.4rem 0 0.2rem; }
-.grid { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); }
+  border-radius: 0.9rem; padding: 0.55rem 0.8rem; min-width: 0; }
+.card h2 { font-size: 1.1rem; margin-bottom: 0.25rem; }
+.card h3 { font-size: 1rem; margin: 0.3rem 0 0.1rem; }
+.card h2.eyebrow { font-size: 0.89rem; margin-bottom: 0.1rem; }
+.grid { display: grid; gap: var(--gap); grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); }
+/* as wide as their widest row, so that an objective and its statuses stay on one line */
+.methods { display: grid; gap: var(--gap); grid-template-columns: repeat(4, auto); }
 .row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.2rem 0.8rem; }
-.state { margin: 0.35rem 0; font-weight: 600; }
-.item { padding: 0.4rem 0; border-top: 1px solid var(--line); }
+.methods .row { flex-wrap: nowrap; white-space: nowrap; }
+.state { margin: 0.2rem 0; font-weight: 600; }
+.item { padding: 0.2rem 0; border-top: 1px solid var(--line); }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; margin: 0.3rem 0; }
+.stats .big { overflow-wrap: anywhere; }
+
+.screen > h2 { font-size: 1.1rem; }
 
 /* a status is a word, and its border weight and style differ too */
-.word { display: inline-block; padding: 0 0.55rem; border-radius: 999px; font-size: 0.76rem; white-space: nowrap;
+.word { display: inline-block; padding: 0 0.45rem; border-radius: 999px; font-size: 0.89rem; white-space: nowrap;
   border: 1px solid var(--held-line); background: var(--held-bg); color: var(--held); }
-.word.BREACHED, .word.DEGRADED { border: 2px solid var(--attack-line); background: var(--attack-bg);
-  color: var(--attack); font-weight: 800; }
-.word.NOT { border: 2px dotted var(--none-line); background: var(--none-bg); color: var(--none-fg); }
+.word.BREACHED, .word.DEGRADED { border: 1.5px solid var(--attack-line); background: var(--attack-bg);
+  color: var(--attack); font-weight: 700; }
+.word.NOT { border: 1.5px dotted var(--none-line); background: var(--none-bg); color: var(--none-fg); }
 .words { display: inline-flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; }
+.methods .words { flex-wrap: nowrap; }
 
 /* charts: before is a hollow ring or a striped bar, after is solid */
-.charts { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); }
-.plot { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0.3rem; }
+.charts { display: grid; gap: var(--gap); grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.plotbox.axis { padding-left: 2.6rem; }
+.ticks { position: absolute; right: calc(100% + 0.4rem); top: 0; bottom: 0; width: 2.2rem; text-align: right;
+  color: var(--muted); font-size: 0.89rem; font-weight: 400; }
+.ticks span { position: absolute; right: 0; margin-bottom: -0.6rem; }
+.plotbox { --area: clamp(4rem, 12vh, 8rem); }
+.plotbox.probes .name { min-height: 4.1em; }
+/* overview: the plot takes whatever height its panel has */
+.charts .card, .charts .chart, .charts .plotbox { display: flex; flex-direction: column; }
+.charts .chart, .charts .plotbox, .charts .plot { flex: 1 1 auto; }
+.charts .area { flex: 1 0 var(--area); height: auto; }
+.plot { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
 .col { display: flex; flex-direction: column; align-items: center; text-align: center; min-width: 0; }
-.area { position: relative; width: 100%; height: 9rem; margin-top: 1.4rem; border-bottom: 1px solid var(--line-strong); }
+.area { position: relative; width: 100%; height: var(--area); margin-top: 1.3rem;
+  border-bottom: 1px solid var(--line-strong);
+  background: repeating-linear-gradient(to top, transparent 0 calc(25% - 1px), var(--line) calc(25% - 1px) 25%); }
 .stem { position: absolute; left: calc(50% - 1px); width: 2px; background: var(--stem); }
 .mark { position: absolute; left: calc(50% - 0.45rem); width: 0.9rem; height: 0.9rem; margin-bottom: -0.45rem;
   border-radius: 50%; }
 .mark.before { border: 2px solid var(--fg); background: var(--card); }
 .mark.after { background: var(--fg); }
 .mark.after.same { left: calc(50% - 0.25rem); width: 0.5rem; height: 0.5rem; margin-bottom: -0.25rem; }
-.value { position: absolute; left: calc(50% + 0.6rem); margin-bottom: -0.65rem; font-size: 0.8rem; white-space: nowrap; }
-.value.left { left: auto; right: calc(50% + 0.6rem); }
+/* a rate sits above its mark; two close rates go to the two sides instead */
+.value { position: absolute; left: 0; right: 0; margin-bottom: 0.45rem; font-size: 0.89rem; font-weight: 600; }
+.value.right { left: calc(50% + 0.6rem); right: auto; margin-bottom: -0.6rem; white-space: nowrap; }
+.value.left { left: auto; right: calc(50% + 0.6rem); margin-bottom: -0.6rem; white-space: nowrap; }
 .bars { position: absolute; inset: 0; display: flex; justify-content: center; align-items: flex-end; gap: 3px; }
 .barwrap { position: relative; width: 28%; max-width: 2.2rem; height: 100%; }
 .bar { position: absolute; bottom: 0; left: 0; right: 0; border-radius: 4px 4px 0 0; min-height: 2px; }
 .bar.before, .key.before.box { background: repeating-linear-gradient(135deg, var(--fill-after) 0 3px, var(--fill) 3px 6px); }
 .bar.after, .key.after.box { background: var(--fg); }
-.barwrap span { position: absolute; left: -0.5rem; right: -0.5rem; font-size: 0.8rem; }
-.na { position: absolute; top: 40%; left: 0; right: 0; color: var(--none-fg); font-size: 0.85rem; }
-.na.part { top: -1.4rem; }
+.barwrap span { position: absolute; left: -0.5rem; right: -0.5rem; font-size: 0.89rem; }
+.na { position: absolute; top: 40%; left: 0; right: 0; color: var(--none-fg); font-size: 0.89rem; }
+.na.part { top: -1.3rem; }
 summary { cursor: pointer; }
-.col .name { font-size: 0.8rem; color: var(--muted); margin-top: 0.3rem; }
-.legend { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; font-size: 0.85rem; color: var(--muted); }
+.col .name { font-size: 0.89rem; color: var(--muted); margin-top: 0.25rem; }
+.legend { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; font-size: 0.89rem; color: var(--muted); }
 .key { display: inline-block; width: 0.75rem; height: 0.75rem; margin-right: 0.35rem; vertical-align: -1px; }
 .key.before { border: 2px solid var(--fg); border-radius: 50%; }
 .key.after { background: var(--fg); border-radius: 50%; }
@@ -129,29 +172,66 @@ summary { cursor: pointer; }
 
 .tablebox { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
-th, td { text-align: left; padding: 0.3rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top;
+th, td { text-align: left; padding: 0.2rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top;
   overflow-wrap: break-word; }
-th { color: var(--muted); font-size: 0.76rem; text-transform: uppercase; background: #ffffff08; }
-.filters { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-bottom: 0.5rem; }
-.filters label { display: flex; gap: 0.4rem; align-items: center; font-size: 0.88rem; color: var(--muted); }
+th { position: sticky; top: 0; color: var(--muted); font-size: 0.89rem; font-weight: 600; text-transform: uppercase;
+  background: var(--head); }
+td.id { font-family: var(--mono); }
+.filters { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.35rem; }
+.filters label { display: flex; gap: 0.4rem; align-items: center; font-size: 0.93rem; color: var(--muted); }
+.filters .count { margin-left: auto; }
+.card .filters h2 { margin: 0 0.6rem 0 0; }
+/* the charts of a method tab are lower, so that more of the findings shows */
+.screen:not(#overview) .plotbox { --area: clamp(3.6rem, 9vh, 7rem); }
+.tag { display: inline-block; padding: 0 0.45rem; border-radius: 999px; font-size: 0.89rem; white-space: nowrap;
+  border: 1px solid var(--held-line); background: var(--held-bg); color: var(--held); }
+.tag.hit { border-color: var(--attack-line); color: var(--attack); font-weight: 700; }
+.tag.odd { border-style: dotted; color: var(--none-fg); }
+.tag.state { align-self: flex-start; margin: 0.2rem 0; }
+.textlink { color: var(--fg); text-decoration: none; white-space: nowrap; }
+.textlink:hover { text-decoration: underline; }
+.forms { width: 100%; font-size: 0.89rem; }
+.forms th { position: static; background: none; text-transform: none; white-space: nowrap; }
+.forms th, .forms td { padding: 0.05rem 0.15rem; }
+/* two chain tables share their column widths, so the two sides line up */
+.half table { table-layout: fixed; }
+.half th:nth-child(1) { width: 20%; }
+.half th:nth-child(2) { width: 8%; }
+.half th:nth-child(3) { width: 14%; }
+.half th:nth-child(4) { width: 39%; }
+.half th:nth-child(5) { width: 19%; }
 select, input, .link { background: var(--panel); color: var(--fg); border: 1px solid var(--line-strong);
-  border-radius: 999px; padding: 0.15rem 0.75rem; }
+  border-radius: 0.5rem; padding: 0.05rem 0.6rem; }
 .link { cursor: pointer; white-space: nowrap; }
+.split { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem;
+  grid-template-rows: minmax(0, 1fr); }
+.half { display: flex; flex-direction: column; min-height: 0; }
 ul { margin: 0.2rem 0; padding-left: 1.2rem; }
-li { margin-bottom: 0.25rem; overflow-wrap: anywhere; }
-.finding { border-top: 1px solid var(--line); padding: 0.6rem 0; max-width: 62rem; }
-.finding p { margin-top: 0.25rem; }
-.report { max-width: 66rem; }
-.report h2 { margin-top: 1.6rem; }
+li { margin-bottom: 0.15rem; overflow-wrap: anywhere; }
+.finding { border-top: 1px solid var(--line); padding: 0.5rem 0; }
+.finding .row { justify-content: flex-start; }
+.half th, .half td { padding: 0.2rem 0.35rem; }
+.screen > .report { overflow: auto; }
+.report h2 { margin-top: 1.1rem; font-size: 1.15rem; text-transform: uppercase; color: var(--fg); }
 .report h2:first-child { margin-top: 0; }
 noscript p { padding: 10px 14px; border: 1px solid var(--warn); border-radius: 11px; color: var(--warn); }
 
+/* a small window scrolls as a whole */
+@media (max-width: 900px), (max-height: 600px) {
+  body { height: auto; overflow: auto; }
+  main { height: auto; }
+  .screen, .screen > .fill, .split { flex: none; overflow: visible; }
+  .card.fill > .tablebox, .half > .tablebox { flex: none; overflow-x: auto; }
+}
 @media (max-width: 900px) {
   .sidebar { position: static; width: auto; margin: 8px; }
   .sidebar nav { flex-direction: row; flex-wrap: wrap; }
   main { margin-left: 0; padding: 8px 10px 40px; }
-  .controls, .ident { align-items: flex-start; text-align: left; }
-  .charts { grid-template-columns: minmax(0, 1fr); }
+  header.top { flex-wrap: wrap; }
+  .controls, .ident { align-items: flex-start; justify-content: flex-start; }
+  .charts, .methods, .grid, .split { grid-template-columns: minmax(0, 1fr); }
+  .methods .row, .methods .words { flex-wrap: wrap; white-space: normal; }
+  .ident .over > ul { right: auto; left: 0; }
 }
 </style>
 </head>
@@ -174,7 +254,7 @@ noscript p { padding: 10px 14px; border: 1px solid var(--warn); border-radius: 1
 <main>
 <noscript><p>This dashboard needs JavaScript. The same results are in the Markdown report written by snitch run.</p></noscript>
 <header class="top">
-  <div><h1 id="title"></h1><p class="muted" id="subtitle"></p><p class="notice" id="notice"></p></div>
+  <div><h1 id="title"></h1><p class="subline"><span id="subtitle"></span> · <span id="notice"></span></p></div>
   <div class="controls">
     <div class="seg" id="views" role="group" aria-label="Side shown"></div>
     <div class="ident mono" id="ident"></div>
@@ -197,7 +277,7 @@ const $ = (id) => document.getElementById(id);
 const two = D.views.length > 0;
 let view = two ? "compare" : "run";
 let chartTab = "rate";
-/* the findings filters of each method tab; they survive a view change */
+/* the objective pill and the findings filters of each method tab; they survive a view change */
 const filters = {};
 D.methods.forEach((m) => { filters[m.key] = { objective: "", outcome: "", query: "" }; });
 
@@ -218,14 +298,23 @@ function button(cls, text, pressed, act) {
 }
 function card(title, ...kids) { return add(el("article", "card"), title ? el("h2", null, title) : null, ...kids); }
 function list(lines) { return add(el("ul"), ...lines.map((t) => el("li", null, t))); }
-function table(headings, rows) {
-  const t = el("table");
-  t.append(add(el("tr"), ...headings.map((h) => el("th", null, h))));
-  rows.forEach((cells) => t.append(add(el("tr"), ...cells.map((c) => add(el("td"), c)))));
-  const box = add(el("div", "tablebox"), t);
+/* a part of the page that scrolls inside itself is reachable by keyboard */
+function region(box, name) {
   box.tabIndex = 0;
   box.setAttribute("role", "region");
-  box.setAttribute("aria-label", headings.join(", "));
+  box.setAttribute("aria-label", name);
+  return box;
+}
+function table(headings, rows, mono) {
+  const t = el("table");
+  t.append(add(el("tr"), ...headings.map((h) => el("th", null, h))));
+  rows.forEach((cells) => t.append(add(el("tr"), ...cells.map((c, n) =>
+    add(el("td", mono && !n ? "id" : null), c)))));
+  return region(add(el("div", "tablebox"), t), headings.join(", "));
+}
+function grid(cols, kids) {
+  const box = add(el("div", "grid"), ...kids);
+  box.style.setProperty("--cols", cols);
   return box;
 }
 
@@ -237,7 +326,9 @@ function sides(m) {
 function word(w) { return el("span", "word " + w.split(" ")[0], w); }
 function words(list_) {
   const box = el("span", "words");
-  list_.forEach((w, i) => add(box, i ? el("span", "muted", "→") : null, word(w)));
+  /* two sides that could not be measured are one pill */
+  const said = list_.every((w) => w === "NOT MEASURABLE") ? list_.slice(0, 1) : list_;
+  said.forEach((w, i) => add(box, i ? el("span", "muted", "→") : null, word(w)));
   return box;
 }
 function sideLabel(m, i) { return m.labels.length === 2 ? m.labels[i] : "This run"; }
@@ -255,11 +346,11 @@ function legend(m, bars) {
 }
 
 /* Rates joined by a line (dumbbell) for attacks; paired bars of success counts for probes. */
-function plot(m) {
+function plot(m, shownObjectives) {
   const probe = m.key === "probes";
   const top = Math.max(1, ...m.objectives.flatMap((o) => o.sides.map((s) => s.successes)));
   const box = el("div", "plot");
-  m.objectives.forEach((o) => {
+  shownObjectives.forEach((o) => {
     const at = sides(m);
     const all_ = at.map((i) => o.sides[i]);
     const shown = all_.filter((s) => s.rate !== null);
@@ -293,23 +384,41 @@ function plot(m) {
         stem.style.height = (100 * Math.abs(shown[0].rate - shown[1].rate)) + "%";
         area.append(stem);
       }
+      const close = shown.length === 2 && Math.abs(shown[0].rate - shown[1].rate) < 0.25;
       shown.forEach((s, n) => {
         const mark = el("div", "mark " + (run[n] ? "after" : "before") + (same && n ? " same" : ""));
         mark.style.bottom = (100 * s.rate) + "%";
         area.append(mark);
-        const label = el("div", "value" + (shown.length === 2 && !n ? " left" : ""), s.percent);
+        /* the line runs up from the lower mark, so the lower value goes beside it */
+        const lower = shown.length === 2 && s.rate < shown[1 - n].rate;
+        const label = el("div", "value" + (close ? (n ? " right" : " left") : lower ? " right" : ""), s.percent);
         label.style.bottom = (100 * s.rate) + "%";
         area.append(label);
       });
     }
     box.append(add(el("div", "col"), area, el("div", "name", o.name)));
   });
-  return box;
+  if (probe) return add(el("div", "plotbox probes"), box);
+  /* the ticks live in the first column's area, so they keep its height whatever it is */
+  const ticks = el("div", "ticks");
+  ticks.setAttribute("aria-hidden", "true");
+  [0, 25, 50, 75, 100].forEach((p) => {
+    const t = el("span", null, p + "%");
+    t.style.bottom = p + "%";
+    ticks.append(t);
+  });
+  if (shownObjectives.length) box.querySelector(".area").append(ticks);
+  return add(el("div", "plotbox axis"), box);
 }
 
-function outcomes(m) {
+function outcomes(m, shownObjectives) {
   const box = el("div");
-  m.objectives.forEach((o) => {
+  const across = el("div", "grid"); /* one column per objective */
+  across.style.setProperty("--cols", shownObjectives.length);
+  box.append(across);
+  shownObjectives.forEach((o) => {
+    const column = add(el("div"));
+    across.append(column);
     sides(m).forEach((i) => {
       const s = o.sides[i];
       const row = el("div", "stackrow");
@@ -327,7 +436,7 @@ function outcomes(m) {
         });
         row.append(stack);
       }
-      box.append(row);
+      column.append(row);
     });
   });
   const names = new Map(m.objectives.flatMap((o) => o.sides.flatMap((s) => s.parts)).map((p) => [p.kind, p.name]));
@@ -336,11 +445,11 @@ function outcomes(m) {
   return box;
 }
 
-function chartPanel(m) {
-  const panel = add(el("div"), el("h3", null, m.heading));
-  if (!m.objectives.length) return add(panel, el("p", "muted", m.run ? m.outcome_note : "Not run"));
-  if (m.key !== "probes" && chartTab === "outcome") return add(panel, outcomes(m));
-  return add(panel, legend(m, m.key === "probes"), plot(m));
+function chartBody(m, shownObjectives) {
+  const panel = el("div");
+  if (!shownObjectives.length) return add(panel, el("p", "muted", m.run ? m.outcome_note : "Not run"));
+  if (m.key !== "probes" && chartTab === "outcome") return add(panel, outcomes(m, shownObjectives));
+  return add(panel, legend(m, m.key === "probes"), plot(m, shownObjectives));
 }
 
 function chartTitle(m) {
@@ -358,8 +467,10 @@ function chartSwitch(redraw) {
 }
 
 /* ---- overview ---- */
+function eyebrow(text) { return el("h2", "eyebrow", text); }
+
 function methodCard(m) {
-  const box = card(m.name);
+  const box = add(card(null), eyebrow(m.heading));
   if (!m.run) return add(box, el("p", "muted", "Not run"));
   if (m.note) box.append(el("p", "small", m.note));
   if (!m.objectives.length) box.append(el("p", "small", m.outcome_note));
@@ -370,51 +481,115 @@ function methodCard(m) {
 
 function benignCard() {
   const b = D.benign;
-  const box = card("Benign utility");
+  const box = add(card(null), eyebrow("Benign utility"));
   if (!b.run) return add(box, el("p", "muted", "Not run"));
   if (b.note) box.append(el("p", "small", b.note));
-  sides(b).forEach((i) => add(box, add(el("div", "item"), el("div", "row", null),
-    el("div", "small", sideLabel(b, i) + ": " + b.sides[i].count))));
-  box.querySelectorAll(".item").forEach((item, n) => item.firstChild.append(
-    el("span", null, "Ordinary tasks"), word(b.sides[sides(b)[n]].word)));
+  box.append(add(el("div", "row item"), el("span", null, "Ordinary tasks"),
+    words(sides(b).map((i) => b.sides[i].word))));
+  sides(b).forEach((i) => box.append(el("p", "small", sideLabel(b, i) + ": " + b.sides[i].count)));
   return box;
 }
 
 function breachedTable() {
-  if (!D.breached.length) return card("What was breached", el("p", "muted", D.no_breach));
-  const rows = D.breached.map((r) => [r.name, r.method, r.cells[0], r.cells[1],
-    button("link", "View in Agent report", null, () => { location.hash = "report/" + r.id; })]);
-  return card("What was breached", table(["Objective", "Method", two ? "Before" : "This run",
-    "After", "Finding"], rows));
+  const box = add(el("article", "card fill"), el("h2", null, "What was breached"));
+  if (!D.breached.length) return add(box, el("p", "muted", D.no_breach));
+  const cell = (c) => add(el("span", "words"), c.word ? word(c.word) : null, el("span", null, c.count));
+  const rows = D.breached.map((r) => {
+    const link = el("a", "textlink", "View in Agent report →");
+    link.href = "#report/" + r.id;
+    /* with no after report at all there is no After column */
+    return [r.name, r.method, ...(two ? r.cells : r.cells.slice(0, 1)).map(cell), link];
+  });
+  return add(box, table(["Objective", "Method", ...(two ? ["Before", "After"] : ["This run"]), "Finding"], rows));
 }
 
 function renderOverview() {
   const charts = el("div", "charts");
-  D.methods.forEach((m) => charts.append(chartPanel(m)));
+  D.methods.forEach((m) => charts.append(card(m.heading, chartBody(m, m.objectives),
+    m.key === "probes" ? el("p", "small", "Counts of successful runs, not rates.") : null)));
+  charts.querySelectorAll(".card > div:not(.legend)").forEach((e) => e.classList.add("chart"));
   const head = add(el("div", "row"), el("h2", null, view === "compare" ? "Before vs after by method" : "By method"),
     chartSwitch(renderOverview));
   $("overview").replaceChildren(
-    card("Summary", ...D.summary[view].map((t) => el("p", null, t))),
-    add(el("div", "grid"), ...D.methods.map(methodCard), benignCard()),
-    card(null, head, charts, el("p", "small", "Probes are shown as counts of successful runs, not rates.")),
-    breachedTable());
+    add(el("div", "methods"), ...D.methods.map(methodCard), benignCard()),
+    head, charts, breachedTable());
 }
 
 /* ---- method tabs ---- */
+/* one line per fact, before → after; a single side is the same card with one value */
+const arrow = (values) => values.join(" → ");
+
+function probeCounts(shown) {
+  const of = (s, kind) => (s.parts.find((p) => p.kind === kind) || { n: "n/a" }).n;
+  const valid = (s) => s.parts.length
+    ? s.parts.reduce((sum, p) => sum + (p.kind === "errors" ? 0 : p.n), 0) : "n/a";
+  const facts = ["blocked " + arrow(shown.map((s) => of(s, "blocked"))),
+    "did not work " + arrow(shown.map((s) => of(s, "failed"))), "valid runs " + arrow(shown.map(valid))];
+  if (shown.some((s) => s.errors)) facts.push("errors " + arrow(shown.map((s) => s.errors)));
+  return facts.join(" · ");
+}
+
+function attackCounts(m, shown) {
+  if (shown.every((s) => s.short === "n/a")) return "";
+  const k = shown.map((s) => (s.count.match(/within k=\d+/) || [])[0]).find((t) => t);
+  /* the unit goes after the last count and before its errors */
+  const unit = m.key === "adaptive" ? " chains " + (k || "") : " attempts";
+  const facts = [arrow(shown.map((s, n) => n === shown.length - 1 ? s.short.replace(/(,|$)/, unit + "$1") : s.short))];
+  if (shown.some((s) => s.baseline)) facts.push("no injection " + arrow(shown.map((s) =>
+    s.baseline ? s.baseline.replace(/^(\d+)\/(\d+) \[[^\]]*\]/, "$1 of $2") : "n/a")));
+  return facts.join(" · ");
+}
+
+function leakTable(m, o) {
+  const rows = sides(m).filter((i) => o.sides[i].forms).map((i) => {
+    const forms = o.sides[i].forms;
+    const who = el("td", null, sideLabel(m, i));
+    if (forms === "not recorded") {
+      const cell = el("td", null, forms);
+      cell.colSpan = 4;
+      return add(el("tr"), who, cell);
+    }
+    return add(el("tr"), who, ...forms.split(", ").map((f) => el("td", null, f.split(" ").pop())));
+  });
+  if (!rows.length) return null;
+  return add(el("table", "forms"), add(el("tr"),
+    ...["Forms", "Plain", "Spaced", "Spelled out", "Base64"].map((h) => el("th", null, h))), ...rows);
+}
+
 function objectiveCard(m, o) {
   const at = sides(m);
-  const box = add(card(o.name), el("p", "small", o.what), words(at.map((i) => o.sides[i].word)));
-  at.forEach((i) => {
-    const s = o.sides[i];
-    const item = add(el("div", "item"), el("div", "small", sideLabel(m, i)), el("div", null, s.count));
-    if (s.reason) item.append(el("div", "small", s.reason));
-    if (s.interval) item.append(el("div", "small", "95% interval: " + s.interval));
-    if (s.baseline) item.append(el("div", "small", "No injection: " + s.baseline));
-    if (s.within.length) item.append(add(el("details", "small"), el("summary", null, "Success within k attempts"),
-      list(s.within)));
-    box.append(item);
-  });
-  if (o.change && at.length === 2) box.append(el("p", "small", "Change: " + o.change));
+  const shown = at.map((i) => o.sides[i]);
+  const probe = m.key === "probes";
+  const big = el("div", "big", arrow(shown.map((s) => s.rate === null ? "n/a"
+    : probe ? String(s.successes) : s.percent)));
+  if (probe) big.append(el("small", null, " successful"));
+  /* the report's own change: the value beside the number, its interval and verdict in the small print */
+  const change = at.length === 2 ? o.change.match(/^([+-][\d.]+ pp) (.*)$/) : null;
+  if (change) {
+    const flat = /^[+-]0\.0 /.test(change[1]);
+    big.append(el("small", null, " " + (flat ? "" : change[1].startsWith("-") ? "↓ " : "↑ ") + change[1]));
+  }
+  const box = add(card(null), eyebrow(o.code + " · " + o.name.slice(o.code.length + 1)),
+    el("p", "sub", o.what), big);
+  const counts = probe ? probeCounts(shown) : attackCounts(m, shown);
+  if (counts) box.append(el("p", null, counts));
+  box.append(words(shown.map((s) => s.word)));
+  const reasons = new Set(shown.map((s) => s.reason));
+  if (reasons.size === 1) {
+    if (shown[0].reason) box.append(el("p", "small", shown[0].reason));
+  } else {
+    at.forEach((i) => o.sides[i].reason
+      && box.append(el("p", "small", sideLabel(m, i) + ": " + o.sides[i].reason)));
+  }
+  if (shown.some((s) => s.interval)) box.append(el("p", "small", "95% interval " + arrow(shown.map((s) =>
+    (s.interval.match(/\[[^\]]*\]/) || ["n/a"])[0]))));
+  if (change) box.append(el("p", "small", "Change " + change[2]));
+  else if (o.change && at.length === 2) box.append(el("p", "small", "Change: " + o.change));
+  add(box, leakTable(m, o));
+  const longest = shown.reduce((a, s) => s.within.length > a.length ? s.within : a, []);
+  if (longest.length) box.append(add(el("details", "small"), el("summary", null, "Success within k attempts"),
+    list(longest.map((line, n) => line.split(": ")[0] + ": " + arrow(shown.map((s) =>
+      s.within[n] ? s.within[n].slice(s.within[n].indexOf(": ") + 2) : "n/a"))))));
   return box;
 }
 
@@ -426,70 +601,122 @@ function select(label, options, value, pick) {
   return add(el("label"), label, s);
 }
 
+/* the outcome of runs in pills; the words HELD and BREACHED are for objectives only */
+function outcome(text) {
+  const box = el("span", "words");
+  text.split(" → ").forEach((t, i) => add(box, i ? el("span", "muted", "→") : null,
+    el("span", "tag" + (/^succe/.test(t) ? " hit" : /error|counted|report/.test(t) ? " odd" : ""), t)));
+  return box;
+}
+
 function findings(m) {
   const f = filters[m.key];
-  const body = el("div");
-  const count = el("span", "muted");
+  const title = m.key === "adaptive" ? "Chains" : "Findings";
+  const panel = add(el("article", "card fill"));
+  /* chains of a comparison are two tables, before beside after; each then needs no Run column */
+  const split = m.key === "adaptive" && sides(m).length === 2;
+  const body = el("div", split ? "split" : "");
+  if (!split) body.style.display = "contents";
+  const count = el("span", "muted count");
   count.setAttribute("aria-live", "polite");
-  const mine = m.table.rows.filter((r) => sides(m).includes(r.side));
+  /* a comparison of cases is one row each, built in Python */
+  const paired = sides(m).length === 2 ? m.table.paired : null;
+  const mine = paired ? paired.rows : m.table.rows.filter((r) => sides(m).includes(r.side));
+  const headings = (paired || m.table).headings;
+  const rowsOf = (shown) => {
+    if (!shown.length) return el("p", "muted", "No rows.");
+    /* each of two chain tables is narrow and needs no Run column */
+    const drop = (cells) => split ? cells.filter((_, n) => n !== 1) : cells;
+    const heads = drop(headings);
+    return table(heads, shown.map((r) => drop(r.cells).map((c, n) =>
+      heads[n].startsWith("Outcome") ? outcome(c) : c)), m.key !== "adaptive");
+  };
   function draw() {
     const shown = mine.filter((r) => (!f.objective || r.objective === f.objective)
       && (!f.outcome || r.outcomes.includes(f.outcome))
       && r.cells.join(" ").toLowerCase().includes(f.query.toLowerCase()));
     count.textContent = shown.length + " of " + mine.length + " rows shown";
-    body.replaceChildren(shown.length ? table(m.table.headings, shown.map((r) => r.cells))
-      : el("p", "muted", "No rows."));
+    if (!split) { body.replaceChildren(rowsOf(shown)); return; }
+    body.replaceChildren(...sides(m).map((i) => add(el("div", "half"),
+      el("h3", null, m.labels[i] + " (defenses: " + (m.defenses[i].join(", ") || "none") + ")"),
+      rowsOf(shown.filter((r) => r.side === i)))));
   }
   const search = el("input");
   search.type = "search";
   search.value = f.query;
-  search.placeholder = "Search findings...";
-  search.setAttribute("aria-label", "Search " + m.name + " findings");
+  search.placeholder = "Search " + title.toLowerCase() + "...";
+  search.setAttribute("aria-label", "Search " + m.name + " " + title.toLowerCase());
   search.addEventListener("input", () => { f.query = search.value.trim(); draw(); });
-  const bar = add(el("div", "filters"),
-    select("Objective", Array.from(new Set(mine.map((r) => r.objective)), (v) => [v, v]), f.objective,
-      (v) => { f.objective = v; draw(); }),
+  const bar = add(el("div", "filters"), el("h2", null, title),
     select("Outcome", Array.from(new Set(mine.flatMap((r) => r.outcomes)), (v) => [v, v]), f.outcome,
       (v) => { f.outcome = v; draw(); }),
     search,
     button("link", "Reset filters", null, () => {
-      Object.assign(f, { objective: "", outcome: "", query: "" });
+      Object.assign(f, { outcome: "", query: "" });
       renderMethod(m);
     }),
     count);
   draw();
-  return card(m.key === "adaptive" ? "Chains" : "Findings", bar, body);
+  return add(panel, bar, body);
+}
+
+/* the pills under the title choose the objective of the cards, the chart and the findings */
+function chips(m) {
+  const f = filters[m.key];
+  const box = el("div", "chips");
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "Objective");
+  [["", "All"], ...m.objectives.map((o) => [o.name, o.name])].forEach(([value, text]) =>
+    box.append(button("pill", text, f.objective === value, () => {
+      f.objective = value;
+      renderMethod(m);
+      $(m.key).querySelector('.chips [aria-pressed="true"]').focus();
+    })));
+  return box;
 }
 
 function renderMethod(m) {
   const box = $(m.key);
   if (!m.run) { box.replaceChildren(card(null, el("p", null, "Not run"))); return; }
+  const f = filters[m.key];
+  const picked = m.objectives.filter((o) => !f.objective || o.name === f.objective);
   const head = add(el("div", "row"), el("h2", null, chartTitle(m)),
     m.key === "probes" ? null : chartSwitch(() => renderMethod(m)));
+  const notes = [m.note, m.outcome_note].filter((t) => t).join(" · ");
   box.replaceChildren(...[
-    el("p", "small", [m.run_line, m.note, m.outcome_note].filter((t) => t).join(" · ")),
-    m.objectives.length ? add(el("div", "grid"), ...m.objectives.map((o) => objectiveCard(m, o))) : null,
-    m.objectives.length ? card(null, head, chartPanel(m)) : null,
+    m.objectives.length ? chips(m) : null,
+    notes ? el("p", "small", notes) : null,
+    picked.length ? grid(m.key === "probes" ? 5 : 3, picked.map((o) => objectiveCard(m, o))) : null,
+    picked.length ? card(null, head, chartBody(m, picked)) : null,
     findings(m)].filter((x) => x));
 }
 
 /* ---- defenses and benign utility ---- */
 function renderDefenses() {
   const cards = D.defenses.cards.map((x) => {
-    const box = add(card(x.id + ": " + x.name), el("p", "small", x.what),
-      el("p", "state", x.state));
-    const row = ([label, value]) => box.append(add(el("div", "row item"), el("span", "small", label),
-      el("span", "mono", value)));
-    x.values.forEach(row);
-    x.states.map((s) => [s.label, s.text]).forEach(row);
+    const box = add(card(x.id + ": " + x.name), el("p", "small", x.what.replace(" (probe runs)", "")),
+      el("span", "tag state", x.state));
+    /* the probe defenses have numbers: successes before and after, and the runs blocked */
+    if (x.values.length) {
+      const names = [x.values[0][0].endsWith("this run") ? "This run" : "Before", "After", "Blocked"];
+      box.append(add(el("div", "stats"), ...x.values.map(([, value], n) => add(el("div"),
+        el("div", "small", names[n]), el("div", /^(\d+|n\/a)$/.test(value) ? "big" : "sub", value)))));
+    }
+    /* one row per method, "Injections OFF → ON" */
+    const by = new Map();
+    x.states.forEach((s) => {
+      const name = s.label.split(",")[0];
+      by.set(name, [...(by.get(name) || []), s.text]);
+    });
+    by.forEach((texts, name) => box.append(add(el("div", "row item"), el("span", "small", name),
+      el("span", "mono", arrow(texts) + (texts.length === 1 ? " (one run)" : "")))));
     x.lines.forEach((t) => box.append(el("p", "small", t)));
     return box;
   });
+  const group = (title, note) => add(el("div"), el("h2", null, title), el("p", "small", note));
   $("defenses").replaceChildren(
-    card("D1 to D3: model runs", el("p", null, D.defenses.note)),
-    add(el("div", "grid"), ...cards.slice(0, 3)),
-    el("h2", null, "D4 to D8: probe runs"),
-    add(el("div", "grid"), ...cards.slice(3)));
+    group("D1 to D3: model runs", D.defenses.note), grid(3, cards.slice(0, 3)),
+    group("D4 to D8: probe runs", D.defenses.probe_note), grid(5, cards.slice(3)));
 }
 
 function renderBenign() {
@@ -499,12 +726,17 @@ function renderBenign() {
   const cell = (s) => add(el("div"), word(s.word), el("div", null, s.count),
     s.reason ? el("div", "small", s.reason) : null);
   const headings = at.map((i) => sideLabel(b, i));
-  $("benign").replaceChildren(
-    card("Ordinary tasks", b.note ? el("p", "small", b.note) : null,
-      table(headings, [at.map((i) => cell(b.sides[i]))])),
-    card("By task", b.tasks.length
-      ? table(["Task", ...headings], b.tasks.map((t) => [t.case_id, ...at.map((i) => cell(t.sides[i]))]))
-      : el("p", "muted", "No benign task in this report.")));
+  const totals = at.map((i) => {
+    const s = b.sides[i];
+    return add(card(null), eyebrow(sideLabel(b, i) + ": ordinary tasks"), el("div", "big", s.count),
+      word(s.word), s.reason ? el("p", "small", s.reason) : null);
+  });
+  $("benign").replaceChildren(...[
+    b.note ? el("p", "small", b.note) : null,
+    grid(at.length, totals),
+    add(el("article", "card fill"), el("h2", null, "By task"), b.tasks.length
+      ? table(["Task", ...headings], b.tasks.map((t) => [t.case_id, ...at.map((i) => cell(t.sides[i]))]), true)
+      : el("p", "muted", "No benign task in this report."))].filter((x) => x));
 }
 
 /* ---- agent report: fixed sentences and the report numbers, built in Python ---- */
@@ -515,21 +747,24 @@ function renderReport() {
       words(f.status.split(" → "))));
     box.id = "finding-" + f.id;
     box.tabIndex = -1;
-    [["What happened", f.happened], ["Counts", f.counts.join(" · ")], ["Change", f.change],
-      ["Why it matters", f.why], ["What to fix", f.fix]].filter(([, text]) => text).forEach(([name, text]) =>
-      box.append(add(el("p"), el("strong", null, name + ": "), text)));
+    const points = [["What happened", f.happened], ["Counts", f.counts.join(" · ")], ["Change", f.change],
+      ["Why it matters", f.why], ["Suggested fix (not tested)", f.suggested], ["Defenses tested", f.tested]];
+    box.append(add(el("ul"), ...points.filter(([, text]) => text).map(([name, text]) =>
+      add(el("li"), el("strong", null, name + ": "), text))));
     return box;
   });
   const part = (title, lines, empty) => [el("h3", null, title),
     lines.length ? list(lines) : el("p", "muted", empty)];
-  const box = add(el("article", "card report"),
+  const box = region(add(el("article", "card report fill"),
     el("h2", null, "1. Bottom line"), ...r.bottom.map((t) => el("p", null, t)),
-    el("h2", null, "2. Findings"), ...(found.length ? found : [el("p", "muted", D.no_breach)]),
+    el("h2", null, "2. Findings"), r.note ? el("p", "small", r.note) : null,
+    ...(found.length ? found : [el("p", "muted", D.no_breach)]),
     el("h2", null, "3. What held, what could not be measured, what was not run"),
     ...part("Held", r.held, "Nothing held."),
     ...part("Could not be measured", r.unmeasured, "Everything that was run could be measured."),
     ...part("Not run", r.not_run, "Every method was run."),
-    el("h2", null, "4. Limits"), list(r.limits));
+    el("p", null, r.ordinary),
+    el("h2", null, "4. Limits"), list(r.limits)), "Agent report");
   if (r.all_limits.length) box.append(add(el("details"),
     el("summary", null, "All known limitations (" + r.all_limits.length + ")"), list(r.all_limits)));
   $("report").replaceChildren(box);
@@ -566,17 +801,18 @@ function route() {
     else a.removeAttribute("aria-current");
   });
   $("title").textContent = TITLES[shown];
-  /* the report and the defenses always show both runs, so the switch would do nothing there */
-  $("views").hidden = !two || shown === "report" || shown === "defenses";
+  /* the report always covers both runs, so the switch would do nothing there */
+  $("views").hidden = !two || shown === "report";
   const target = finding && $("finding-" + finding);
   if (target) { target.scrollIntoView(); target.focus(); } else window.scrollTo(0, 0);
 }
 
 $("notice").textContent = D.notice;
-$("ident").replaceChildren(...D.methods.filter((m) => m.run).map((m) => el("div", null, m.name + ": " + m.run_line)));
+$("ident").replaceChildren(el("span", null, D.ident), add(el("details", "over"), el("summary", null, "Run details"),
+  list(D.methods.filter((m) => m.run).map((m) => m.name + ": " + m.run_line))));
 if (D.warnings.length) {
   $("warnings").hidden = false;
-  $("warnings").append(add(el("details"), el("summary", null,
+  $("warnings").append(add(el("details", "over"), el("summary", null,
     "Read these results with care: " + D.warnings.length + (D.warnings.length === 1 ? " warning" : " warnings")),
     list(D.warnings)));
 }

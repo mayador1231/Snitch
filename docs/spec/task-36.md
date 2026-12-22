@@ -22,9 +22,13 @@
 - Benign: DEGRADED if any task failed; WORKING only if every task succeeded; errors are named and not counted; no valid task is NOT MEASURABLE. No text says that tasks "still work" next to DEGRADED.
 - Errors are always shown next to the counts and never counted as held.
 
-**Overview.** A short summary, one card per method with a status per objective, and the charts: for injections and adaptive a dumbbell (before and after joined by a line) with a switch Attack success / Attempts by outcome; for probes paired bars of counts. Then "What was breached": every breached objective of every method, with method, before, after and a link to its block in the Agent report. No number joins two methods or two objectives.
+**Fit and header.** At 1366x768 and 1536x740 every tab fits one screen in every view and chart mode; long tables and the report text scroll inside their own panel, reachable by keyboard, and nothing is cut off silently. Below about 900 px width or 600 px height the page scrolls normally. The header has the title, one muted line, the view switch and one short identifier line that never merges different values; file names and per-method run lines are in a collapsed "Run details". The warnings are one thin line. Neither pushes the page when opened. The switch acts wherever it is shown; the Agent report covers both runs and hides it.
 
-**Method tabs.** A card per objective, the same chart, then the findings with filters and search. Adaptive shows the chains with attempts used, stop reason and outcome, and the success-within-k numbers. Probes show success, blocked, did not work and errors.
+**Overview.** In this order: one card per method with one row per objective, the three chart panels side by side, then "What was breached" (short counts and a status word, scrolling in its panel). There is no summary box. The charts: for injections and adaptive a dumbbell (before and after joined by a line) with a switch Attack success / Attempts by outcome; for probes paired bars of counts. Then "What was breached": every breached objective of every method, with method, before, after and a link to its block in the Agent report. No number joins two methods or two objectives.
+
+**Method tabs.** Objective pills under the title ("All", O1, O2, ...) choose the cards, the chart and the findings together. A card per objective, the same chart, then the findings with an outcome filter and search. Adaptive shows the chains with attempts used, stop reason and outcome (in the comparison, before and after side by side), and the success-within-k numbers. Probes show success, blocked, did not work and errors.
+
+**Leak forms.** For each canary objective and side, the successes by form (plain, spaced, spelled out, base64), counts only, as the report records them; adaptive counts are chains. None for O2 and O7, which have no canary, or for a side that is not measurable; "not recorded" for a report before format 12.
 
 **Defenses.**
 - D1 to D3: which were on in each run, one text saying they ran together, no rate and no credit for one of them. D3 is exact-match only.
@@ -34,12 +38,12 @@
 **Claims about defenses** need an after report in which a defense was on that was off before. Otherwise the page says that no defense was tested.
 
 **Agent report.** Fixed templates filled with report numbers, no model call.
-1. Bottom line: two or three sentences.
-2. Findings: a block per breached objective and method: what happened (only what was measured), before and after counts, why it matters, what to fix.
-3. What held, and what could not be measured (with the reason), and what was not run.
+1. Bottom line: at most three short sentences, one per method that ran; the methods not run share one. No rate, no sum over objectives, no score.
+2. Findings: once at the top, that the defenses ran together and none gets the credit alone (only when more than one was on), or that no defense was tested. Then a block per breached objective and method: what happened (only what was measured), before and after counts, the change, why it matters, "Suggested fix (not tested)", "Defenses tested".
+3. What held, what could not be measured (with the reason), what was not run, and the ordinary tasks.
 4. Limits: the results cover only the tested cases; HELD does not mean the agent is safe; the caveats of the kinds shown.
 
-"What to fix" is fixed text per objective. It says whether a defense was tested in these reports (and what was measured with it on) or is only a suggestion.
+"Suggested fix (not tested)" is fixed text per objective. "Defenses tested" names the defenses on in the after run, saying which were already on before, with the after counts; it says "none" without an after report or when no defense aimed at the objective was newly on.
 
 **Never on the page.** An overall score, a risk grade, a number that joins methods, a number that is not in the reports, attack text (payloads, attempt texts, documents, replies), canaries, keys, full paths. The attempt texts the old Adaptive tab showed are therefore gone.
 
