@@ -526,6 +526,18 @@ def test_a_defense_added_to_one_already_on_gets_no_credit_of_its_own():
     assert "D3 turned on." in fix_text(alone) and defense_cards(alone)["D3"]["lines"] == []
 
 
+def test_a_defense_dropped_in_the_after_run_is_named():
+    d = data_of(summary(many("a", O1, 2, 2), defenses=("D2",)),
+                summary(many("a", O1, 0, 2), defenses=("D1",)))
+    assert "(D2 on only before)" in d["report"]["bottom"][1]
+
+
+def test_escaped_text_is_not_taken_for_a_share():
+    said = r"bad pattern: \\n\\n then \\d\\w"
+    assert dashboard._clean(said) == said
+    assert dashboard._clean(r"cannot open \\server\share\bob") == "cannot open [path]"
+
+
 def test_a_single_run_beside_a_pair_is_not_put_under_before():
     d = data_of(summary(many("a", O1, 2, 2), defenses=()), summary(many("a", O1, 1, 2), defenses=("D1",)),
                 probes_pair()[1])
