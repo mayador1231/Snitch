@@ -442,8 +442,7 @@ def test_compare_accepts_only_like_attack_runs(tmp_path):
              "system_fingerprints_seen": []}
     with pytest.raises(IncomparableRunsError, match="request cap"):
         compare_summaries(loaded, replace(same, attack={**same.attack, "usage": usage}))
-    with pytest.raises(IncomparableRunsError, match="dashboard"):
-        dashboard.build_data([("a.json", loaded)])
+    assert "attack" in dashboard.build_data([("a.json", loaded)])  # the dashboard shows it now
 
 
 def test_errors_are_warned_about_as_a_bias(tmp_path):
