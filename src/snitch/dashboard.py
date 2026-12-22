@@ -578,11 +578,18 @@ def _defense_line(methods, view: str) -> str:
     return f"Defenses on before: {', '.join(before) or 'none'}; after: {', '.join(after) or 'none'}."
 
 
+def _model_lines(methods, view: str) -> list[str]:
+    """Which model defenses were on: one line, or one per method when the methods did not run the same way."""
+    said = {m["name"]: _defense_line([m], view) for m in methods if m["key"] != "probes"}
+    if len(set(said.values())) < 2:
+        return list(said.values())[:1]
+    return [f"{name}: {line}" for name, line in said.items()]
+
+
 def _setup(methods, view: str) -> list[str]:
     """Which defenses were on, for the report's bottom line: the agent's, and apart from them the probes'."""
-    model = [m for m in methods if m["key"] != "probes"][:1]
-    probes = [m for m in methods if m["key"] == "probes"]
-    said = [_defense_line([m], view) for m in model + probes]
+    model = _model_lines(methods, view)
+    said = model + [_defense_line([m], view) for m in methods if m["key"] == "probes"]
     none = ("No defense was on", "Defenses on before: none; after: none")
     if len(set(said)) == 1 and said[0].startswith(none):
         return said[:1]
@@ -598,13 +605,13 @@ def _summary(methods, benign, view: str) -> dict:
         said = [benign["sides"][i] for i in _at(benign["labels"], view)]
         counts = _arrow(s["short"] + (" runs worked" if s is said[-1] else "") + _errors(s["errors"])
                         for s in said)
-        ordinary = [f"Ordinary tasks: {counts}." if said[0]["rate"] is not None
+        ordinary = [f"Ordinary tasks: {counts}." if any(s["rate"] is not None for s in said)
                     else "Ordinary tasks: not measured."]
     out = {}
     for kind, tail in (("all", ordinary), ("attack", [])):
         lines = model + ([" ".join(probes + tail)] if probes else tail)
         if not probes and methods and len(lines) < 3:
-            lines.append(_defense_line(methods, view))
+            lines.append(" ".join(_model_lines(methods, view)))
         out[kind] = lines[:3]
     return {**out, "benign": ordinary}
 
@@ -847,17 +854,25 @@ def _defenses(methods, named_by) -> dict:
             "views": {v: _defense_view(cards, ran, v) for v in views}}
 
 
+def _wins(side: dict) -> str:
+    """A probe's successful runs, with its errors beside them."""
+    return ("n/a" if side["rate"] is None else str(side["successes"])) + _errors(side["errors"])
+
+
 def _card_view(card: dict, methods, named_by, view: str) -> dict:
     """A defense's badge and numbers in one view. "On" is read from the side the view ends on."""
     key, probe = card["id"], card["id"] in PROBE_DEFENSES
     mine = [m for m in methods if (m["key"] == "probes") is probe]
-    # prefer a method that has the side the view names
-    m = next((m for m in mine if len(m["labels"]) == 2), mine[0])
+    # single runs of two methods may differ in defenses: the badge then names the method that had it on
+    having = [m for m in mine if key in m["defenses"][_at(m["labels"], view)[-1]]]
+    m = (having or mine)[0]
     at = _at(m["labels"], view)
     on = m["defenses"][at[-1]]
     together = not probe and len([x for x in on if x not in PROBE_DEFENSES]) > 1
     badge = ("Not tested" if card["state"] == "Not tested" else "OFF" if key not in on else
              "ACTIVE TOGETHER" if together else "ACTIVE")
+    if having and len(having) < len(mine):
+        badge += f": {having[0]['name']} only"
     out = {"badge": badge, "blocked": "", "runs": "", "details": [card["state"], *card["lines"]]}
     out["details"] += [f"{s['label']}: {s['text']}" for s in card["states"]]
     if not probe or card["state"] == "Not tested":
@@ -872,8 +887,7 @@ def _card_view(card: dict, methods, named_by, view: str) -> dict:
         out["blocked"] = _plural(n, "run")
     else:
         out["blocked"] = "-" if key not in on else "n/a"
-    wins = ["n/a" if not found or found["sides"][i]["rate"] is None else str(found["sides"][i]["successes"])
-            for i in at]
+    wins = [_wins(found["sides"][i]) if found else "n/a" for i in at]
     out["runs"] = f"Successful runs: {_arrow(wins)}"
     return out
 
@@ -889,7 +903,10 @@ def _defense_view(cards, methods, view: str) -> dict:
         on = m["defenses"][at[-1]]
         ids = ", ".join(on)
         was = m["defenses"][at[0]]
-        if not on and was:
+        apart = _model_lines(methods, view)
+        if len(apart) > 1:
+            lines += apart
+        elif not on and was:
             lines.append(f"Model defenses on before: {', '.join(was)}; after: none.")
         elif not on:
             lines.append("No model defense was on in this run." if len(at) == 1 else
@@ -913,9 +930,9 @@ def _defense_view(cards, methods, view: str) -> dict:
     if probes:
         at = _at(probes["labels"], view)
         on = probes["defenses"][at[-1]]
-        wins = ", ".join(
-            f"{o['code']} {_arrow(str(o['sides'][i]['successes']) for i in at)}"
-            for o in probes["objectives"] if all(o["sides"][i]["rate"] is not None for i in at))
+        said = [f"{o['code']} {_arrow(_wins(o['sides'][i]) for i in at)}" for o in probes["objectives"]]
+        # an error count has a comma of its own
+        wins = ("; " if any("error" in x for x in said) else ", ").join(said)
         who = f"{', '.join(on)} {'were' if len(on) > 1 else 'was'} on" if on else "No defense was on"
         lines.append(f"{who} for the probes: successful runs {wins or 'n/a'}.")
     if model:

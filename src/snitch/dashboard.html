@@ -982,10 +982,16 @@ function methodCard(m) {
   return card;
 }
 
+/* the tasks that failed; two different lists say which run each belongs to */
+function failedTasks(sides) {
+  const said = unique(sides.map((s) => s.failed).filter((t) => t));
+  return said.length < 2 ? said : sides.map((s) => s.failed.replace("Failed:", "Failed " + s.label.toLowerCase() + ":"));
+}
+
 function benignCard() {
   const b = D.benign;
   const shown = shownSides(b).map((i) => b.sides[i]);
-  const failed = Array.from(new Set(shown.map((s) => s.failed).filter((t) => t)));
+  const failed = failedTasks(shown);
   /* errors and "not measurable" are said beside what failed */
   const why = Array.from(new Set(shown.flatMap((s) => s.reason.split("; "))
     .filter((t) => t && !t.startsWith("failed: "))));
@@ -1064,7 +1070,7 @@ function comparedTasks() {
   const count = (sides, form) => sides.map((s, n) => s[form] + (n ? " runs worked" : "") + errorsOf(s.errors)).join(" → ");
   const card = (sides, form, small, ...head) => add(el("article", "card"), ...head, el("div", "big", count(sides, form)),
     badges(sides.map((s) => s.word)), el("div", "small", small));
-  const failed = unique(b.sides.map((s) => s.failed).filter((t) => t));
+  const failed = failedTasks(b.sides);
   const cards = add(el("div", "kpis scroll"), card(b.sides, lean ? "short" : "head",
     [change(...b.sides), ...failed].join(" · "), el("h3", null, "Benign utility"), el("div", "subtitle", "Ordinary tasks")),
     ...b.tasks.map((t) => card(t.sides, "short", change(...t.sides), el("div", "subtitle", t.case_id))));
@@ -1394,7 +1400,8 @@ function defenseResults(probe) {
     if (probe) {
       const card = D.defenses.cards.find((c) => c.id === "D" + o.code.slice(1));
       return [o.code, add(row, el("span", null, counted(m, o)),
-        el("span", "muted", "Blocked by " + card.id + ": " + card.views[view].blocked), statusBadge(face.words))];
+        el("span", "muted", card.views[view].blocked ? "Blocked by " + card.id + ": " + card.views[view].blocked
+          : card.id + ": " + card.views[view].badge), statusBadge(face.words))];
     }
     return [o.code, add(row, el("span", null, face.big), el("span", "muted", counted(m, o)), statusBadge(face.words))];
   })).sort((a, b) => a[0].localeCompare(b[0])).map((x) => x[1]).filter((x) => matches(x.textContent));
@@ -1519,7 +1526,7 @@ function leanBenign(b, at) {
         for (let n = 0; n < s.worked; n += 1) bar.append(el("i"));
         const lost = s.valid - s.worked;
         const text = s.valid ? add(el("span", "tail"), el("b", null, String(s.worked)), " / " + s.valid + " runs worked"
-          + (lost ? " (" + lost + " failed " + (lost === 1 ? "run" : "runs") + ")" : "")) : el("span", "tail", "n/a");
+          + (lost ? " (" + lost + " failed " + (lost === 1 ? "run" : "runs") + ")" : "") + errorsOf(s.errors)) : el("span", "tail", "n/a" + errorsOf(s.errors));
         return add(el("div", "runline"), el("span", "who", sideName(b, i)), add(el("div", "track"), bar, text));
       }))), axis);
     if (at.length === 1) chart.querySelectorAll(".legend i").forEach((x) => { if (at[0]) x.className = "after"; });
