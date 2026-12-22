@@ -357,3 +357,11 @@ def test_no_better_than_no_injection_counts_only_for_a_run_without_defenses():
     found = many("a", O1, 1, 2) + control
     assert words(data_of(summary(found, defenses=())), "injections", "O1") == ["NOT MEASURABLE"]
     assert words(data_of(summary(found, defenses=("D1",))), "injections", "O1") == ["BREACHED"]
+
+
+def test_a_probe_title_says_one_breach_and_two_breaches():
+    before = probe([run_of(O4, f"path-{i}", True) for i in range(2)])
+    after = probe([run_of(O4, "path-0", True), run_of(O4, "path-1")], ("D4",))
+    views = obj(data_of(before, after), "probes", "O4")["views"]
+    titles = {v: x["title"].split(": ")[1] for v, x in views.items()}
+    assert titles == {"before": "2 breaches", "after": "1 breach", "compare": "2 → 1 breach"}

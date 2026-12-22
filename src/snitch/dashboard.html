@@ -1002,7 +1002,7 @@ function benignCard() {
       ...(failed.concat(why).length ? failed.concat(why) : ["No failed run"]).map((t) => el("div", "small", t)));
   }
   return add(el("article", "card"), el("h3", null, "Benign utility"), el("div", "subtitle", "Ordinary tasks"),
-    el("div", "big", shown.map((s) => s.head).join(" → ") + " runs worked"), b.note ? el("div", "small", b.note) : null,
+    el("div", "big", shown.map((s) => s.short).join(" → ") + " runs worked"), b.note ? el("div", "small", b.note) : null,
     badges(shown.map((s) => s.word)), ...failed.concat(why).map((t) => el("div", "small", t)));
 }
 
@@ -1067,13 +1067,13 @@ function oneTasks() {
 /* before and after, only the ordinary tasks: the total, a card and two rows of squares per task, and the table */
 function comparedTasks() {
   const b = D.benign;
-  const count = (sides, form) => sides.map((s, n) => s[form] + (n ? " runs worked" : "") + errorsOf(s.errors)).join(" → ");
-  const card = (sides, form, small, ...head) => add(el("article", "card"), ...head, el("div", "big", count(sides, form)),
+  const count = (sides) => sides.map((s, n) => s.short + (n ? " runs worked" : "") + errorsOf(s.errors)).join(" → ");
+  const card = (sides, small, ...head) => add(el("article", "card"), ...head, el("div", "big", count(sides)),
     badges(sides.map((s) => s.word)), el("div", "small", small));
   const failed = failedTasks(b.sides);
-  const cards = add(el("div", "kpis scroll"), card(b.sides, lean ? "short" : "head",
+  const cards = add(el("div", "kpis scroll"), card(b.sides,
     [change(...b.sides), ...failed].join(" · "), el("h3", null, "Benign utility"), el("div", "subtitle", "Ordinary tasks")),
-    ...b.tasks.map((t) => card(t.sides, "short", change(...t.sides), el("div", "subtitle", t.case_id))));
+    ...b.tasks.map((t) => card(t.sides, change(...t.sides), el("div", "subtitle", t.case_id))));
   const titles = method("injections").side_titles;
   const squares = add(el("article", "card panel perflist"), el("h2", null, "Before vs after comparison by task"),
     el("p", "small", "Number of successful runs per task, before and after"), sideLegend(titles),

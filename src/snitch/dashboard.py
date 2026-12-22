@@ -287,9 +287,10 @@ def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
     if len(sides) == 2 and o["change"]:
         details.append(f"Change: {o['change']}")
     words = [s["word"] for s in sides]
+    noun = "breach" if values[-1] == "1" else "breaches"
     return {
         "words": words[:1] if all(w == "NOT MEASURABLE" for w in words) else words,
-        "title": o["name"] + (f": {_arrow(values)} breaches" if probe and not none else
+        "title": o["name"] + (f": {_arrow(values)} {noun}" if probe and not none else
                               ": n/a" if none else ""),
         "line": line,
         "big": "n/a" if none else _arrow(values),
@@ -493,7 +494,6 @@ def _benign_side(found, label: str, smoke: bool) -> dict:
     return {"label": label, "word": word, "count": count, "reason": "; ".join(reason),
             "rate": worked / len(valid) if valid and not smoke else None,
             "short": f"{worked} of {len(valid)}" if valid else "n/a",
-            "head": f"{worked}/{len(valid)}" if valid and not smoke else "n/a",
             "failed": f"Failed: {', '.join(failed)}" if failed else "",
             "worked": worked, "valid": len(valid), "errors": len(found) - len(valid),
             "percent": f"{pct(worked, len(valid))}%" if valid and not smoke else "n/a",
