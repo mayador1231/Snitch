@@ -83,13 +83,13 @@ def test_arrows_never_scroll(capsys):
 
 @pytest.mark.parametrize("up,down", [("wheelup", "wheeldown"), ("pageup", "pagedown"), ("home", "end")])
 def test_the_wheel_and_the_keys_scroll(capsys, up, down):
-    r, _ = session(capsys, [*HELP, up, down, "q"], height=16)
+    r, _ = session(capsys, [*HELP, up, down, "q"], height=16, clock=unhurried())
     end, scrolled, back = screens(r.out)[-3:]
     assert scrolled != end and back == end
 
 
 def test_the_logo_is_reached_by_scrolling_up(capsys):
-    r, _ = session(capsys, [*HELP, "home", *["wheeldown"] * 70, "q"], height=30)
+    r, _ = session(capsys, [*HELP, "home", *["wheeldown"] * 70, "q"], height=30, clock=unhurried())
     seen = screens(r.out)
     end = seen[1 + 1]  # start screen, help, then the view at its end
     assert any(LOGO_TOP in f[0] for f in seen[2:]) and LOGO_TOP not in "\n".join(end)
@@ -310,6 +310,7 @@ def test_every_waiting_notch_is_painted_on_its_own(capsys):
 
 def test_scrolling_down_returns_to_the_panel_in_a_window_below_its_size(capsys):
     screen, live = board_on(9, [])
+    screen.io.clock = unhurried()  # only the wheel reads it from here: the panel keeps its own
     end = screens(capsys.readouterr().out)[-1]
     assert "IN PROGRESS" in end[0]
     for key in ("wheelup", "wheeldown"):
@@ -374,6 +375,11 @@ def release(x, y):
 
 def select(a, b):
     return [press(*a), drag(*b), release(*b)]
+
+
+def unhurried():
+    """A clock with a long pause between any two looks, so every wheel report is a notch of its own."""
+    return itertools.count().__next__
 
 
 def calm():
@@ -448,7 +454,7 @@ def test_resting_at_the_bottom_edge_scrolls_and_copies_more_than_a_window():
     screen.io.key = Script(press(1, 3), drag(8, 10), release(8, 10), KeyboardInterrupt, "x")
     screen.top = 0
     screen._repaint()
-    waits = iter([True, True, *[False] * 20])  # the timer has its turn before the release
+    waits = iter([True, True, *[False] * 60])  # the timer has its turn before the release
     screen.io.pending = lambda: next(waits, True)
     assert screen._key() == "x"
     lines = copied[0].split("\n")
@@ -706,7 +712,7 @@ def test_a_finished_run_scrolls_under_a_held_button():
     screen, live = board_on(20, [], copy=into(copied), clock=clock)
     screen.io.nap = lambda s: setattr(clock, "t", clock.t + s)
     screen.io.key = Script(press(1, 3), drag(8, 20), release(8, 20), KeyboardInterrupt, "enter", "enter")
-    waits = iter([True, True, *[False] * 20])
+    waits = iter([True, True, *[False] * 60])
     screen.io.pending = lambda: next(waits, True)
     screen.top = 0
     live.board.wait()
@@ -934,3 +940,37 @@ def test_the_typed_menu_installs_no_handler(capsys):
     before, during = signal.getsignal(signal.SIGINT), []
     drive(capsys, lambda: during.append(signal.getsignal(signal.SIGINT)) or "q")
     assert during == [before]
+
+
+# ---- smooth scrolling ----
+def test_the_wheel_moves_three_rows_after_a_pause_and_one_in_a_stream():
+    clock = Clock()
+    screen = start_screen._Screen(make_io(keys=[], clock=clock)[0], GOOD_FETCH, None, None)
+    screen.total, screen.room, seen = 200, 30, []
+    for pause in (0.25, 0.03, 0.05, 0.09, 0.11, 0.02):
+        clock.t += pause
+        screen._swallow("wheelup")
+        seen.append(screen.top)
+    assert seen == [167, 166, 165, 164, 161, 160]
+
+
+def test_every_reader_waits_at_most_20_ms():
+    naps = []
+    screen, live = board_on(100, [], nap=naps.append, clock=Clock())
+    steps = []
+    live._halt.wait = lambda s: steps.append(s) or True
+    live._ticker()
+    for read in (screen._key, live.board.wait):
+        waits = iter([False, True])
+        screen.io.pending, screen.io.key = lambda w=waits: next(w), Script("q")
+        read()
+    assert len(naps) == 2 and len(steps) == 1 and max(naps + steps) <= 0.02
+
+
+def test_every_frame_is_one_synchronized_update(capsys):
+    r, _ = session(capsys, [*HELP, "home", "end", "q"], height=16)
+    frames = r.out.split(LEAVE)[0].split(CLEAR)[1:]
+    assert CLEAR.startswith("\x1b[?2026h") and LEAVE.startswith("\x1b[?2026l") and len(frames) > 3
+    for frame in frames:
+        assert frame.count("\x1b[?2026l") == 1 and "\x1b[?2026h" not in frame
+        assert frame.endswith(("\x1b[?2026l", "\x1b[?2026l" + ON, "\x1b[?2026l" + OFF))

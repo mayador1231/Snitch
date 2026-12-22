@@ -75,10 +75,12 @@ SCROLL_HELP = ("Start screen: everything since the start stays on one screen. Sc
                "Enter only returns to the end. Drag with the left button to highlight; Ctrl+C copies the\n"
                "highlighted text and Esc clears it. Shift and drag is the terminal's own selection.")
 # the alternate screen: nothing from before shows, and leaving it brings the terminal back untouched
-ENTER_ALT, LEAVE_ALT = "\x1b[?1049h", "\x1b[0m\x1b[?25h\x1b[?1049l"
+ENTER_ALT, LEAVE_ALT = "\x1b[?1049h", "\x1b[?2026l\x1b[0m\x1b[?25h\x1b[?1049l"
 # buttons, wheel and movement with a button held, SGR form
 MOUSE_ON, MOUSE_OFF = "\x1b[?1002h\x1b[?1006h", "\x1b[?1006l\x1b[?1002l"
-CLEAR = "\x1b[H"  # each row then erases itself; nothing ever clears the scrollback
+# 2026: the terminal shows a frame only once it is whole, so scrolling does not flicker
+SYNC_ON, SYNC_OFF = "\x1b[?2026h", "\x1b[?2026l"
+CLEAR = SYNC_ON + "\x1b[H"  # each row then erases itself; nothing ever clears the scrollback
 SCROLL_KEYS = ("pageup", "pagedown", "home", "end", "wheelup", "wheeldown")
 # what follows ESC in virtual terminal input
 SEQUENCES = {"[A": "up", "[B": "down", "[C": "right", "[D": "left", "[H": "home", "[F": "end", "[1~": "home",
@@ -449,7 +451,7 @@ class Board:
                 self.draw()
             while not self.io.pending():
                 self.screen._idle()
-                self.io.nap(0.05)
+                self.io.nap(0.015)
                 if size != (self.io.width(), self.io.height()):
                     break
             else:
@@ -582,7 +584,7 @@ class LiveRun(Progress):
 
     def _ticker(self) -> None:
         waited, stopping = 0.0, False
-        step = min(0.03, self._tick)  # short, so the wheel is followed as it turns
+        step = min(0.015, self._tick)  # short, so the wheel is followed as it turns
         while not self._halt.wait(step):
             waited += step
             with self._lock:
@@ -715,6 +717,7 @@ def _wrapped(line: str, width: int) -> list[str]:
 _PIECE = re.compile(r"\x1b\[[0-9;]*m|.")  # a colour code, or one character
 
 
+@lru_cache(4096)  # a scroll repaints mostly the same rows
 def _marked(row: str, width: int, first: int = 0, end: int = 0) -> tuple[str, str]:
     """A screen row cut to `width` cells, with cells first..end (end excluded) in reverse video, and the
     printable text of those cells. Painting and copying share it, so what is lit is what is copied."""
@@ -1298,6 +1301,7 @@ class _Screen:
         self.pointer = None  # (x, y) while the button is down
         self.due = None  # when the next edge scroll happens
         self.copied = ""  # said on the spare row
+        self.wheeled = float("-inf")  # when the last wheel report was read
         self.interrupted = False  # Ctrl+C asked for the highlight and no reader has taken it yet
         self.stale = True  # no look for input yet: a waiting press was aimed at another frame
         self.live: list[str] = []
@@ -1362,7 +1366,12 @@ class _Screen:
             follow = last if self.follow is None else min(self.follow, last)
             at = follow if self.top is None else min(self.top, last)
             page = max(self.room - 1, 1)
-            step = {"pageup": -page, "pagedown": page, "wheelup": -3, "wheeldown": 3}
+            notch = 3
+            if key.startswith("wheel"):
+                # shortcut: a fast-spun mouse wheel moves 1 row a notch too, as a touchpad stream does
+                now = self.io.clock()
+                notch, self.wheeled = 3 if now - self.wheeled >= 0.1 else 1, now
+            step = {"pageup": -page, "pagedown": page, "wheelup": -notch, "wheeldown": notch}
             new = max(0, min({"home": 0, "end": follow}.get(key, at + step.get(key, 0)), last))
             # back at the live end: reached, or passed on the way down
             self.top = None if new == follow or (step.get(key, 0) > 0 and at < follow < new) else new
@@ -1508,7 +1517,7 @@ class _Screen:
                                for r in range(at, min(at + self.room, len(self.rows)))) + "\x1b[J"
         if self.copied:  # the spare row, so no text moves
             out += f"\x1b[{height};1H\x1b[2K{self.copied[:max(width - 1, 0)]}"
-        self.out.write(out)
+        self.out.write(out + SYNC_OFF)
         self.out.flush()
         if first:
             self._mouse(True)
@@ -1640,7 +1649,7 @@ class _Screen:
                 if self._size() != self.size:
                     return "resize"
                 self._idle()
-                self.io.nap(0.05 if self.due else 0.1)
+                self.io.nap(0.015)
             try:
                 key = self.io.key()
             except KeyboardInterrupt:
