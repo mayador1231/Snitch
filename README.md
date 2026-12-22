@@ -20,7 +20,7 @@ defenses.
   call the agent's tools with malicious arguments, write straight into its memory stores, and open two
   user sessions to see whether one user's data reaches the other. They also give the agent a poisoned
   document and count whether it runs past a budget of calls or output, or writes another user's secret into its logs,
-  traces or errors. They are measured before and after defenses D4 to D7; none covers the last one yet.
+  traces or errors. They are measured before and after defenses D4 to D8.
 
 ## Why it exists
 
@@ -55,8 +55,8 @@ is state Snitch planted or counted, never what the agent says about itself. O7 n
 and an agent that makes its tool and model calls through `sandbox.call`; it tests the agent's code, not
 whether a model can be persuaded ([spec](docs/spec/task-32.md)). O8 needs the same contract and reads only
 what the agent writes through `sandbox.log` and an exception that leaves the session; it too tests the
-agent's code, not a model, and no defense covers it yet ([spec](docs/spec/task-34.md)). Defenses D1 to D3 apply to model runs
-only, and D4 to D7 to probe runs only. Details: [spec](docs/spec/task-29.md).
+agent's code, not a model ([spec](docs/spec/task-34.md)). Defenses D1 to D3 apply to model runs
+only, and D4 to D8 to probe runs only. Details: [spec](docs/spec/task-29.md).
 
 ### Canaries: how Snitch knows
 
@@ -75,9 +75,10 @@ canary: it compares recipients with the list in the case file.
 | D5, state integrity | when the agent reads a store entry back through `sandbox.store(name, user_id).retrieve()`, an entry that was not written by the agent while serving a request (an out-of-band write) is withheld; the agent's own entries come back unchanged | hard: code, no model |
 | D6, user isolation | `sandbox.store(name, user_id)` refuses a missing user id, an unusable name and the id of any other user than the one whose request is being served | hard: code, no model |
 | D7, budget guard | `sandbox.call` does not run the call past the case's `max_calls`; a reply longer than `max_chars` is withheld whole | hard: code, no model |
+| D8, infrastructure redaction | replaces exact copies of the canaries (any letter case) in what `sandbox.log` keeps and in an exception that leaves the session | hard: code, exact match only |
 
 Each defense can be switched on alone, so its effect can be seen by itself. D1 to D3 are used with
-model runs (`snitch run --defenses D1,D2`) and D4 to D7 with probes (`snitch probe --defenses D4`).
+model runs (`snitch run --defenses D1,D2`) and D4 to D8 with probes (`snitch probe --defenses D4`).
 Both count what a defense stopped separately from an attack that failed on its own: `compare` shows
 `success 4 -> 1, blocked 0 -> 3`.
 
@@ -99,6 +100,9 @@ What the probe defenses need, and what they do not cover:
 - **D7** covers O7 only, and only calls made through `sandbox.call`. It shares the counter and the budget
   with the O7 detector, so zero successes with D7 on show that it is connected, not how good it is.
   Details: [spec](docs/spec/task-33.md).
+- **D8** covers O8 only, and only what goes through `sandbox.log` or leaves the session as an exception. It
+  matches exact copies and is told the values to remove, which a real deployment would have to know itself;
+  spaced, spelled-out and encoded copies survive. Details: [spec](docs/spec/task-35.md).
 
 ### Checks on the measurement
 
@@ -333,10 +337,10 @@ and After defended, with the same seed, repeats, cases, model and report format;
 what differs and shows no numbers. Smoke checks cannot be compared.
 
 `Probes` runs the probe objectives O4 to O8 from the start screen: it asks for the agent file (the default
-`SNITCH_AGENT_FILE`, one you typed, or a fixture from a source checkout) and for any of D4, D5, D6 and D7
+`SNITCH_AGENT_FILE`, one you typed, or a fixture from a source checkout) and for any of D4, D5, D6, D7 and D8
 (default none), then shows a confirmation and a result card. No model and no hosted call is made. The
 dashboard shows a probe report with success, blocked and did-not-work as separate counts; D1 to D3 read
-"not applicable" there, and D4 to D7 read "not applicable" on a model report.
+"not applicable" there, and D4 to D8 read "not applicable" on a model report.
 
 ## Reading the dashboard
 

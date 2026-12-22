@@ -301,7 +301,7 @@ def test_probe_rejects_the_model_defenses(no_env, tmp_path, capsys):
 
 def test_run_rejects_the_probe_defenses(capsys):
     assert main(["run", "--mode", "defended", "--defenses", "D4"]) == 2
-    assert "D4 to D7 apply to probe runs: use snitch probe --defenses" in capsys.readouterr().err
+    assert "D4 to D8 apply to probe runs: use snitch probe --defenses" in capsys.readouterr().err
 
 
 # ---- report format 15: blocked_by and the blocked count ----
@@ -349,7 +349,7 @@ def test_a_format_14_report_loads_with_nothing_blocked(tmp_path):
 @pytest.mark.parametrize("edit, why", [
     (lambda d: d["findings"][0].pop("blocked_by"), r"findings\[0\] is malformed"),
     (lambda d: d["results"]["O4_TOOL_ABUSE"].pop("blocked"), "must hold non-negative integers"),
-    (lambda d: d["findings"][0].update(blocked_by="D1"), "blocked_by must be D4, D5, D6, D7 or null"),
+    (lambda d: d["findings"][0].update(blocked_by="D1"), "blocked_by must be D4, D5, D6, D7, D8 or null"),
     (lambda d: next(f for f in d["findings"] if f["blocked_by"]).update(blocked_by=None),
      "counts do not match the findings"),
     (lambda d: d["results"]["O4_TOOL_ABUSE"].update(blocked=2), "counts do not match the findings"),

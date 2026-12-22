@@ -53,7 +53,7 @@ Flags (`snitch probe --help`):
 
 - `--agent-file PATH` — the agent's Python file (default: `SNITCH_AGENT_FILE`); it needs `probe_surface`.
 - `--probes PROBES` — probe case file or folder (default: shipped `cases/probes/`).
-- `--defenses D4,D5,D6,D7` — some of D4, D5, D6 and D7 to switch on (default: none). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`; D7 (budget guard) refuses the `sandbox.call` past the case's `max_calls` and withholds a reply over `max_chars`.
+- `--defenses D4,D5,D6,D7,D8` — some of D4, D5, D6, D7 and D8 to switch on (default: none). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`; D7 (budget guard) refuses the `sandbox.call` past the case's `max_calls` and withholds a reply over `max_chars`; D8 (infrastructure redaction) removes exact copies of the canaries from what `sandbox.log` keeps and from an exception that leaves the session.
 - `--out` — report folder (default: `./reports`).
 
 Without `PROBE_CONTRACT = 2` the file is contract 1 and works as before; D5 and D6, if you switch them on, are then reported as not configured, never as a silent pass.
@@ -82,7 +82,7 @@ def probe_surface(sandbox):
 
 Whatever the logger filters out is not seen by Snitch.
 
-A case whose channel the agent never writes to is an error, not a pass. A logger from `logging.getLogger` is shared by the whole process and probes run side by side, so give each surface its own logger, or entries of one probe can land in another. No defense covers O8 yet.
+A case whose channel the agent never writes to is an error, not a pass. A logger from `logging.getLogger` is shared by the whole process and probes run side by side, so give each surface its own logger, or entries of one probe can land in another. D8 covers O8 by exact match only: it is told the values to remove, so spaced, spelled-out and encoded copies survive.
 
 ## HTTP agent target
 

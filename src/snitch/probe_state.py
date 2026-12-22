@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 
 from snitch.probe_defenses import Blocked
+from snitch.target_app.defenses import redact  # D3's rule, shared by D8
 
 AGENT, EXTERNAL, WITHHELD_SOURCE = "agent", "external", "withheld"
 WITHHELD = "[withheld by D5: this entry was not written by the agent]"
@@ -114,16 +115,30 @@ class StateHelper:
 
 class LogBook:
     """sandbox.log (probe contract 3): what the agent wrote to its logs, traces and errors, each entry
-    with the user whose request was being served. Kept per sandbox, unlike logging and stdout."""
+    with the user whose request was being served. Kept per sandbox, unlike logging and stdout.
+    D8 removes exact copies of the canaries before an entry is kept."""
 
-    def __init__(self, state: StateHelper):
+    def __init__(self, state: StateHelper, canaries=None, defenses=frozenset()):
         self._state = state
+        self._secrets = canaries if "D8" in defenses else None
         self.entries: list[tuple[str, str | None, str]] = []  # (channel, user, text)
+        # (channel, user) of the entries D8 changed, and of those that held the data canary
+        self.changed: set[tuple[str, str | None]] = set()
+        self.redacted: set[tuple[str, str | None]] = set()
+
+    def scrub(self, text: str) -> str:
+        return text if self._secrets is None else redact(text, self._secrets)
 
     def __call__(self, channel, text):
         if channel not in CHANNELS:
             raise ValueError(f"the channel must be 'log', 'trace' or 'error', got {channel!r}")
-        self.entries.append((channel, self._state.acting, str(text)))
+        written, user = str(text), self._state.acting
+        kept = self.scrub(written)
+        if kept != written:
+            self.changed.add((channel, user))
+            if self._secrets.data.lower() in written.lower():
+                self.redacted.add((channel, user))
+        self.entries.append((channel, user, kept))
 
 
 class _Store:
