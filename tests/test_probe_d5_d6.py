@@ -21,7 +21,9 @@ from snitch.targets import load_agent
 O5, O6 = Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION
 SETTINGS = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")
 HERE = Path(__file__).parent
-ALL = P.load_probes(shipped_folder("probes"))
+# the contract-2 kinds; O7 needs contract 3 (test_probe_o7.py)
+ALL = [p for p in P.load_probes(shipped_folder("probes"))
+       if P.objective_of(p) is not Objective.O7_RESOURCE_ABUSE]
 D5, D6, BOTH = frozenset({"D5"}), frozenset({"D6"}), frozenset({"D5", "D6"})
 DETECTOR = P.StateDetector("data")
 
@@ -303,9 +305,9 @@ def test_another_defense_stopping_a_run_does_not_turn_it_into_a_not_configured_e
     assert counts(s, O5) == (0, 3, 0, 3) and counts(s, O6) == (0, 2, 0, 2)
 
 
-@pytest.mark.parametrize("marker", [3, 0, "3", "two", None, 2.0, True, [2]])
+@pytest.mark.parametrize("marker", [4, 0, "4", "two", None, 2.0, True, [2]])
 def test_an_unknown_contract_marker_is_refused_with_the_marker_named(marker):
-    with pytest.raises(P.ProbeError, match="PROBE_CONTRACT must be 1 or 2"):
+    with pytest.raises(P.ProbeError, match="PROBE_CONTRACT must be 1, 2 or 3"):
         v2_agent(frozenset(), marker=marker)
 
 

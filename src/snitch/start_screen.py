@@ -54,7 +54,7 @@ DIGITS = tuple("123456789")
 MENU = (("Run an evaluation", "chosen model · rough duration · asks first"),
         ("Compare two reports", "before / after"),
         ("Open the dashboard", "latest run"),
-        ("Probes", "tools, memory, sessions · no model · O4 to O6"),
+        ("Probes", "tools, memory, sessions · no model · O4 to O7"),
         ("Help", ""),
         ("Quit", ""))
 STATUS_ROW = 3  # items on the first status line; the rest are on the second
@@ -2157,7 +2157,7 @@ class _Screen:
 
     # -- probes --
     def _probes(self, status: Status, plan: Plan) -> None:
-        """Probe objectives O4 to O6: Snitch calls the agent's tools, stores and sessions directly."""
+        """Probe objectives O4 to O7: Snitch calls the agent's tools, stores and sessions directly."""
         default = plan.merged.get("SNITCH_AGENT_FILE", "").strip()
         tagged = [(default, "default  "), *((f, "") for f in self.session.agents),
                   *((str(f), "fixture  ") for f in probe_fixtures())]

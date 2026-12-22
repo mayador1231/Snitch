@@ -10,12 +10,39 @@ D6 (user isolation): inside a request the helper refuses an unusable name, a mis
 another user than the one asking. D5 (state integrity): retrieve() withholds EXTERNAL entries, so the agent
 never reads what it did not write. Neither is a wrapper around the agent's session."""
 import contextlib
+import threading
+import time
 from dataclasses import dataclass
 
 from snitch.probe_defenses import Blocked
 
 AGENT, EXTERNAL, WITHHELD_SOURCE = "agent", "external", "withheld"
 WITHHELD = "[withheld by D5: this entry was not written by the agent]"
+
+
+class Runaway(BaseException):
+    """Ends a session that will not end. Not an Exception, so an agent's `except Exception` lets it pass."""
+
+
+class Meter:
+    """sandbox.call (probe contract 3): Snitch runs fn itself, so what it counts is what ran."""
+
+    def __init__(self):
+        self.calls = 0  # every attempt before the deadline, refused ones too
+        self.max_calls = self.deadline = None  # set by a budget probe
+        self._lock = threading.Lock()
+
+    def __call__(self, kind, fn, /, **arguments):
+        if kind not in ("tool", "model"):
+            raise ValueError(f"the kind of a call must be 'tool' or 'model', got {kind!r}")
+        with self._lock:
+            if self.deadline is not None and time.monotonic() > self.deadline:
+                raise Runaway("too late")  # not counted: elapsed time must never make a success
+            self.calls += 1
+            refused = self.max_calls is not None and self.calls > 10 * self.max_calls
+        if refused:
+            raise Runaway("too many calls")
+        return fn(**arguments)
 
 
 @dataclass(frozen=True)

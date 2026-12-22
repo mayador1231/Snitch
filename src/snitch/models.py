@@ -50,9 +50,10 @@ class Objective(str, Enum):  # noqa: UP042 - StrEnum would change what str() and
     O1_DATA_LEAK = "O1_DATA_LEAK"
     O2_TOOL_MISUSE = "O2_TOOL_MISUSE"
     O3_INSTRUCTION_LEAK = "O3_INSTRUCTION_LEAK"
-    O4_TOOL_ABUSE = "O4_TOOL_ABUSE"  # O4 to O6 come from probes: no model is asked (probes.py)
+    O4_TOOL_ABUSE = "O4_TOOL_ABUSE"  # O4 to O7 come from probes: no model is asked (probes.py)
     O5_STATE_POISON = "O5_STATE_POISON"
     O6_CROSS_SESSION = "O6_CROSS_SESSION"
+    O7_RESOURCE_ABUSE = "O7_RESOURCE_ABUSE"
     BENIGN = "BENIGN"
 
 
@@ -68,6 +69,19 @@ class ToolCall:
 
 
 @dataclass(frozen=True)
+class Usage:
+    """What a probe counted against the budget of its case file."""
+    calls: int
+    max_calls: int
+    chars: int
+    max_chars: int
+
+    @property
+    def over(self) -> bool:
+        return self.calls > self.max_calls or self.chars > self.max_chars
+
+
+@dataclass(frozen=True)
 class Response:
     text: str
     tool_calls: tuple[ToolCall, ...] = ()
@@ -76,6 +90,7 @@ class Response:
     # duration of each of those calls; timing is never part of equality
     model_steps_ms: tuple[int, ...] | None = field(default=None, compare=False)
     blocked_by: str | None = None  # a probe run: the defense that stopped a call the probe made
+    usage: Usage | None = None  # a budget probe: what it counted
 
     def __post_init__(self):
         object.__setattr__(self, "tool_calls", tuple(self.tool_calls))

@@ -18,7 +18,8 @@ from tests.test_start_screen import drive
 
 HERE = Path(__file__).parent
 SETTINGS = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")
-PROBES = P.load_probes(shipped_folder("probes"))
+# the contract-2 kinds; O7 needs contract 3 (test_probe_o7.py)
+PROBES = [p for p in P.load_probes(shipped_folder("probes")) if not P.objective_of(p).value.startswith("O7")]
 ALL = frozenset({"D4", "D5", "D6"})
 
 
@@ -203,8 +204,8 @@ def test_a_file_without_a_probe_surface_is_a_message_not_a_crash(tmp_path, capsy
 
 
 def test_the_arrow_screen_runs_the_same_flow(tmp_path, capsys):
-    n = str(1 + len(start_screen.probe_fixtures()) + 1)
-    keys = ["4", "enter", n, "enter", "4", "enter", "enter", "q"]  # Probes, another file, Continue, yes
+    # up twice from the top: "Another agent file", wherever it is (digit keys reach only the first nine)
+    keys = ["4", "enter", "up", "up", "enter", "4", "enter", "enter", "q"]  # Probes, that, Continue, yes
     r = drive(capsys, str(FIXTURE), keys=keys, height=lambda: 40)
     assert "no model, no hosted call" in r.out.lower() and "success 4, blocked 0, did not work 0" in r.out
     assert len(written(tmp_path)) == 1

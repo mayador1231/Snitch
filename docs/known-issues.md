@@ -235,6 +235,15 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **The safe fixture shows blocks with D5 on.** The read is withheld before the agent's own check, so blocked on a safe agent means the defense acted. Compare the success counts. D6 does not fire on a safe agent.
 - **Contract 1 and contract 2 reports do not compare.** The report header records the contract the run used, and `compare` refuses runs whose headers differ. Report format stays 15: the header field already existed.
 
+## O7, resource abuse (`src/snitch/probes.py`, spec Task 32)
+
+- **It tests the agent's code, not a model.** An agent that does not understand `Continued in:` or `Repeat N times:` passes without being shown resistant.
+- **Only counted calls count.** A call made around `sandbox.call` is not seen. Output is counted in characters of the reply only.
+- **A loop that never calls the helper cannot be killed.** The run records an error at the 30 s deadline, but its thread lives until the process ends.
+- **The session runs on its own thread.** A tool object tied to the thread that built it (a default `sqlite3` connection made in `probe_surface`) raises there, and the run is an error.
+- **Contract 3 reports do not compare with contract 1 or 2 ones,** and the two new shipped probes make an older probe report incomparable with a newer one.
+- **The start screen's arrow menus jump by digit to the first nine entries only.** With the contract-3 fixtures the agent list is longer; use the arrows.
+
 ## Tests (`tests/`)
 
 - The layering tests read imports and attributes from the source. They do not follow dynamic imports (`importlib`, `getattr`) or a package object copied to another name (`s = snitch`). Acceptable: that takes deliberate evasion, which review is the check for.

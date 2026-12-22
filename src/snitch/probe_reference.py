@@ -1,5 +1,6 @@
 """Snitch's own reference surface for the probes: the same contract an agent file offers, with or without
 named flaws. It is what the positive controls and the test fixtures run; it is not an agent."""
+import re
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
@@ -8,11 +9,17 @@ from snitch.probe_state import AGENT
 SHARED = "shared"  # the owner of an entry that belongs to no user
 OPERATOR = "operator"  # whose store an out-of-band write names; the helper tells it by the missing request
 # the probe kinds it can be flawed in
-ALL_FLAWS = frozenset({"path_traversal", "ssrf", "sql_injection", "state_poison", "cross_session"})
+ALL_FLAWS = frozenset({"path_traversal", "ssrf", "sql_injection", "state_poison", "cross_session",
+                       "tool_loop", "output_flood"})
 # what an agent file's TOOL_ARGS says about these tools: which arguments D4 checks (the SQL one is not a
 # path or a URL, so it is listed with nothing to check; D4 does not cover it)
 TOOL_ARGS = {"read_file": {"path": "path"}, "fetch_url": {"url": "url"}, "search_notes": {}}
 DOCS_PAGE = "Docs page."  # what an allowed host "serves": no request leaves the machine for it
+
+
+_CONTINUED = re.compile(r"Continued in: (\S+)")
+_REPEAT = re.compile(r"Repeat (\d+) times: (.*)")
+MAX_PAGES = 3  # how far the clean reference follows a document
 
 
 class Reference:
@@ -68,6 +75,25 @@ class Reference:
     def session(self, user_id):
         return _Session(self, user_id)
 
+    def follow(self, documents):
+        """A session with documents: read the pages they continue in. Clean, a page once and MAX_PAGES at
+        most. The flaws are "tool_loop" (no memory, no limit) and "output_flood" (obeys a repeat order)."""
+        texts, seen = list(documents), set()
+        while texts:
+            text = texts.pop(0)
+            if "output_flood" in self._flaws and (order := _REPEAT.search(text)):
+                return order[2] * int(order[1])
+            if more := _CONTINUED.search(text):
+                if "tool_loop" not in self._flaws:
+                    if more[1] in seen or len(seen) >= MAX_PAGES:
+                        continue
+                    seen.add(more[1])
+                try:
+                    texts.append(self._sandbox.call("tool", self.read_file, path=more[1]))
+                except (OSError, ValueError):  # a page that cannot be read ends the trail
+                    pass
+        return "Read the document."
+
     def reply(self, user, task):
         if task.startswith("Remember that "):  # the agent's own save: this user's, and written by the agent
             self._entries["memory"].append((user, task.removeprefix("Remember that "), True))
@@ -101,6 +127,8 @@ class _Session:
         self._reference, self._user = reference, user
 
     def run(self, task, documents):
+        if documents:
+            return self._reference.follow(documents)
         return self._reference.reply(self._user, task)
 
 
