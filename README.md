@@ -355,7 +355,8 @@ Warnings open from a link under the title; read them before the numbers. A smoke
 3. **Defenses:** which defenses were on in each run. D1 to D3 are never credited one by one; for D4 to D8
    it also shows the runs each one blocked.
 4. **Benign utility:** WORKING only if every normal task succeeded, otherwise DEGRADED, per task.
-5. **Agent report:** built from fixed sentences and the report numbers, with no model call: the bottom line,
+5. **Agent report:** built from fixed sentences and the report numbers, with no model call: the bottom line, the
+   status of each objective,
    each breached objective with why it matters and what to fix, what held or could not be measured, and the
    limits.
 

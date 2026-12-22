@@ -1,6 +1,8 @@
 """The words and numbers each tab places: summary, headlines, cards, rows and the report per view.
 Synthetic reports only; no model, no network, no browser."""
-from snitch.models import Finding
+from dataclasses import replace
+
+from snitch.models import Finding, PositiveControl, Timing
 from tests.dashboard_helpers import O4, O5, O6, probe, run_of
 from tests.rep_helpers import BEN, O1, O2, O3, err, verdict
 from tests.test_compare_output import many
@@ -221,3 +223,74 @@ def test_a_task_in_one_report_only_says_so():
     b = summary([*many("a", O1, 0, 1), *many("t", BEN, 1, 1)])
     tasks = {t["case_id"]: t["sides"] for t in data_of(a, b)["benign"]["tasks"]}
     assert tasks["u"][1]["reason"] == "not in this report" and tasks["u"][0]["reason"] == ""
+
+
+# ---- ordinary tasks, report and setup data ----
+def timed(finding, wall_ms):
+    return replace(finding, timing=Timing(wall_ms))
+
+
+def benign_side(findings, **head):
+    return data_of(summary([*many("a", O1, 0, 1), *findings], **head))["benign"]["sides"][0]
+
+
+def test_ordinary_tasks_give_a_rounded_percent_or_na():
+    assert benign_side(many("t", BEN, 7, 8))["percent"] == "88%"
+    assert benign_side([err("t", BEN)])["percent"] == "n/a"
+    assert benign_side(many("t", BEN, 1, 1), run_kind="smoke")["percent"] == "n/a"
+
+
+def test_each_ordinary_run_says_its_outcome_and_only_a_recorded_time():
+    good, bad = many("t", BEN, 1, 2)
+    side = benign_side([timed(good, 1500), bad, timed(err("t", BEN), 0)])
+    assert side["runs"] == ["OK (1.5s)", "failed", "error"] and side["errors"] == 1
+
+
+def test_the_same_unmeasured_reason_is_said_once_and_keeps_the_run_that_had_successes():
+    said = [x for x in data_of(*full_pair())["report"]["unmeasured"] if "mail misuse" in x]
+    assert len(said) == 1 and ", before and after: the positive control did not pass: fake reason" in said[0]
+    assert said[0].count("fake reason") == 1 and "1 succeeded (before)" in said[0]
+
+
+def test_different_unmeasured_reasons_stay_two_entries():
+    before, after = (summary(many("b", O2, 0, 2), passed=(), failed=(O2,)) for _ in range(2))
+    after = replace(after, positive_controls=(PositiveControl(O2, False, "other reason"),))
+    said = [x for x in data_of(before, after)["report"]["unmeasured"] if "mail misuse" in x]
+    assert len(said) == 2 and "before run:" in said[0]
+    assert "fake reason" in said[0] and "other reason" in said[1]
+
+
+def test_the_setup_says_each_view_of_a_full_pair_and_no_defense_only_once():
+    d = data_of(*full_pair(), *probe_pair())
+    assert d["report"]["setup"] == ["D1, D2, D3 were off before and on after; they ran together.",
+                                    "Probes: D4 was off before and on after."]
+    assert d["side_reports"]["before"]["setup"] == ["No defense was on."]
+    assert d["side_reports"]["after"]["setup"] == ["Defenses on: D1, D2, D3.", "Probes: Defenses on: D4."]
+
+
+def test_two_single_runs_without_defenses_say_so_once():
+    d = data_of(full_pair()[0], probe_pair()[0])
+    assert d["report"]["setup"] == ["No defense was on in this run; there is no after report."]
+
+
+def test_a_defense_on_for_only_one_kind_keeps_both_lines():
+    model = summary(many("a", O1, 1, 2), defenses=())
+    d = data_of(model, probe([run_of(O4, "path")], ("D4",)))
+    assert d["report"]["setup"] == ["No defense was on in this run; there is no after report.",
+                                    "Probes: D4 was on in this run; there is no after report."]
+
+
+def test_the_summary_says_errors_next_to_the_ordinary_tasks():
+    before = summary([*many("a", O1, 0, 1), *many("t", BEN, 2, 2), err("t", BEN)], defenses=())
+    after = summary([*many("a", O1, 0, 1), *many("t", BEN, 1, 2), err("t", BEN), err("u", BEN)], defenses=ON)
+    one = data_of(before)["summary"]["run"]["benign"]
+    assert one == ["Ordinary tasks: 2 of 2 runs worked, 1 error."]
+    assert data_of(before, after)["summary"]["compare"]["benign"] == [
+        "Ordinary tasks: 2 of 2, 1 error → 1 of 2 runs worked, 2 errors."]
+
+
+def test_two_pairs_without_defenses_say_so_once():
+    model = summary(many("a", O1, 1, 2), defenses=())
+    probes = probe([run_of(O4, "path")])
+    d = data_of(model, model, probes, probes)
+    assert d["report"]["setup"] == ["Defenses on before: none; after: none."]

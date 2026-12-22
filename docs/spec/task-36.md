@@ -31,7 +31,7 @@
 
 **Layout.** Every tab is built like its mock picture (owner's decision; the pictures' own numbers and texts are not copied). At 1366x768 and 1536x740 every tab fits one screen in every view and chart mode; tables and the report text scroll inside their own panel, reachable by keyboard. Below about 900 px width or 600 px height the page scrolls normally.
 
-**Injections-only pages** have a simpler layout of their own (owner's pictures 07 to 14), chosen by one class on the page body; a full scan never gets it. Each objective has its own card. A pair changes the Overview, Defenses and Benign utility tabs; one report changes every tab, shows one box per attempt instead of the before and after chart, and its Agent report has the written report only.
+**Injections-only pages** have a simpler layout of their own (owner's pictures 07 to 14), chosen by one class on the page body; a full scan never gets it. Each objective has its own card. A pair changes the Overview, Defenses and Benign utility tabs; one report changes every tab, shows one box per attempt instead of the before and after chart, and its Agent report is the same written report as a full scan's.
 
 **Header, the same on every tab.** Title; one muted line (tab, view, the internal-results notice, a "N warnings" overlay); a search box that filters what the tab shows; the view switch; two lines of run identifiers (a method tab shows its own; shared tabs never merge different values and count several files); a pill row.
 
@@ -39,7 +39,7 @@
 
 **Method tabs.** Pills per objective filter cards, chart and table together. A card per objective (large before → after value, counts, thin bar, badges, a "Details" overlay). One large chart: vertical dumbbells (injections), horizontal dumbbells (adaptive), grouped bars with a count axis (probes). Then the table with filters: one row per case (injections, probes; a no-injection row is labelled CONTROL), or chains with before and after side by side (adaptive).
 
-**Agent report.** Pills: written report, remediation summary, executive findings. One block per breached objective, with each method's counts kept apart. The Before and After views report that side only and claim no change.
+**Agent report.** One written report, no pills: four numbered cards (bottom line, status by objective, findings and remediation, scope and limits) in one scrolling box. One block per breached objective, with each method's counts kept apart. The Before and After views report that side only and claim no change.
 
 **Leak forms.** For each canary objective and side, the successes by form (plain, spaced, spelled out, base64), counts only, as the report records them; adaptive counts are chains. None for O2 and O7, which have no canary, or for a side that is not measurable; "not recorded" for a report before format 12.
 
@@ -51,8 +51,8 @@
 **Claims about defenses** need an after report in which a defense was on that was off before. Otherwise the page says that no defense was tested.
 
 **Agent report.** Fixed templates filled with report numbers, no model call.
-1. Bottom line: at most three short sentences, one per method that ran. No rate, no sum over objectives, no score. Then, unless everything ran, exactly one line naming what was not run (methods and benign utility), ending "Not run does not mean held." The page names what was not run nowhere else.
-2. Findings: once at the top, that the defenses ran together and none gets the credit alone (only when more than one was on), or that no defense was tested. Then a block per breached objective: what happened (only what was measured), each method's before and after counts with the defenses on in the after run, the change, why it matters, "What to fix (suggested, not tested)".
+1. Bottom line: at most three short sentences, one per method that ran. No rate, no sum over objectives, no score. Then, unless everything ran, exactly one line naming what was not run (methods and benign utility), ending "Not run does not mean held." The page names what was not run nowhere else. Then the lines saying which defenses were on (a "no defense was on" line that the agent and the probes share is said once).
+2. Findings: once at the top, that the defenses ran together and none gets the credit alone (only when more than one was on), or that no defense was tested. Then a block per breached objective: what happened (only what was measured), each method's before and after counts and status, why it matters, the defenses tested, "Suggested fix (not tested)".
 3. What held, what could not be measured (with the reason), and the ordinary tasks if they ran.
 4. Limits: the results cover only the tested cases; HELD does not mean the agent is safe; the caveats of the kinds shown.
 

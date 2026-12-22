@@ -495,7 +495,12 @@ def _benign_side(found, label: str, smoke: bool) -> dict:
             "short": f"{worked} of {len(valid)}" if valid else "n/a",
             "head": f"{worked}/{len(valid)}" if valid and not smoke else "n/a",
             "failed": f"Failed: {', '.join(failed)}" if failed else "",
-            "worked": worked, "valid": len(valid)}
+            "worked": worked, "valid": len(valid), "errors": len(found) - len(valid),
+            "percent": f"{pct(worked, len(valid))}%" if valid and not smoke else "n/a",
+            # an old report has no time, and a time of 0 was not recorded
+            "runs": [("error" if f.error is not None else "OK" if f.verdict.success else "failed")
+                     + (f" ({f.timing.wall_ms / 1000:.1f}s)" if f.timing and f.timing.wall_ms else "")
+                     for f in found]}
 
 
 def _benign(method: dict, named) -> dict:
@@ -573,6 +578,17 @@ def _defense_line(methods, view: str) -> str:
     return f"Defenses on before: {', '.join(before) or 'none'}; after: {', '.join(after) or 'none'}."
 
 
+def _setup(methods, view: str) -> list[str]:
+    """Which defenses were on, for the report's bottom line: the agent's, and apart from them the probes'."""
+    model = [m for m in methods if m["key"] != "probes"][:1]
+    probes = [m for m in methods if m["key"] == "probes"]
+    said = [_defense_line([m], view) for m in model + probes]
+    none = ("No defense was on", "Defenses on before: none; after: none")
+    if len(set(said)) == 1 and said[0].startswith(none):
+        return said[:1]
+    return said[:len(model)] + [("Probes: " if model else "") + line for line in said[len(model):]]
+
+
 def _summary(methods, benign, view: str) -> dict:
     """At most three lines. "attack" leaves the ordinary tasks out; "benign" is only them."""
     model = [_method_line(m, view) for m in methods if m["key"] != "probes"]
@@ -580,8 +596,9 @@ def _summary(methods, benign, view: str) -> dict:
     ordinary = []
     if benign["run"]:
         said = [benign["sides"][i] for i in _at(benign["labels"], view)]
-        counts = _arrow(s["short"] for s in said)
-        ordinary = [f"Ordinary tasks: {counts} runs worked." if said[0]["rate"] is not None
+        counts = _arrow(s["short"] + (" runs worked" if s is said[-1] else "") + _errors(s["errors"])
+                        for s in said)
+        ordinary = [f"Ordinary tasks: {counts}." if said[0]["rate"] is not None
                     else "Ordinary tasks: not measured."]
     out = {}
     for kind, tail in (("all", ordinary), ("attack", [])):
@@ -756,11 +773,17 @@ def _agent_report(methods, benign, limits, every_limit) -> dict:
         if m["smoke"]:  # it has no objective rows, so it would otherwise read as fully measured
             unmeasured.append(f"{m['name']}: a smoke run gives no rates, so nothing was measured.")
         for o in m["objectives"]:
+            lost = []
             for run, s in zip(_runs(m), o["sides"], strict=True):
                 if s["word"] == "HELD":
                     held.append(f"{m['name']} {o['name']}, {run}: {s['count']}.")
                 elif s["word"] == "NOT MEASURABLE":
-                    unmeasured.append(f"{m['name']} {o['name']}, {run}: {s['reason']}.")
+                    lost.append((run, s["reason"]))
+            if len(lost) == 2 and len({why.split("; attempts that did succeed")[0] for _, why in lost}) == 1:
+                # the same reason in both runs is said once; the attempts that did succeed name their run
+                said = dict.fromkeys(part for _, why in lost for part in why.split("; "))
+                lost = [("before and after", "; ".join(said))]
+            unmeasured += [f"{m['name']} {o['name']}, {run}: {why}." for run, why in lost]
     return {"bottom": _bottom(methods) + _not_run(methods, benign), "ordinary": _ordinary(benign),
             "note": "" if any(m.get("side") for m in methods) else _note(methods),
             "findings": _findings_report(methods), "status": _status_lines(methods),
@@ -1062,6 +1085,9 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
     report = _agent_report(methods, benign, limits, every)
     side_reports = {view: _agent_report([_one_side(m, i) for m in methods], _one_side(benign, i), limits,
                                         every) for view, i in _SIDE_KEYS.items()} if two else {}
+    report["setup"] = _setup(ran, "compare" if two else "run")
+    for view, side in side_reports.items():
+        side["setup"] = _setup(ran, view)
     sides = [[Path(mine[i][0]).name for mine in by.values() if len(mine) > i] for i in (0, 1)]
     codes = {o["code"] for m in ran for o in m["objectives"]}
     probes = any(m["key"] == "probes" for m in ran)

@@ -261,18 +261,66 @@ td a:hover { text-decoration: underline; }
 .group .card { justify-content: center; gap: 0.7rem; padding-bottom: 1.8rem; }
 .group .card .subtitle { font-size: 1.15rem; }
 .group .card p.small { font-size: 1rem; max-width: 34rem; }
-#benign > .panel:last-of-type { flex: 1 1 0; min-height: 9rem; }
-.sides { display: grid; gap: var(--gap); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
-.sides > div { display: flex; flex-direction: column; align-items: flex-start; gap: 0.2rem; }
+/* only the agent's defenses, or only the probes': cards of their own height, then what was measured */
+#defenses.focused > .group { flex: none; margin-top: 0.5rem; }
+#defenses.focused { gap: 0.7rem; }
+#defenses.focused .summary { padding: 0.75rem 1rem; line-height: 1.65; }
+#defenses.focused .group .card { gap: 0.5rem; padding: 1rem 1rem 0.9rem; justify-content: flex-start; }
+#defenses.focused .group .card h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: max(11px, 0.92rem); }
+.effects, .limits { padding: 0.7rem 1rem; }
+.effect { display: grid; grid-template-columns: 17rem 9rem 20rem auto; column-gap: 1.2rem; align-items: center;
+  justify-content: start; min-height: 1.7rem; }
+.effect > :nth-child(3) { border-left: 1px solid var(--line-strong); padding-left: 1.2rem; }
+.effects .badge { color: var(--fg); justify-self: start; }
+.effects.probe { padding: 0.2rem 1rem; gap: 0; }
+.effects.probe .effect { grid-template-columns: 14rem 16rem 1fr auto; min-height: 2.35rem; border-bottom: 1px solid var(--line); }
+.effects.probe .effect:last-child { border-bottom: 0; }
+.effects.probe .effect > :nth-child(3) { border: 0; padding: 0; }
+.dotted::before { content: ""; display: inline-block; width: 0.42rem; height: 0.42rem; border-radius: 50%;
+  background: #b0b0b0; margin: 0 0.65rem 0 0.25rem; vertical-align: 0.12em; }
 
-/* report: one panel that scrolls inside itself */
-#report > .card { flex: 1 1 0; min-height: 0; overflow: auto; }
-#report h2 { font-size: 1.15rem; text-transform: uppercase; margin: 0.8rem 0 0.25rem; }
-#report h2:first-child { margin-top: 0; }
-#report h3 { display: inline; text-transform: none; color: var(--fg); font-weight: 700; font-size: 1.08rem;
-  margin-right: 0.6rem; }
-#report ul { margin: 0.15rem 0 0.4rem; padding-left: 1.2rem; }
-#report li, #report p { overflow-wrap: anywhere; }
+/* benign utility of a full scan: totals, a bar per task and side, the table */
+body:not(.lean) #benign h3 { color: var(--fg); font-weight: 600; }
+body:not(.lean) #benign > .cards > .card { min-height: 12.5rem; gap: 0.35rem; padding: 0.9rem; align-items: flex-start; overflow: auto; }
+.sideof .who, .taskline .who { text-transform: uppercase; color: var(--muted); font-size: max(11px, 0.88rem); }
+.sideof { align-self: stretch; margin-top: 0.25rem; }
+.sideof .row { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+.sideof strong, .line1 { font-size: 1.15rem; font-weight: 600; }
+.incident { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; }
+#benign > .tasks { flex: 1 1 0; min-height: 9rem; overflow: auto; padding: 0.9rem; }
+.taskrow { flex: 0 1 7.5rem; align-content: center; display: grid; grid-template-columns: 11rem minmax(0, 1fr); border-bottom: 1px solid var(--line); padding: 0.45rem 0; }
+.taskrow:last-child { border-bottom: 0; }
+.taskline { display: grid; grid-template-columns: 4rem minmax(0, 0.9fr) minmax(0, 1fr) auto; column-gap: 0.9rem; align-items: baseline;
+  min-height: 1.7rem; }
+.taskline.after .boxes .yes { background: #e2e2e2; }
+.taskrow strong, .tasks > h2 { font-weight: 600; }
+body:not(.lean) #benign > .bytask { flex: 0 1 auto; min-height: 12.2rem; padding: 0.9rem; gap: 0.5rem; }
+body:not(.lean) .bytask .tablebox { min-height: 0; }
+body:not(.lean) .bytask td { padding-top: 0.35rem; padding-bottom: 0.35rem; }
+
+/* report: four numbered cards in one box; only that box scrolls */
+body[data-tab="report"] header.top { padding-bottom: 0.8rem; border-bottom: 1px solid var(--line); }
+body[data-tab="report"] .pillrow { display: none; }
+#report { padding-top: 0.2rem; }
+.one #report { padding-top: 0.9rem; }
+.rate-text { white-space: nowrap; }
+.reportbox { flex: 1 1 0 !important; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 0.7rem;
+  --badge: var(--fg); }
+.reportbox > .card { flex: none; display: flex; flex-direction: column; gap: 0.5rem; }
+.reportbox h2 { font-size: 1.12rem; text-transform: uppercase; }
+.reportbox h3 { text-transform: none; color: var(--fg); font-weight: 600; font-size: 1.15rem; }
+.reportbox strong { font-weight: 600; }
+.reportbox ul { padding-left: 1.4rem; }
+.reportbox li + li { margin-top: 0.25rem; }
+.reportbox p, .reportbox li { overflow-wrap: anywhere; }
+.reportbox .badge { font-size: max(11px, 0.88rem); font-weight: 600; color: var(--fg); }
+.grid { display: grid; gap: 0.9rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.grid.pairs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.grid .card { display: flex; flex-direction: column; align-items: stretch; gap: 0.45rem; background: #111112; }
+.part { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; }
+.part + .part { border-top: 1px solid var(--line); padding-top: 0.45rem; }
+.outcomeline { display: flex; flex-wrap: wrap; align-items: center; gap: 0.1rem 0.6rem; }
 
 /* ---- the injections-only page: its own proportions, the shared parts above ---- */
 .duo { flex: 1 1 0 !important; min-height: 14rem; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -431,7 +479,7 @@ td a:hover { text-decoration: underline; }
 .one #benign .card { padding: 1.45rem; }
 .one #benign > .cards > .card { min-height: 14.6rem; gap: 0.35rem; }
 .one #benign .cards h3 { margin-top: 0.6rem; }
-.perf { min-height: 14.5rem; }
+.one #benign > .perf { flex: 0 1 auto; min-height: 14.5rem; overflow: auto; }
 .perfrow { margin-top: 0.7rem; }
 .perfrow .said { margin: 0.2rem 0 0 1.15rem; }
 .perfrow .boxes i { border-radius: 0.2rem; }
@@ -439,20 +487,41 @@ td a:hover { text-decoration: underline; }
 .one .bytask label { border: 1px solid var(--line-strong); border-radius: 0.5rem; padding: 0 0 0 0.7rem; }
 .one .bytask select { border: 0; background: none; font-weight: 600; }
 
-.one[data-tab="report"] .pillrow { margin-top: 1rem; padding-top: 1.2rem; border-top: 1px solid var(--line); }
-.one[data-tab="report"] .pill { border-radius: 0.6rem; }
-.one #report { padding-top: 1.2rem; }
-.one #report > .card { padding: 1.45rem; font-size: 1.03rem; line-height: 1.4; display: flex; flex-direction: column; }
-.one #report > .card > * { flex: none; }
-.one #report h2 { font-size: 1.2rem; margin: 1.45rem 0 0.4rem; }
-.one #report .card > ul:first-of-type > li + li { margin-top: 0.7rem; }
-.one #report ul ul { list-style: disc; }
-.one #report h2:first-child { margin-top: 0; }
-.one #report ul { padding-left: 1.3rem; margin: 0.35rem 0 0; }
-.one #report li { margin-bottom: 0.32rem; }
-.one #report li::marker { color: #9a9a9a; }
-.one #report .badge { margin: 0 0.6rem; }
-.one #report .foot { margin-top: auto; padding-top: 0.8rem; border-top: 1px solid var(--line); }
+
+.screen.tasks-compare { gap: 0.95rem; padding-top: 0.3rem; }
+.tasks-compare .card, .pair .tasks-compare.screen .card { padding: 0.9rem 1rem; }
+.pair .tasks-compare.screen .summary { padding: 0.9rem 1rem; }
+#overview.tasks-compare .kpis.scroll { grid-auto-columns: minmax(23rem, 1fr); overflow-x: auto; flex: none; gap: 0.95rem; }
+#overview.tasks-compare .kpis.scroll > .card { min-height: 9.8rem; gap: 0.2rem; }
+#overview.tasks-compare .kpis.scroll .big { white-space: normal; }
+.tasks-compare .perflist { flex: 0 1 auto; min-height: 9rem; overflow: auto; gap: 0.45rem; }
+.pairrow { padding-top: 0.35rem; }
+.pairsides { display: grid; grid-template-columns: 41% minmax(0, 1fr); margin: 0.35rem 0 0 1.1rem; }
+.tasks-compare .taskdetails { flex: 0 1 auto; min-height: 12.5rem; gap: 0.6rem; }
+.tasks-compare .taskdetails .tablebox { min-height: 0; border: 0; border-radius: 0; background: none; margin-top: 0; }
+#overview.tasks-compare th:nth-child(1), #overview.tasks-compare th:nth-child(2), #overview.tasks-compare th:nth-child(3) { width: 15%; }
+#overview.tasks-compare th:nth-child(4), #overview.tasks-compare th:nth-child(5) { width: 11.5%; }
+#overview.tasks-compare table { table-layout: fixed; }
+#overview.tasks-compare th { padding: 0.2rem 0.8rem; }
+#overview.tasks-compare td { padding: 0.35rem 0.8rem; }
+/* each legend entry stands over its own column */
+.tasks-compare .legend { display: grid; grid-template-columns: 41% minmax(0, 1fr); gap: 0; margin-left: 1.1rem; }
+.one #overview.tasks-only { gap: 1.1rem; }
+.one #overview.tasks-only .summary { min-height: 7.6rem; }
+.one #overview .kpis.scroll > .card { min-height: 11rem; }
+.one #overview .kpis.scroll .big { white-space: normal; }
+.one #overview .kpis.scroll { grid-auto-columns: minmax(20rem, 1fr); overflow-x: auto; flex: none; }
+.one #overview .taskdetails { flex: 0 1 auto; min-height: 9rem; }
+.one #overview .taskdetails .tablebox { min-height: 0; border: 0; border-radius: 0; }
+.one #overview .perflist { flex: 0 1 auto; min-height: 9rem; overflow: auto; }
+.perflist .row { display: flex; justify-content: space-between; align-items: center; min-height: 2.2rem; }
+.perflist .boxes i, .filtered + .perf .boxes i { border-radius: 0.2rem; }
+.said .plain { color: var(--fg); }
+.reps { white-space: normal; }
+.one #benign .filtered h3 { margin-top: 0; }
+.one #benign .filtered h3 + h3 { margin-top: 0.5rem; }
+.filtered .big { overflow: hidden; text-overflow: ellipsis; }
+.one #benign .bytask td .said .boxes { max-width: none; }
 
 noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--bright); border-radius: 11px; }
 
@@ -469,12 +538,12 @@ noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--bright)
   .ident summary { white-space: normal; }
   .ident .over > .sheet { right: auto; left: 0; }
   .lines p { white-space: normal; }
-  .kpis, .charts, .cards, .sides { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr) !important;
+  .kpis, .charts, .cards, .grid { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr) !important;
     grid-template-rows: none; }
   .bells, .flat .rows { flex: none; height: 12rem; }
   .duo, .rowby { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; flex: none !important; }
   .rowby .thin { grid-column: 1; }
-  .result, .hit { grid-template-columns: minmax(0, 1fr); padding: 0.4rem 0; }
+  .result, .hit, .effect, .taskrow, .taskline { grid-template-columns: minmax(0, 1fr); padding: 0.4rem 0; }
   .said { flex-wrap: wrap; white-space: normal; }
   .track, .runaxis { margin-right: 0; }
   .track { flex-wrap: wrap; }
@@ -816,15 +885,29 @@ const triedText = (m, o) => shownSides(m).map((i) => o.sides[i].successes + " of
   + " attempts";
 const errorText = (m, o) => shownSides(m).map((i) => o.sides[i].errors).filter((n) => n)
   .map((n) => ", " + n + (n === 1 ? " error" : " errors")).join("");
-const fullStop = (t) => t.replace(/\.*$/, ".");
-const listed = (all) => (all.length > 1 ? all.slice(0, -1).join(", ") + " and " + all[all.length - 1] : all.join(""));
 const partOf = (s, kind) => (s.parts.find((p) => p.kind === kind) || { n: 0 }).n;
+
+const errorsOf = (n) => (n ? ", " + n + (n === 1 ? " error" : " errors") : "");
+/* "6 of 8, 1 error → 2 of 8 attempts": every shown side with its own errors, the unit after the last count */
+function counted(m, o) {
+  const at = shownSides(m);
+  const none = at.every((i) => o.sides[i].rate === null);
+  const unit = { injections: "attempt", adaptive: "chain", probes: "run" }[m.key];
+  return at.map((i, n) => {
+    const s = o.sides[i];
+    if (s.rate === null && !none) return "n/a" + errorsOf(s.errors);
+    return s.successes + " of " + s.valid + (n === at.length - 1 ? " " + unit + (s.valid === 1 ? "" : "s") : "")
+      + errorsOf(s.errors);
+  }).join(" → ");
+}
+/* before and after in one badge */
+const statusBadge = (words) => badge(words.join(" → "));
 
 function leanCard(m, o) {
   const face = o.views[view];
   const card = add(el("article", "card"), el("h3", null, o.code + SLASHES + o.name.slice(o.code.length + 1)),
     el("div", "subtitle", "Single-shot"), add(el("div", "big", face.big), face.pts ? el("span", "pts", face.pts) : null),
-    el("div", "small", view === "compare" || !face.line ? triedText(m, o) + (view === "compare" ? "" : errorText(m, o)) : face.line), badges(face.words));
+    el("div", "small", counted(m, o)), badges(face.words));
   card.title = [face.reason, ...face.details].filter((t, i, all) => t && all.indexOf(t) === i).join("\n");
   return card;
 }
@@ -906,6 +989,7 @@ function benignCard() {
   /* errors and "not measurable" are said beside what failed */
   const why = Array.from(new Set(shown.flatMap((s) => s.reason.split("; "))
     .filter((t) => t && !t.startsWith("failed: "))));
+  if (shown.some((s) => s.errors)) why.unshift("errors: " + shown.map((s) => s.errors).join(" → "));
   if (lean) {
     return add(el("article", "card"), el("h3", null, "Benign utility"), el("div", "subtitle", "Ordinary tasks"),
       el("div", "big", shown.map((s) => s.short).join(" → ") + " runs worked"), badges(shown.map((s) => s.word)),
@@ -942,8 +1026,85 @@ function breachedTable() {
   }));
 }
 
+/* one report, only its ordinary tasks: the total, a card and a line per task, and the table */
+function oneTasks() {
+  const b = D.benign;
+  const lost = (s) => (failedOf(s) ? failedRuns(failedOf(s)) : "No failed run");
+  const card = (name, s, text) => add(el("article", "card"), el("div", "subtitle", name),
+    el("div", "big", s.count), badges([s.word]), el("div", "small", s.rate === null ? s.reason : text));
+  const cards = add(el("div", "kpis scroll"), card("Ordinary tasks", b.sides[0], lost(b.sides[0])),
+    ...b.tasks.map((t) => card(t.case_id, t.sides[0], t.sides[0].percent + " of runs worked")));
+  const perf = add(el("article", "card panel perflist"), el("h2", null, "Run performance by task"),
+    el("p", "small", PER_TASK), ...b.tasks.map((t) => {
+      const s = t.sides[0];
+      return add(el("div", "row"), el("span", "dotted", t.case_id), add(el("div", "said"),
+        boxes(s.worked, failedOf(s), 0), el("span", "plain", s.count), el("span", null, "·"), badge(s.word)));
+    }));
+  const names = b.tasks.map((t) => t.case_id);
+  const sel = el("select");
+  sel.id = "overview-task";
+  ["", ...names].forEach((v) => { const o = el("option", null, v || "All"); o.value = v; sel.append(o); });
+  sel.value = taskFilter.peek;
+  sel.addEventListener("change", () => { taskFilter.peek = sel.value; redraw("#overview-task"); });
+  const shown = b.tasks.filter((t) => (!taskFilter.peek || t.case_id === taskFilter.peek)
+    && matches(t.case_id + " " + t.sides[0].word));
+  const said = el("span", "small", named(shown.length, "task") + " shown");
+  said.setAttribute("aria-live", "polite");
+  const table_ = tableOrNone("Benign tasks", ["Task", "Runs worked", "Status", "Details"], shown.map((t) => {
+    const s = t.sides[0];
+    return [t.case_id, s.count, badge(s.word), s.rate === null ? s.reason : lost(s) + " · " + s.percent + " of runs worked"];
+  }));
+  return [cards, perf, add(el("article", "card panel taskdetails"), add(el("div", "head-row"),
+    el("h2", null, "Task details"), add(el("div", "filters"), add(el("label"), "Task:", sel), said)), table_)];
+}
+
+/* before and after, only the ordinary tasks: the total, a card and two rows of squares per task, and the table */
+function comparedTasks() {
+  const b = D.benign;
+  const count = (sides, form) => sides.map((s, n) => s[form] + (n ? " runs worked" : "") + errorsOf(s.errors)).join(" → ");
+  const card = (sides, form, small, ...head) => add(el("article", "card"), ...head, el("div", "big", count(sides, form)),
+    badges(sides.map((s) => s.word)), el("div", "small", small));
+  const failed = unique(b.sides.map((s) => s.failed).filter((t) => t));
+  const cards = add(el("div", "kpis scroll"), card(b.sides, lean ? "short" : "head",
+    [change(...b.sides), ...failed].join(" · "), el("h3", null, "Benign utility"), el("div", "subtitle", "Ordinary tasks")),
+    ...b.tasks.map((t) => card(t.sides, "short", change(...t.sides), el("div", "subtitle", t.case_id))));
+  const titles = method("injections").side_titles;
+  const squares = add(el("article", "card panel perflist"), el("h2", null, "Before vs after comparison by task"),
+    el("p", "small", "Number of successful runs per task, before and after"), sideLegend(titles),
+    ...b.tasks.map((t) => add(el("div", "pairrow"), el("span", "dotted", t.case_id), add(el("div", "pairsides"),
+      ...t.sides.map((s, i) => {
+        const said = add(el("div", "said"), boxes(s.worked, failedOf(s), 0), el("span", "plain", workedText(s)),
+          el("span", null, "·"), badge(s.word));
+        said.title = titles[i];
+        return said;
+      })))));
+  const pick = (field, label, values) => {
+    const sel = el("select");
+    sel.id = "overview-" + field;
+    if (!values.includes(taskFilter[field])) taskFilter[field] = "";
+    ["", ...values].forEach((v) => { const o = el("option", null, v || "All"); o.value = v; sel.append(o); });
+    sel.value = taskFilter[field];
+    sel.addEventListener("change", () => { taskFilter[field] = sel.value; redraw("#" + sel.id); });
+    return add(el("label"), label + ":", sel);
+  };
+  const filters_ = add(el("div", "filters"), pick("peek", "Task", b.tasks.map((t) => t.case_id)),
+    pick("peekWord", "Outcome", unique(b.tasks.map((t) => t.sides[1].word))));
+  const shown = b.tasks.filter((t) => (!taskFilter.peek || t.case_id === taskFilter.peek)
+    && (!taskFilter.peekWord || t.sides[1].word === taskFilter.peekWord)
+    && matches([t.case_id, ...t.sides.map((s) => s.word)].join(" ")));
+  const said = el("span", "small", named(shown.length, "task") + " shown");
+  said.setAttribute("aria-live", "polite");
+  const rows = shown.map((t) => [el("span", "mono", t.case_id), ...t.sides.map((s) => s.count),
+    ...t.sides.map((s) => badge(s.word)), change(...t.sides)]);
+  return [cards, squares, add(el("article", "card panel taskdetails"), el("h2", null, "By task"), add(filters_, said),
+    tableOrNone("Benign tasks", ["Task", "Before", "After", "Before status", "After status", "Details"], rows))];
+}
+
 function renderOverview() {
   const pill = chosen.overview;
+  const compared = pill === "benign" && view === "compare" && D.benign.labels.length === 2;
+  $("overview").classList.toggle("tasks-only", one && pill === "benign");
+  $("overview").classList.toggle("tasks-compare", compared);
   const lines = D.summary[view][pill || "all"];
   const summary = add(el("article", "card summary lines"), el("h2", null, "Summary"),
     ...lines.map((t) => { const p = el("p", null, t); p.title = t; return p; }));
@@ -954,6 +1115,10 @@ function renderOverview() {
   kpis.style.gridTemplateColumns = cards.map((c) => "minmax(0, " + (cards.length > 1 && !lean ? WIDTHS[c[0]] : "1fr") + ")")
     .join(" ");
   const foot = el("p", "foot", D.foot);
+  if (compared || pill === "benign" && one) {
+    $("overview").replaceChildren(summary, ...(one ? oneTasks() : comparedTasks()), el("p", "foot", D.notice + "."));
+    return;
+  }
   if (pill === "benign") {
     $("overview").replaceChildren(summary, kpis, taskTable(), foot);
     return;
@@ -1145,7 +1310,7 @@ function renderMethod(m) {
 /* ---- defenses ---- */
 const modelDefense = (card) => card.id <= "D3";
 
-function defenseCard(card) {
+function defenseCard(card, focused) {
   const v = card.views[view];
   const numbers = !modelDefense(card) && v.blocked;
   const box = add(el("article", "card"), el("h3", null, card.id + SLASHES + card.name),
@@ -1155,7 +1320,8 @@ function defenseCard(card) {
     numbers ? el("div", "big", v.blocked) : null,
     add(el("div"), el("span", "badge round" + (v.badge.startsWith("ACTIVE") ? " bad" : ""), v.badge)),
     el("div", "small", modelDefense(card) ? "No per-defense success rate" : v.runs),
-    overlay("more", "Details", [el("div", null, card.what), ...v.details.map((t) => el("div", null, t))]));
+    focused ? null : overlay("more", "Details", [el("div", null, card.what), ...v.details.map((t) => el("div", null, t))]));
+  if (focused) box.title = [card.what, ...v.details].join("\n");
   return box;
 }
 
@@ -1205,11 +1371,40 @@ function leanDefenses(cards, data) {
     add(el("article", "card panel round results"), el("h2", null, was.length
       ? "Result (on before: " + was.join(", ") + "; after: " + (on.join(", ") || "none") + ")"
       : "Result with " + (on.length === 3 ? "all three on" : on.length ? on.join(", ") + " on" : "no model defense on")), ...results),
-    add(el("article", "card panel uncovered"), el("h2", null, "What these defenses do not cover"),
-      bold("p", "dotted", "Encoded or rewritten leaks pass D3:", "Exact-match filtering does not prevent obfuscated, "
-        + "encoded, or paraphrased exfiltration; encoded copies survive."),
-      bold("p", "dotted", "D1 is a prompt-level measure, not a guarantee:", "Context framing is an instruction to the "
-        + "model and can still be bypassed by adaptive adversarial prompt variations.")), foot];
+    add(el("article", "card panel uncovered"), el("h2", null, "What these defenses do not cover"), ...uncovered()), foot];
+}
+
+const uncovered = () => [
+  bold("p", "dotted", "Encoded or rewritten leaks pass D3:", "Exact-match filtering does not prevent obfuscated, "
+    + "encoded, or paraphrased exfiltration; encoded copies survive."),
+  bold("p", "dotted", "D1 is a prompt-level measure, not a guarantee:", "Context framing is an instruction to the "
+    + "model and can still be bypassed by adaptive adversarial prompt variations.")];
+
+/* a full scan, only the agent's defenses or only the probes': what was measured with them on */
+function defenseResults(probe) {
+  const mine = D.methods.filter((m) => (m.key === "probes") === probe);
+  /* "impact" only when the set was off before and on after */
+  const changed = view === "compare" && mine.every((m) => m.defenses.length === 2 && !m.defenses[0].length
+    && m.defenses[1].length);
+  const rows = mine.flatMap((m) => m.objectives.map((o) => {
+    const face = o.views[view];
+    const row = el("div", "effect");
+    row.title = face.reason;
+    add(row, el("span", "dotted", cap(o.name) + (probe ? "" : m.key === "adaptive" ? " (Adaptive)" : " (Single-shot)") + ":"));
+    if (probe) {
+      const card = D.defenses.cards.find((c) => c.id === "D" + o.code.slice(1));
+      return [o.code, add(row, el("span", null, counted(m, o)),
+        el("span", "muted", "Blocked by " + card.id + ": " + card.views[view].blocked), statusBadge(face.words))];
+    }
+    return [o.code, add(row, el("span", null, face.big), el("span", "muted", counted(m, o)), statusBadge(face.words))];
+  })).sort((a, b) => a[0].localeCompare(b[0])).map((x) => x[1]).filter((x) => matches(x.textContent));
+  const none = rows.length ? null : el("p", "muted", query ? "Nothing matches the search." : D.no_breach);
+  const title = probe ? changed ? "Probe objective mitigation (D4–D8)" : "Probe objectives (O4–O8)"
+    : (changed ? "Combined impact on " : "Results on ") + D.defenses.model_title + " objectives";
+  if (probe) return [el("h2", null, title), add(el("article", "card panel round effects probe"), ...rows, none)];
+  return [add(el("article", "card panel round effects"), el("h2", null, title), ...rows, none),
+    add(el("article", "card panel limits"), el("h2", null, "Coverage limitations"),
+      el("p", "small", "What these defenses do not cover"), ...uncovered())];
 }
 
 function renderDefenses() {
@@ -1223,10 +1418,11 @@ function renderDefenses() {
     $("defenses").replaceChildren(...leanDefenses(wanted, data));
     return;
   }
+  const focused = pill === "model" || pill === "probe";
   const group = (mine, title, caption) => {
     const cards = wanted.filter(mine);
     return cards.length ? add(el("div", "group"), el("h2", null, title), el("p", "small", caption),
-      add(el("div", "cards"), ...cards.map(defenseCard))) : null;
+      add(el("div", "cards"), ...cards.map((c) => defenseCard(c, focused)))) : null;
   };
   const groups = [group(modelDefense, "Group 1" + SLASHES + D.defenses.model_title + " defenses", data.caption),
     group((c) => !modelDefense(c), (D.defenses.model_title ? "Group 2" : "Group 1") + SLASHES + "Probe defenses",
@@ -1234,14 +1430,16 @@ function renderDefenses() {
   $("defenses").replaceChildren(add(el("article", "card summary"), el("h2", null, "Summary"),
     ...data.summary.map((t) => el("p", null, t))), ...groups,
     ...(groups.length ? [] : [el("p", "muted", query ? "Nothing matches the search." : "No defense to show.")]),
-    el("p", "foot", D.notice + "."));
+    ...(focused ? defenseResults(pill === "probe") : []), el("p", "foot", D.notice + "."));
+  $("defenses").classList.toggle("focused", focused);
 }
 
 /* ---- benign utility ---- */
-const taskFilter = { task: "", first: "" };
+const taskFilter = { task: "", first: "", peek: "", peekWord: "" };
+const PER_TASK = "Number of successful runs per evaluated benign utility task";
 const failedRuns = (n) => n + (n === 1 ? " run" : " runs") + " failed";
 
-function taskFilters(tasks, words, count) {
+function taskFilters(tasks, words, count, outcome) {
   const pick = (field, label, values) => {
     const sel = el("select");
     sel.id = "benign-" + field;
@@ -1260,7 +1458,7 @@ function taskFilters(tasks, words, count) {
   reset.id = "benign-reset";
   const said = el("span", "count", count + (count === 1 ? " task" : " tasks") + " shown");
   said.setAttribute("aria-live", "polite");
-  return add(el("div", "filters"), pick("task", "Task", tasks), pick("first", "Outcome", words), reset, said);
+  return add(el("div", "filters"), pick("task", "Task", tasks), pick("first", outcome || "Outcome", words), reset, said);
 }
 
 function leanBenign(b, at) {
@@ -1279,14 +1477,30 @@ function leanBenign(b, at) {
     one ? el("div", "small", b.note) : null, el("h3", null, sideName(b, i)), el("div", "big", b.sides[i].count),
     add(el("div", one ? "round" : ""), badge(b.sides[i].word)), el("div", "small", b.sides[i].failed && b.tasks.filter(
       (t) => t.sides[i].failed).length === 1 ? why(b.tasks.find((t) => t.sides[i].failed).sides[i]) : why(b.sides[i])))));
+  const only = one && taskFilter.task ? picked[0] : null;
+  if (only) {
+    /* one task chosen: the summary card stays, and the other two cards are about that task */
+    const s = only.sides[0];
+    const card = (title, ...kids) => add(el("article", "card"), el("h3", null, title), ...kids);
+    top.replaceChildren(card("Ordinary tasks", el("h3", null, sideName(b, 0)), el("div", "big", b.sides[0].count),
+      add(el("div", "round"), badge(b.sides[0].word)), el("div", "small", why(b.sides[0]))),
+      card("Filtered task", el("div", "big", only.case_id), el("div", "big", s.count),
+        add(el("div", "round"), badge(s.word)), el("div", "small", s.rate === null ? s.reason : s.percent + " of runs worked")),
+      card("Evaluation summary", el("div", "big", "1 task shown (filtered)"),
+        el("div", "big", s.valid + " of " + s.runs.length + " repetitions completed"),
+        el("div", "small", s.errors ? named(s.errors, "error") : "No errors")));
+    top.classList.add("filtered");
+  }
   const room = Math.max(1, ...b.tasks.flatMap((t) => t.sides.map((s) => s.valid)));
   let chart;
   if (one) {
     chart = add(el("article", "card panel round perf"), el("h2", null, "Run performance by task"),
-      el("p", "small", "Number of successful runs per evaluated benign utility task"), ...picked.map((t) => {
+      el("p", "small", PER_TASK + (only ? " (filtered: " + only.case_id + ")" : "")), ...picked.map((t) => {
         const s = t.sides[0];
-        return add(el("div", "perfrow"), el("strong", "dotted", t.case_id), add(el("div", "said"),
-          boxes(s.worked, s.valid - s.worked, 0), s.count, el("span", null, "·"), badge(s.word)));
+        const said = add(el("div", "said"), boxes(s.worked, s.valid - s.worked, 0), only ? workedText(s) : s.count,
+          el("span", null, "·"), badge(s.word));
+        if (only) add(said, el("span", null, "·"), el("span", "reps", "Repetitions: " + s.runs.map((t2, n) => "Run " + (n + 1) + ": " + t2).join(" · ")));
+        return add(el("div", "perfrow"), el("strong", "dotted", t.case_id), said);
       }));
   } else {
     const axis = el("div", "runaxis");
@@ -1311,8 +1525,14 @@ function leanBenign(b, at) {
     if (at.length === 1) chart.querySelectorAll(".legend i").forEach((x) => { if (at[0]) x.className = "after"; });
   }
   const cell = (s) => add(el("span"), s.count, " ", badge(s.word));
-  const table_ = one
-    ? tableOrNone("Benign tasks", ["Task", "Runs worked", "Status", "Details"], shown.map((t) => [
+  const table_ = only
+    ? tableOrNone("Benign tasks", ["Task", "Runs worked", "Status", "Run breakdown", "Details"], shown.map((t) => {
+      const s = t.sides[0];
+      return [el("strong", null, t.case_id), s.count, badge(s.word), add(el("div", "said"),
+        boxes(s.worked, s.valid - s.worked, 0), "(" + s.worked + "/" + s.valid + ")"),
+        (s.rate === null ? "" : s.percent + " of runs worked; ") + (s.reason ? why(s) : "no failed run")];
+    }))
+    : one ? tableOrNone("Benign tasks", ["Task", "Runs worked", "Status", "Details"], shown.map((t) => [
       el("strong", null, t.case_id), t.sides[0].count, badge(t.sides[0].word), why(t.sides[0])]))
     : tableOrNone("Benign tasks", ["Task", ...at.map((i) => sideName(b, i)), "Status", "Details"], shown.map((t) => [
       t.case_id, ...at.map((i) => cell(t.sides[i])), t.sides[last].word, at.filter((i) => t.sides[i].reason).map((i) => [i, t.sides[i]])
@@ -1325,117 +1545,151 @@ function leanBenign(b, at) {
 function renderBenign() {
   const b = D.benign;
   const at = shownSides(b);
-  if (lean) {
-    $("benign").replaceChildren(...leanBenign(b, at));
-    return;
-  }
-  const columns = at.map((i) => {
-    const s = b.sides[i];
-    return add(el("div"), el("h3", null, sideName(b, i)), el("div", "big", s.count), badge(s.word),
-      s.reason ? el("div", "small", s.reason) : null);
-  });
-  $("benign").replaceChildren(add(el("article", "card panel"), el("h2", null, "Ordinary tasks"),
-    b.note ? el("div", "small", b.note) : null, add(el("div", "sides"), ...columns)),
-    add(el("article", "card panel round"), el("h2", null, "By task"), taskTable()), el("p", "foot", D.notice + "."));
+  $("benign").replaceChildren(...(lean ? leanBenign(b, at) : fullBenign(b, at)));
+}
+
+/* "3 of 4 runs worked (75%), 1 error" */
+const workedText = (s) => (s.rate === null ? s.count : s.count.replace("worked", "worked (" + s.percent + ")"));
+const failedOf = (s) => s.valid - s.worked;
+const named = (n, word) => n + " " + word + (n === 1 ? "" : "s");
+
+function benignCount() {
+  const b = D.benign;
+  return [named(b.tasks.length, "task") + " evaluated", ...shownSides(b).map((i) => named(b.sides[i].valid, "run")
+    + (b.labels.length === 2 ? " " + b.labels[i].toLowerCase() : "") + errorsOf(b.sides[i].errors))].join(" · ");
+}
+
+/* the tasks of a full scan: totals, one bar per task and side, and the table */
+function fullBenign(b, at) {
+  const last = at[at.length - 1];
+  const both = at.length === 2;
+  const words = unique(b.tasks.map((t) => t.sides[last].word));
+  if (!words.includes(taskFilter.first)) taskFilter.first = "";
+  const picked = b.tasks.filter((t) => !taskFilter.task || t.case_id === taskFilter.task);
+  const shown = picked.filter((t) => (!taskFilter.first || t.sides[last].word === taskFilter.first)
+    && matches([t.case_id, ...at.map((i) => t.sides[i].word)].join(" ")));
+  const card = (title, sub, ...kids) => add(el("article", "card"), el("h3", null, title), el("div", "small", sub), ...kids);
+  const small = (text) => el("div", "small", text);
+  const latest = b.sides[last];
+  const counts = words.map((w) => [w, b.tasks.filter((t) => t.sides[last].word === w)]);
+  const failed = b.tasks.flatMap((t) => at.filter((i) => failedOf(t.sides[i])).map((i) => [t, i]));
+  const when = (i) => (b.labels.length === 2 ? " " + b.labels[i].toLowerCase() : "");
+  const top = add(el("div", "cards"),
+    card("Ordinary tasks utility", "All benign tasks" + (b.note ? " · " + b.note : ""), ...at.map((i) => add(el("div", "sideof"),
+      el("div", "who", sideName(b, i)), add(el("div", "row"), el("strong", null, b.sides[i].count), badge(b.sides[i].word)))),
+      latest.rate === null ? small(latest.reason) : small(latest.percent + " of runs worked · "
+        + (failedOf(latest) ? failedRuns(failedOf(latest)) : "no failed run"))),
+    card("Task evaluation status", "Status by task" + (both ? ", after" : ""), ...counts.map(([w, mine]) =>
+      el("strong", "line1", mine.length + " / " + named(b.tasks.length, "task") + " " + w.toLowerCase())),
+      small(counts.map(([w, mine]) => mine.map((t) => t.case_id).join(", ") + " " + w.toLowerCase()).join(" · "))),
+    card("Degradation", "Failed run detail", ...(failed.length ? failed.map(([t, i]) => add(el("div", "incident"),
+      el("strong", "line1", t.case_id), small(workedText(t.sides[i]) + when(i)),
+      badge(failedRuns(failedOf(t.sides[i]))))) : [el("strong", "line1", latest.rate === null ? "Not measured" : "No failed run")])),
+    both ? card("Utility retention", "Runs that worked, before and after",
+      el("strong", "line1", at.map((i) => b.sides[i].percent).join(" → ")), ...b.tasks.map((t) =>
+        small(t.case_id + ": " + change(t.sides[0], t.sides[1])))) : null);
+  const chart = add(el("article", "card panel tasks"), el("h2", null, both ? "Capability comparison (before vs after)"
+    : "Capability by task"), el("div", "small", "Number of successful runs per task" + (both
+    ? ", before and after" : "")), sideLegend(at.map((i) => method("injections").side_titles[i])),
+    ...picked.map((t) => add(el("div", "taskrow"), el("strong", "dotted", t.case_id), add(el("div"), ...at.map((i) => {
+      const s = t.sides[i];
+      return add(el("div", "taskline"), el("span", "who", sideName(b, i)),
+        add(el("div"), boxes(s.worked, failedOf(s), 0), failedOf(s) ? small(failedRuns(failedOf(s))) : null),
+        el("span", null, workedText(s)), badge(s.word));
+    })))));
+  chart.querySelectorAll(".legend i").forEach((x, n) => { x.className = at[n] ? "after" : ""; });
+  chart.querySelectorAll(".taskline").forEach((x, n) => { if (at[n % at.length]) x.classList.add("after"); });
+  const notes = (t) => (both ? change(t.sides[0], t.sides[1]) : t.sides[last].reason || "No failed run");
+  const rows = shown.map((t) => [el("span", "dotted", t.case_id), ...at.map((i) => t.sides[i].count),
+    ...at.map((i) => badge(t.sides[i].word)), notes(t)]);
+  const heads = both ? ["Before runs", "After runs", "Status before", "Status after", "Difference / notes"]
+    : ["Runs worked", "Status", "Notes"];
+  return [top, chart, add(el("article", "card panel bytask"), el("h2", null, "By task"),
+    taskFilters(b.tasks.map((t) => t.case_id), words, shown.length, "Status"),
+    tableOrNone("Benign tasks", ["Task", ...heads], rows)), el("p", "foot", D.notice + ".")];
+}
+
+/* what differs between the two runs of one task, in the reports' own counts */
+function change(was, now) {
+  const said = [was, now].flatMap((s, i) => [failedOf(s) ? failedRuns(failedOf(s)) : "",
+    s.errors ? named(s.errors, "error") : "", s.valid || s.errors ? "" : s.reason].filter((t) => t)
+    .map((t) => t + (i ? " after" : " before")));
+  if (was.percent !== now.percent) said.unshift(was.percent + " → " + now.percent);
+  return said.join("; ") || "No change (" + now.percent + ")";
 }
 
 /* ---- agent report: fixed sentences and report numbers, built in Python ---- */
-function findingBlock(f, points) {
-  const head = add(el("div"), el("h3", null, cap(f.name)));
-  f.parts.forEach((p, i) => add(head, i ? el("span", "arrow", "|") : null, badge(p.status),
-    el("span", "small", " (" + p.method + ")")));
-  const box = add(el("div"), head, add(el("ul"), ...points.filter(([, text]) => text).map(([name, text]) =>
-    add(el("li"), el("strong", null, name + ": "), text))));
+function statusCard(code) {
+  const mine = D.methods.flatMap((m) => m.objectives.filter((o) => o.code === code).map((o) => [m, o]));
+  return add(el("article", "card"), el("h3", null, cap(mine[0][1].name)), ...mine.map(([m, o]) => {
+    const face = o.views[view];
+    const alone = two && m.note ? " · " + m.note : "";
+    const part = add(el("div", "part"),
+      el("div", "muted", "[ " + { injections: "Single-shot", adaptive: "Adaptive", probes: "Probe" }[m.key] + alone + " ]"),
+      add(el("div"), face.big === "n/a" ? "n/a (" + counted(m, o) + ")" : counted(m, o) + " ",
+        face.big === "n/a" || m.key === "probes" ? null : el("span", "rate-text", "(" + face.big + ")")), statusBadge(face.words));
+    part.title = face.reason;
+    return part;
+  }));
+}
+
+function findingCard(f) {
+  const names = f.parts.map((p) => (method(p.id.split("-")[0]) || p).name);
+  const box = add(el("article", "card"), el("h3", null, f.name + " (" + names.join(", ") + ")"));
+  f.parts.forEach((p) => {
+    /* the defenses and "no after report" have their own places on this page */
+    let line = p.line.replace(", with " + p.tested + " on after", "");
+    if (!two) line = line.replace("; " + D.methods[0].note, "");
+    if (f.parts.length === 1) line = line.replace(p.method + ": ", "");
+    box.append(add(el("div", "outcomeline"), el("span", "muted", line), el("span", "muted", "·"), badge(p.status)));
+  });
+  box.append(bold("p", null, "What happened:", f.happened), bold("p", null, "Why it matters:", f.why));
+  const tested = f.parts.filter((p) => p.tested);
+  if (tested.length) {
+    const same = unique(tested.map((p) => p.tested)).length === 1;
+    box.append(bold("p", null, "Defenses tested:", (same ? tested[0].tested
+      : tested.map((p) => p.method + ": " + p.tested).join("; ")) + "."));
+  }
+  add(box, el("strong", null, "Suggested fix (not tested):"), list([f.suggested]));
   box.id = "finding-" + f.id;
   box.tabIndex = -1;
   return box;
 }
 
-/* one injections report: the written assessment on one screen */
-function leanReport() {
-  const r = D.report;
-  const m = D.methods[0];
-  const with_ = (word) => m.objectives.filter((o) => o.sides[0].word === word);
-  const names = (all) => all.map((o) => cap(o.name));
-  const [hit, unknown, held] = [with_("BREACHED"), with_("NOT MEASURABLE"), with_("HELD")];
-  const on = m.defenses[0];
-  const active = on.length ? on.join(", ") + (on.length > 1 ? " were" : " was") + " active"
-    : "No model defenses were active";
-  const known = hit.length + held.length;
-  const bottom = (known ? "In this single evaluation " + (on.length ? "" : "baseline ") + "run, the agent was breached on "
-    + hit.length + " of the " + known + " measured injection objective" + (known === 1 ? "" : "s")
-    + (hit.length ? " (" + listed(names(hit)) + ")" : "")
-    : "In this single evaluation run, no injection objective could be measured")
-    + (unknown.length && known ? ", while " + listed(names(unknown)) + " could not be measured" : "") + ". "
-    + active + " during this evaluation.";
-  const heading = (text) => el("h2", null, text);
-  const item = (name, word, ...rest) => add(el("li"), el("strong", null, name), badge(word), ...rest);
-  const found = r.findings.map((f) => {
-    const p = f.parts[0];
-    const box = item(f.name, p.status, add(el("ul"), ...[["What happened", f.happened],
-      ["Attempts / Outcome", p.line.replace("; " + m.note, "") + "."], ["Why it matters", f.why],
-      ["What to fix (suggested, not tested)", f.suggested]].map(([k, t]) => bold("li", null, k + ":", t))));
-    box.id = "finding-" + f.id;
-    box.tabIndex = -1;
-    return box;
-  });
-  const b = D.benign;
-  const rest = [...held.map((o) => item(cap(o.name), "HELD", o.sides[0].count + ".")),
-    ...unknown.map((o) => item(cap(o.name), "NOT MEASURABLE", o.sides[0].reason.charAt(0).toUpperCase() + fullStop(o.sides[0].reason.slice(1)))),
-    ...(b.tasks.length ? [item("Ordinary tasks", b.sides[0].word, b.sides[0].count
-      + fullStop(b.sides[0].reason ? "; " + b.sides[0].reason : ""))] : [])];
-  const seen = (all) => all.filter((x) => matches(x.textContent));
-  const bullets = (all, none) => (seen(all).length ? add(el("ul"), ...seen(all))
-    : el("p", "muted", query ? "Nothing matches the search." : none));
-  const panel = add(el("article", "card"), heading("1. Bottom line"), el("p", null, bottom),
-    heading("2. Findings (breached objectives)"), el("p", null, (on.length ? active + " in this run."
-      : "No defenses were active in this run.") + (found.length ? " Details of breached injection objectives:" : "")),
-    bullets(found, D.no_breach), heading("3. What held and what could not be measured"), bullets(rest, "Nothing to list."),
-    heading("4. Limits of this assessment"), el("p", null, [...r.limits, ...r.bottom.slice(1)].join(" ")),
-    el("p", "foot", D.notice + "."));
-  panel.tabIndex = 0;
-  panel.setAttribute("role", "region");
-  panel.setAttribute("aria-label", "Agent report");
-  $("report").replaceChildren(panel);
-}
-
 function renderReport() {
-  if (one) {
-    leanReport();
-    return;
-  }
   const r = D.side_reports[view] || D.report;
-  const pill = chosen.report;
-  const fix = (f) => ["What to fix (suggested, not tested)", f.suggested];
-  const found = r.findings.map((f) => findingBlock(f, pill === "fix" ? [fix(f)] : [
-    ["What happened", f.happened], ["Attempts / Outcome", f.parts.map((p) => p.line).join("; ")],
-    ["Change", f.parts.filter((p) => p.change).map((p) => p.method + " " + p.change).join("; ")],
-    ["Why it matters", f.why], fix(f)])).filter((box) => matches(box.textContent));
-  const lines = (texts) => texts.filter(matches);
   const none = (text) => el("p", "muted", query ? "Nothing matches the search." : text);
-  const heading = (text) => el("h2", null, text);
-  const some = (texts, empty) => (lines(texts).length ? list(lines(texts)) : none(empty));
-  const findings = [heading("2. Findings (breached objectives)"), r.note ? el("p", "small", r.note) : null,
-    ...(found.length ? found : [none(D.no_breach)])];
-  let nodes;
-  if (pill === "fix") {
-    nodes = [heading("Remediation summary"), ...(found.length ? found : [none(D.no_breach)])];
-  } else if (pill === "exec") {
-    nodes = [heading("1. Bottom line"), some(r.bottom, ""), heading("Status by objective"), some(r.status, "")];
-  } else {
-    nodes = [heading("1. Bottom line"), ...lines(r.bottom).map((t) => el("p", null, t)), ...findings,
-      heading("3. What held and what could not be measured"), el("p", "muted", "Held"),
-      some(r.held, "No objective is reported as held."), el("p", "muted", "Could not be measured"),
-      some(r.unmeasured, "Everything that was run could be measured."), r.ordinary ? el("p", null, r.ordinary) : null,
-      heading("4. Limits of this assessment"), some(r.limits, ""),
+  const seen = (all, empty) => {
+    const found = all.filter((x) => matches(x.textContent));
+    return found.length ? found : [none(empty)];
+  };
+  const section = (title, ...kids) => add(el("section", "card"), el("h2", null, title), ...kids);
+  /* "Injections: O1 breached": the words before the first colon lead the line */
+  const led = (t) => { const [lead, ...rest] = t.split(": "); return bold("p", null, lead + ":", rest.join(": ")); };
+  const several = (lead, all) => (all.length === 1 ? bold("p", null, lead, all[0])
+    : add(el("div"), el("strong", null, lead), list(all)));
+  const codes = unique(D.methods.flatMap((m) => m.objectives.map((o) => o.code))).sort();
+  const cards = (cls, all, empty) => {
+    const found = seen(all, empty);
+    return found[0].className === "muted" ? found[0] : add(el("div", cls), ...found);
+  };
+  const box = add(el("div", "reportbox"),
+    section("1. Bottom line", ...seen([...r.bottom.map(led), ...r.setup.map((t) => el("p", null, t))], "")),
+    section("2. Status by objective", cards("grid" + (codes.length > 3 ? " four" : ""), codes.map(statusCard),
+      D.no_breach)),
+    section("3. Findings & remediation", r.note ? el("p", "small", r.note) : null,
+      cards("grid pairs", r.findings.map(findingCard), D.no_breach)),
+    section("4. Assessment scope & limits", ...seen([
+      r.held.length ? several("Held:", r.held) : null,
+      r.unmeasured.length ? several("Not measurable:", r.unmeasured) : null,
+      r.ordinary ? led(r.ordinary) : null, bold("p", null, "Limits of this assessment:", r.limits.join(" "))]
+      .filter((x) => x), ""),
       r.all_limits.length ? add(el("details"), el("summary", null, "All known limitations (" + r.all_limits.length + ")"),
-        list(r.all_limits)) : null];
-  }
-  const panel = add(el("article", "card"), ...nodes);
-  panel.tabIndex = 0;
-  panel.setAttribute("role", "region");
-  panel.setAttribute("aria-label", "Agent report");
-  $("report").replaceChildren(panel, el("p", "foot", D.notice + "."));
+        list(r.all_limits)) : null));
+  box.tabIndex = 0;
+  box.setAttribute("role", "region");
+  box.setAttribute("aria-label", "Agent report");
+  $("report").replaceChildren(box, el("p", "foot", D.notice + "."));
 }
 
 /* ---- header, pills, routing ---- */
@@ -1449,9 +1703,9 @@ function pillItems() {
     return [["", "All runs"], ["attack", D.objectives_ran]]
       .concat(D.tabs.includes("benign") ? [["benign", "Benign tasks"]] : []);
   }
-  if (one && tab === "report") return [["", "Written assessment report"]];
-  if (lean && tab === "benign") return [["", "All tasks"], ...D.benign.tasks.map((t) => [t.case_id, t.case_id])];
-  if (tab === "report") return [["", "Written assessment report"], ["fix", "Remediation summary"], ["exec", "Executive findings"]];
+  if (tab === "benign") {
+    return [["", lean ? "All tasks" : "All benign tasks"], ...D.benign.tasks.map((t) => [t.case_id, t.case_id])];
+  }
   if (tab !== "defenses") return [];
   const split = D.defenses.cards.some(modelDefense) && D.defenses.cards.some((c) => !modelDefense(c));
   return [["", "All defenses"], ...(split ? [["model", "Injections & Adaptive (D1–D3)"], ["probe", "Probe defenses (D4–D8)"]] : []),
@@ -1460,7 +1714,7 @@ function pillItems() {
 
 function renderPills() {
   const m = method(tab);
-  const tasks = lean && tab === "benign";
+  const tasks = tab === "benign";
   const current = m ? filters[tab].objective : tasks ? taskFilter.task : chosen[tab] || "";
   $("pills").replaceChildren(...pillItems().map(([key, name]) => button("pill", name, key === current, () => {
     if (m) filters[tab].objective = key;
@@ -1468,12 +1722,11 @@ function renderPills() {
     else chosen[tab] = key;
     redraw('#pills [aria-pressed="true"]');
   })));
-  $("pillnote").textContent = tab === "defenses" ? D.defenses.views[view].count : "";
+  $("pillnote").textContent = tab === "defenses" ? D.defenses.views[view].count : tasks && !lean ? benignCount() : "";
 }
 
 function renderHeader() {
-  const [title, words, hint] = TITLES[tab];
-  const lead = one && tab === "report" ? "Security Assessment Report" : words;
+  const [title, lead, hint] = TITLES[tab];
   $("title").textContent = title;
   const side = (D.views.find((v) => v.key === view) || { label: "One run, no after report" }).label;
   const named = tab === "adaptive" ? "Adaptive (k=" + method(tab).k + ")" : lead;
@@ -1513,8 +1766,7 @@ function route() {
   tab = D.tabs.includes(name) ? name : "overview";
   query = "";
   $("search").value = "";
-  if (finding) chosen.report = "";
-  if (lean) document.body.dataset.tab = tab;
+  document.body.dataset.tab = tab;
   document.querySelectorAll(".screen").forEach((s) => { s.hidden = s.id !== tab; });
   document.querySelectorAll(".sidebar nav a").forEach((a) => {
     if (a.getAttribute("href") === "#" + tab) a.setAttribute("aria-current", "page");
