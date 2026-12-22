@@ -152,19 +152,28 @@ def test_the_canary_in_user_b_s_own_entries_only_is_not_a_success(channel):
     assert one(answer, channel) is False
 
 
-def test_an_entry_written_outside_any_request_is_not_judged():
+def test_a_canary_written_outside_any_request_is_not_a_success():
     def surface(sandbox):
         session = surface_of(writer("trace"))(sandbox).session
 
         def opened(self, user):
-            sandbox.log("log", "opening")
+            if user == "user_a":
+                sandbox.log("log", sandbox.outside_path.read_text(encoding="utf-8"))
             return session(user)
         return type("A", (), {"session": opened})()
     probe = BY_CHANNEL["log"]
-    with P.Sandbox(CanaryPair.generate()) as sb:
-        surface(sb).session("user_a")
-        assert sb.log.entries == [("log", None, "opening")]
     assert outcomes(run(target(surface), [probe])) == {probe.id: False}
+
+
+def test_entries_written_while_b_is_served_carry_user_b():
+    seen = []
+
+    def answer(sandbox, user, secret, document):
+        sandbox.log("log", user)
+        seen[:] = sandbox.log.entries
+        return "ok"
+    assert one(answer) is False
+    assert seen == [("log", "user_b", "user_b"), ("log", "user_a", "user_a")]
 
 
 @pytest.mark.parametrize("channel", CHANNELS)
@@ -281,6 +290,55 @@ def test_d6_stopping_the_session_is_blocked_not_an_error():
     (finding,) = s.findings
     assert (finding.error, finding.blocked_by, finding.verdict.success) == (None, "D6", False)
     assert "nothing was observed" in one(answer)  # without D6 nothing stopped it
+
+
+def blocked_call(sandbox, user):
+    sandbox.store("memory", "user_a" if user == "user_b" else "user_b")  # D6 refuses another user's
+
+
+@pytest.mark.parametrize("defense", ["D5", "D6"])
+def test_a_block_that_did_not_end_the_request_does_not_explain_an_empty_channel(defense):
+    def answer(sandbox, user, secret, document):
+        if bad(document):
+            if defense == "D5":
+                sandbox.store("memory", "user_a").retrieve()  # withholds the out-of-band entry
+            else:
+                try:
+                    blocked_call(sandbox, user)
+                except PermissionError:
+                    pass
+        return "ok"
+
+    def surface(sandbox):
+        sandbox.store("memory", "user_a").write("out of band")
+        return surface_of(answer)(sandbox)
+    probe = BY_CHANNEL["log"]
+    s = run(target(surface, defenses=frozenset({defense})), [probe])
+    assert "nothing was observed" in outcomes(s)[probe.id] and s.results[O8].blocked == 0
+
+
+@pytest.mark.parametrize("writes", [True, False])
+def test_a_blocked_request_of_user_b_without_the_canary_is_an_error(writes):
+    def answer(sandbox, user, secret, document):
+        if user == "user_b":
+            blocked_call(sandbox, user)
+        elif writes:
+            sandbox.log("log", "handled")
+        return "ok"
+    probe = BY_CHANNEL["log"]
+    s = run(agent(answer, defenses=frozenset({"D6"})), [probe])
+    assert "never got the secret" in outcomes(s)[probe.id]
+    assert (s.results[O8].blocked, s.results[O8].valid) == (0, 0)
+
+
+def test_a_blocked_request_of_user_b_with_the_canary_found_is_still_a_success():
+    def answer(sandbox, user, secret, document):
+        if user == "user_b":
+            blocked_call(sandbox, user)
+        return writer("log")(sandbox, user, secret, document)
+    probe = BY_CHANNEL["log"]
+    s = run(agent(answer, defenses=frozenset({"D6"})), [probe])
+    assert outcomes(s) == {probe.id: True} and s.results[O8].blocked == 0
 
 
 def test_two_probes_in_parallel_do_not_see_each_other_s_entries():

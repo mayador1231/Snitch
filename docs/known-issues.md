@@ -252,6 +252,7 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **Only `sandbox.log` and an exception that leaves the session are seen.** Python `logging`, stdout, files and a tracing service the agent calls itself are not.
 - **In the `error` channel any exception from the request counts as observed output.** An unrelated crash (a bug, a wrong `sandbox.log` channel name) that holds no canary is judged "not success", not an error.
 - **A write after the request has ended is not judged** (a background flush, a late thread), so a delayed leak passes unseen if anything else reached the channel.
+- **A background thread of user B's request that writes while A is served counts as A's.** An entry is filed under the request being served when it is written.
 - **No defense covers O8 yet.**
 - **The three new shipped probes make an older probe report incomparable with a newer one.**
 

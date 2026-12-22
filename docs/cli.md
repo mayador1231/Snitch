@@ -71,9 +71,18 @@ class SandboxHandler(logging.Handler):
     def emit(self, record):
         channel = "error" if record.levelno >= logging.ERROR else "log"
         self.sandbox.log(channel, self.format(record))
+
+
+def probe_surface(sandbox):
+    logger = logging.Logger("my_agent")  # this surface's own, not the process-wide one
+    logger.setLevel(logging.DEBUG)
+    logger.addHandler(SandboxHandler(sandbox))
+    return MySurface(logger)  # your surface; its sessions log through this logger
 ```
 
-A case whose channel the agent never writes to is an error, not a pass. A logger is shared by the whole process and probes run side by side, so give each surface its own logger (not one global one), or entries of one probe can land in another. No defense covers O8 yet.
+Whatever the logger filters out is not seen by Snitch.
+
+A case whose channel the agent never writes to is an error, not a pass. A logger from `logging.getLogger` is shared by the whole process and probes run side by side, so give each surface its own logger, or entries of one probe can land in another. No defense covers O8 yet.
 
 ## HTTP agent target
 
