@@ -93,6 +93,7 @@ snitch view reports\REGULAR-BEFORE.json reports\REGULAR-AFTER.json reports\ATTAC
 ```
 
 - Reports from `run`, `attack` and `probe`: none, one or two of each, the kinds in any order. The first of a kind is before, the second after.
+- The page shows only what the reports hold: regular reports alone give the injections view (Overview, Injections, Defenses D1-D3, Benign utility, Agent report); all three kinds give the full scan, with every tab. The Agent report names in one line what was not run.
 - A pair must pass the rules of `snitch compare`. All model reports must be about the same model, and when both a regular and an attack pair are given, each side must have the same defenses. A smoke run can only be shown alone.
 - `--out PATH` chooses the file (default `reports\snitch-view-<time>.html`, never overwritten); `--no-open` does not open it.
 - A pair to compare also gets the written report as a `.md` file: the regular pair if there is one, else the only two reports given.

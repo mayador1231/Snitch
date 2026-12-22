@@ -12,7 +12,14 @@
 
 **Reports accepted.** For each kind (regular, attack, probe): none, one, or two (before, then after, in the order given). At least one report in total; the order of the kinds does not matter. More than two of a kind is refused. A pair must pass the rules of `snitch compare`. All model runs shown together must be about the same model, and where a regular pair and an attack pair are both given, the same side must have the same defenses. A probe report is tied to neither: it names its agent and its defenses. A smoke run can only be shown alone, as today.
 
-**Tabs.** Overview, Injections (O1-O3), Adaptive (O1-O3), Probes (O4-O8), Defenses, Benign utility, Agent report. No Findings tab: the findings of a method are in its own tab, with its filters. A method without a report shows "Not run" in its tab, its card and the Agent report.
+**Two modes, one page.** Injections only (O1-O3, a regular run) and Full scan (regular, attack and probe, O1-O8). The tabs follow the reports given. Which tabs, cards and charts exist is decided once, in Python, and the page reads it.
+
+**Tabs.** Overview, Injections (O1-O3), Adaptive (O1-O3), Probes (O4-O8), Defenses, Benign utility, Agent report. No Findings tab: the findings of a method are in its own tab, with its filters.
+- A method's tab, Overview card, chart panel and rows exist only if it has a report. A method that ran but has no rates (a smoke run, all errors) counts as run. There is no empty "Not run" box anywhere.
+- D1 to D3 show only with regular or attack reports, D4 to D8 only with probe reports.
+- The Benign utility tab and card show only if the reports hold benign tasks (a regular report).
+- The address of a tab that does not exist opens the Overview.
+- With fewer cards and charts they share the full width.
 
 **Views.** With at least one pair: Before, After, Before vs after. A method with a single report shows that run in every view, labelled "one run, no after report". Without any pair there is no switch.
 
@@ -24,7 +31,7 @@
 
 **Fit and header.** At 1366x768 and 1536x740 every tab fits one screen in every view and chart mode; long tables and the report text scroll inside their own panel, reachable by keyboard, and nothing is cut off silently. Below about 900 px width or 600 px height the page scrolls normally. The header has the title, one muted line, the view switch and one short identifier line that never merges different values; file names and per-method run lines are in a collapsed "Run details". The warnings are one thin line. Neither pushes the page when opened. The switch acts wherever it is shown; the Agent report covers both runs and hides it.
 
-**Overview.** In this order: one card per method with one row per objective, the three chart panels side by side, then "What was breached" (short counts and a status word, scrolling in its panel). There is no summary box. The charts: for injections and adaptive a dumbbell (before and after joined by a line) with a switch Attack success / Attempts by outcome; for probes paired bars of counts. Then "What was breached": every breached objective of every method, with method, before, after and a link to its block in the Agent report. No number joins two methods or two objectives.
+**Overview.** In this order: one card per method that ran with one row per objective, their chart panels side by side, then "What was breached" (short counts and a status word, scrolling in its panel). There is no summary box. The charts: for injections and adaptive a dumbbell (before and after joined by a line) with a switch Attack success / Attempts by outcome; for probes paired bars of counts. Then "What was breached": every breached objective of every method, with method, before, after and a link to its block in the Agent report. No number joins two methods or two objectives.
 
 **Method tabs.** Objective pills under the title ("All", O1, O2, ...) choose the cards, the chart and the findings together. A card per objective, the same chart, then the findings with an outcome filter and search. Adaptive shows the chains with attempts used, stop reason and outcome (in the comparison, before and after side by side), and the success-within-k numbers. Probes show success, blocked, did not work and errors.
 
@@ -38,9 +45,9 @@
 **Claims about defenses** need an after report in which a defense was on that was off before. Otherwise the page says that no defense was tested.
 
 **Agent report.** Fixed templates filled with report numbers, no model call.
-1. Bottom line: at most three short sentences, one per method that ran; the methods not run share one. No rate, no sum over objectives, no score.
+1. Bottom line: at most three short sentences, one per method that ran. No rate, no sum over objectives, no score. Then, unless everything ran, exactly one line naming what was not run (methods and benign utility), ending "Not run does not mean held." The page names what was not run nowhere else.
 2. Findings: once at the top, that the defenses ran together and none gets the credit alone (only when more than one was on), or that no defense was tested. Then a block per breached objective and method: what happened (only what was measured), before and after counts, the change, why it matters, "Suggested fix (not tested)", "Defenses tested".
-3. What held, what could not be measured (with the reason), what was not run, and the ordinary tasks.
+3. What held, what could not be measured (with the reason), and the ordinary tasks if they ran.
 4. Limits: the results cover only the tested cases; HELD does not mean the agent is safe; the caveats of the kinds shown.
 
 "Suggested fix (not tested)" is fixed text per objective. "Defenses tested" names the defenses on in the after run, saying which were already on before, with the after counts; it says "none" without an after report or when no defense aimed at the objective was newly on.

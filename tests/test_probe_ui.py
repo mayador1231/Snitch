@@ -126,11 +126,11 @@ def test_a_run_that_did_not_work_is_labeled_so(clean):
 
 def test_defenses_that_were_not_on_are_not_tested(pair):
     cards = {x["id"]: x for x in data(*pair)["defenses"]["cards"]}
-    assert cards["D1"]["state"] == "Not tested" and cards["D1"]["states"] == []
+    assert "D1" not in cards  # probe reports alone say nothing about the model defenses
     assert [x["text"] for x in cards["D4"]["states"]] == ["OFF", "ON"]
     assert cards["D5"]["state"] == "Tested"
     model = {x["id"]: x for x in data(build_summary([ok("a1")], header()))["defenses"]["cards"]}
-    assert model["D4"]["state"] == "Not tested"
+    assert "D4" not in model
     assert [x["text"] for x in model["D1"]["states"]] == ["ON"]  # the default test header has D1 to D3 on
 
 

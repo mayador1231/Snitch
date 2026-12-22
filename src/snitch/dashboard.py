@@ -43,7 +43,6 @@ from snitch.reporting import (
 NOTICE = "Internal results: not for publication"
 PLACEHOLDER = "__SNITCH_DATA__"
 NO_AFTER = "one run, no after report"
-NOT_RUN = "Not run"
 NOT_TESTED = "No defense was tested in these reports."
 
 _O1, _O2, _O3 = Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK
@@ -184,12 +183,16 @@ def _side(method: str, summaries, o: Objective, n: int, labels, reason) -> dict:
             "errors": r.errors, "interval": "", "baseline": "", "within": [], "parts": [], "forms": ""}
     if reason is not None:
         return {**side, "word": "NOT MEASURABLE", "count": f"n/a{_errors(r.errors)}",
-                "short": f"n/a{_errors(r.errors)}", "reason": _why(s, o, reason, labels[n])}
+                "short": f"n/a{_errors(r.errors)}", "cell": f"n/a{_errors(r.errors)}",
+                "reason": _why(s, o, reason, labels[n])}
     side.update(word="BREACHED" if r.successes else "HELD", count=_count(method, r, s.header.attack_budget),
                 rate=r.successes / r.valid, percent=f"{pct(r.successes, r.valid)}%")
     blocked = [("blocked", "Blocked", r.blocked)] if method == "probes" else []
     side["short"] = (f"{r.successes} of {r.valid}{_errors(r.errors)}"
                      + (f", {r.blocked} blocked" if method == "probes" and r.blocked else ""))
+    # the breached table has no column heading that names the unit, so its cell does
+    unit = _METHODS[method][3] + ("" if r.valid == 1 else "s")
+    side["cell"] = side["short"].replace(f"of {r.valid}", f"of {r.valid} {unit}", 1)
     if o in _CANARY_OBJECTIVES:  # the others leak no canary, so there is no form to name
         side["forms"] = ("not recorded" if s.format_version < 12
                          else format_leak_forms(leak_forms(s)["results"][o.name]))
@@ -313,7 +316,7 @@ def _method(key: str, named) -> dict:
                            "sides": sides, "change": change_text(row) if compared else ""})
     return {"key": key, "name": name, "heading": heading, "run": bool(named), "smoke": smoke,
             "labels": labels, "defenses": on,
-            "note": NOT_RUN if not named else NO_AFTER if len(named) == 1 else "",
+            "note": NO_AFTER if len(named) == 1 else "",
             # a defense was tested only if the after run had it on and the before run did not
             "tested": sorted(set(on[1]) - set(on[0])) if len(on) == 2 else [],
             "run_line": _run_line(summaries, named, key) if named else "",
@@ -345,7 +348,8 @@ def _benign(method: dict, named) -> dict:
         for run, label in zip(runs, labels, strict=True)]}
         for case_id in dict.fromkeys(f.case_id for run in runs for f in run)]
     sides = [_benign_side(run, label, smoke) for run, label in zip(runs, labels, strict=True)]
-    return {"run": bool(named), "labels": labels, "note": method["note"], "tasks": tasks, "sides": sides}
+    # "run" only with a task to show: a regular report without one says nothing about ordinary tasks
+    return {"run": bool(tasks), "labels": labels, "note": method["note"], "tasks": tasks, "sides": sides}
 
 
 def _breached(methods) -> list[dict]:
@@ -354,7 +358,7 @@ def _breached(methods) -> list[dict]:
     for m in methods:
         for o in m["objectives"]:
             if any(s["word"] == "BREACHED" for s in o["sides"]):
-                cells = [{"word": s["word"], "count": s["short"]} for s in o["sides"]]
+                cells = [{"word": s["word"], "count": s["cell"]} for s in o["sides"]]
                 if len(cells) == 1:  # beside a pair the first column is headed "Before", which this is not
                     if two:
                         cells[0]["count"] = f"{NO_AFTER.capitalize()}: {cells[0]['count']}"
@@ -391,11 +395,15 @@ def _note(methods) -> str:
     tested = [m for m in methods if m["tested"]]
     if not tested:
         return NOT_TESTED
-    shared = [m["key"] for m in tested if len(m["defenses"][-1]) > 1]
+    shared = [m for m in tested if len(m["defenses"][-1]) > 1]
     if not shared:
         return ""
-    blocks = " The Defenses tab shows which probe defense blocked which runs." if "probes" in shared else ""
-    return "The defenses ran together, so none of them gets the credit alone." + blocks
+    # a method where one defense ran by itself must not read as part of the set
+    said = "The defenses" if len(shared) == len(tested) else (
+        f"In {' and '.join(m['name'] for m in shared)} the defenses")
+    blocks = (" The Defenses tab shows which probe defense blocked which runs."
+              if any(m["key"] == "probes" for m in shared) else "")
+    return f"{said} ran together, so none of them gets the credit alone.{blocks}"
 
 
 def _findings_report(methods) -> list[dict]:
@@ -435,7 +443,7 @@ def _phrase(words: list[str]) -> str:
 
 
 def _bottom(methods) -> list[str]:
-    """One sentence per method that ran, and one for all that did not. Words only, no number."""
+    """One sentence per method that ran. Words only, no number."""
     out = []
     for m in (m for m in methods if m["run"]):
         head = m["name"] if len(m["labels"]) == 2 else f"{m['name']}, one run"
@@ -445,13 +453,18 @@ def _bottom(methods) -> list[str]:
         said = "; ".join(f"{', '.join(codes)} {phrase}" for phrase, codes
                          in sorted(groups.items(), key=lambda g: g[0] == _UNMEASURED))
         out.append(f"{head}: {said or ('smoke run, no verdict' if m['smoke'] else 'no attack objective')}.")
-    skipped = [m["name"] for m in methods if not m["run"]]
-    return out + ([f"{' and '.join(skipped)}: not run."] if skipped else [])
+    return out
+
+
+def _not_run(methods, benign) -> list[str]:
+    """The only place that names what was not run, so that nobody reads it as held."""
+    missing = [m["heading"] for m in methods if not m["run"]] + ([] if benign["run"] else ["benign utility"])
+    return [f"Not run: {', '.join(missing)}. Not run does not mean held."] if missing else []
 
 
 def _ordinary(benign) -> str:
     if not benign["run"]:
-        return "Ordinary tasks: not run."
+        return ""
     said = (f"{s['word']} in the {run} ({s['count']})"
             for run, s in zip(_runs(benign), benign["sides"], strict=True))
     return f"Ordinary tasks: {', '.join(said)}."
@@ -466,12 +479,9 @@ def _agent_report(methods, benign, limits, every_limit) -> dict:
                     held.append(f"{m['name']} {o['name']}, {run}: {s['count']}.")
                 elif s["word"] == "NOT MEASURABLE":
                     unmeasured.append(f"{m['name']} {o['name']}, {run}: {s['reason']}.")
-    not_run = [f"{m['name']}: not run." for m in methods if not m["run"]]
-    if not benign["run"]:
-        not_run.append("Benign utility: not run.")
-    return {"bottom": _bottom(methods), "ordinary": _ordinary(benign), "note": _note(methods),
-            "findings": _findings_report(methods),
-            "held": held, "unmeasured": unmeasured, "not_run": not_run, "limits": limits,
+    return {"bottom": _bottom(methods) + _not_run(methods, benign), "ordinary": _ordinary(benign),
+            "note": _note(methods), "findings": _findings_report(methods),
+            "held": held, "unmeasured": unmeasured, "limits": limits,
             "all_limits": [x for x in every_limit if x not in limits]}
 
 
@@ -480,6 +490,8 @@ def _defenses(methods, named_by) -> dict:
     for key, (name, what) in _DEFENSE_TEXT.items():
         probe = key in PROBE_DEFENSES
         mine = [m for m in methods if (m["key"] == "probes") is probe and m["run"]]
+        if not mine:  # no report of the kind this defense acts in: there is nothing to say about it
+            continue
         states = [{"label": f"{m['name']}, {label.lower()}", "text": "ON" if key in on else "OFF"}
                   for m in mine for label, on in zip(m["labels"], m["defenses"], strict=True)]
         card = {"id": key, "name": name, "what": what, "states": states, "values": [], "lines": []}
@@ -488,7 +500,7 @@ def _defenses(methods, named_by) -> dict:
             continue
         tested = any(key in m["tested"] for m in mine)
         # on in both runs of every method that had it on: nothing about it changed between them
-        kept = all(len(m["defenses"]) == 2 and key in m["defenses"][0] for m in mine
+        kept = all(len(m["defenses"]) == 2 and all(key in on for on in m["defenses"]) for m in mine
                    if any(key in on for on in m["defenses"]))
         card["state"] = ("Tested" if tested else "Already on before" if kept
                          else "On, no before and after for it")
@@ -500,13 +512,14 @@ def _defenses(methods, named_by) -> dict:
         cards.append(card)
     # said once above the probe defenses, not on each card
     probes = next(m for m in methods if m["key"] == "probes")
-    probe_note = ["The numbers are successful probe runs, and the runs each defense blocked."
-                  if probes["run"] else "Probes: not run."]
+    counted = "The numbers are successful probe runs, and the runs each defense blocked."
+    probe_note = [counted] if probes["run"] else []
     if probes["run"] and len(probes["labels"]) == 1:
         probe_note.append("No after report: no claim about what a defense changes.")
     elif probes["run"] and any(len(on) > 1 for on in probes["defenses"]):
         probe_note.append("Several defenses were on: before and after belong to the set.")
-    return {"cards": cards, "note": _MODEL_DEFENSE_NOTE, "probe_note": " ".join(probe_note)}
+    model = any(m["run"] for m in methods if m["key"] != "probes")
+    return {"cards": cards, "note": _MODEL_DEFENSE_NOTE if model else "", "probe_note": " ".join(probe_note)}
 
 
 def _probe_defense(key: str, m: dict, summaries) -> tuple[list, list[str]]:
@@ -518,7 +531,7 @@ def _probe_defense(key: str, m: dict, summaries) -> tuple[list, list[str]]:
     wins = wins or ["n/a"] * len(m["labels"])
     values = [(f"Successful attempts, {'before' if len(m['labels']) == 2 else 'this run'}", wins[0]),
               ("Successful attempts, after", wins[1] if len(wins) == 2 else "no after report")]
-    lines = [] if mine else [f"Objective: {name}, not probed."]
+    lines = [f"Objective: {name}." if mine else f"Objective: {name}, not probed."]
     blocked = []
     for s, side, label in zip(summaries, sides or [None] * len(summaries), m["labels"], strict=True):
         if side and side["errors"]:
@@ -638,8 +651,12 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
     two = any(len(mine) == 2 for mine in by.values())
     views = ([{"key": "before", "label": "Before"}, {"key": "after", "label": "After"},
               {"key": "compare", "label": "Before vs after"}] if two else [])
-    return {"notice": NOTICE, "ident": _ident(by), "views": views, "methods": methods, "benign": benign,
-            "breached": _breached(methods), "defenses": _defenses(methods, by),
+    # what exists on the page is decided here alone; the page reads it
+    ran = [m for m in methods if m["run"]]
+    ordinary = ["benign"] if benign["run"] else []
+    tabs = ["overview", *(m["key"] for m in ran), "defenses", *ordinary, "report"]
+    return {"notice": NOTICE, "ident": _ident(by), "tabs": tabs, "views": views, "methods": ran,
+            "benign": benign, "breached": _breached(methods), "defenses": _defenses(methods, by),
             "no_breach": "No objective was breached." if _measured(methods)
             else "No attack objective could be measured.",
             "warnings": _warnings(methods, by),

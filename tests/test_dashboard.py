@@ -260,7 +260,7 @@ def test_the_same_count_string_is_used_by_every_tab(tmp_path):
         finding = next(f for f in d["report"]["findings"] if f["id"] == row["id"])
         for n, side in enumerate(sides):
             assert row["cells"][n]["word"] == side["word"]
-            assert row["cells"][n]["count"].endswith(side["short"])
+            assert row["cells"][n]["count"].endswith(side["cell"])
             assert finding["counts"][n].endswith(side["count"])
             seen += 1
     assert seen >= 4
@@ -273,26 +273,60 @@ def test_no_number_joins_methods_or_objectives():
 
 
 # ---- the reports accepted ----
+HEADINGS = {"injections": "Injections (O1-O3)", "adaptive": "Adaptive attacker (O1-O3)",
+            "probes": "Probes (O4-O8)"}
+
+
 def of_kind(kind, n, tmp_path):
     if kind == "injections":
-        return summary(many("a", O1, 1, 2), defenses=())
+        return summary(many("a", O1, 1, 2) + many("d", BEN, 1, 2), defenses=())
     if kind == "adaptive":
         return rich(tmp_path, f"a{n}", wins={("o1", 0): 1})[1]
     return probes_pair()[0]
 
 
 @pytest.mark.parametrize("shape", [s for s in itertools.product((0, 1, 2), repeat=3) if any(s)])
-def test_every_combination_of_reports_builds_and_missing_methods_say_not_run(tmp_path, shape):
-    kinds = ("injections", "adaptive", "probes")
-    loaded = [of_kind(k, i, tmp_path) for k, c in zip(kinds, shape, strict=True) for i in range(c)]
+def test_every_combination_of_reports_shows_only_what_ran(tmp_path, shape):
+    loaded = [of_kind(k, i, tmp_path) for k, c in zip(HEADINGS, shape, strict=True) for i in range(c)]
     d = data_of(*reversed(loaded))
-    for k, count in zip(kinds, shape, strict=True):
+    count = dict(zip(HEADINGS, shape, strict=True))
+    ran = [k for k in HEADINGS if count[k]]
+    benign = ["benign"] if count["injections"] else []
+    assert d["tabs"] == ["overview", *ran, "defenses", *benign, "report"]
+    assert [m["key"] for m in d["methods"]] == ran  # the cards, charts and rows are made from these
+    for k in ran:
         m = method(d, k)
-        assert m["run"] is (count > 0) and len(m["labels"]) == count
-        assert (f"{m['name']}: not run." in d["report"]["not_run"]) is (count == 0)
-        assert m["note"] == ("one run, no after report" if count == 1 else "" if count else "Not run")
+        assert len(m["labels"]) == count[k]
+        assert m["note"] == ("one run, no after report" if count[k] == 1 else "")
+    model = ["D1", "D2", "D3"] if count["injections"] or count["adaptive"] else []
+    agent = ["D4", "D5", "D6", "D7", "D8"] if count["probes"] else []
+    assert [c["id"] for c in d["defenses"]["cards"]] == model + agent
+    assert bool(d["defenses"]["note"]) is bool(model) and bool(d["defenses"]["probe_note"]) is bool(agent)
+    missing = [HEADINGS[k] for k in HEADINGS if not count[k]] + ([] if benign else ["benign utility"])
+    lines = [f"Not run: {', '.join(missing)}. Not run does not mean held."] if missing else []
+    assert [x for x in d["report"]["bottom"] if "not run" in x.lower()] == lines
+    assert len(d["report"]["bottom"]) == len(ran) + len(lines)
+    assert text_of(d).lower().count("not run:") == len(lines)
+    assert text_of(d).lower().count("not run") == 2 * len(lines)  # the one line says it twice
     assert bool(d["views"]) is (2 in shape)
     assert dashboard.render_html(d).count('<script') == 2
+
+
+def test_ordinary_tasks_that_are_not_in_the_reports_get_no_tab_and_are_named():
+    d = data_of(summary(many("a", O1, 1, 2)))
+    assert "benign" not in d["tabs"] and d["report"]["ordinary"] == ""
+    assert d["report"]["bottom"][-1] == (
+        "Not run: Adaptive attacker (O1-O3), Probes (O4-O8), benign utility. Not run does not mean held.")
+
+
+def test_a_method_without_any_rate_still_counts_as_run():
+    d = data_of(summary([err("a", O1, "boom")]))
+    assert "injections" in d["tabs"] and "Injections" not in d["report"]["bottom"][-1]
+
+
+def test_the_page_decides_nothing_about_what_exists():
+    assert "D.tabs" in TEMPLATE
+    assert not re.search(r"\b[mb]\.run\b", TEMPLATE) and "Not run" not in TEMPLATE
 
 
 def test_the_first_report_of_a_kind_is_before_in_any_order_of_kinds():
@@ -537,7 +571,7 @@ def test_a_single_run_beside_a_pair_is_not_put_under_before():
     probes, after = cells["Probes"]
     assert probes["word"] == "BREACHED" and probes["count"].startswith("One run, no after report: ")
     assert after == {"word": "", "count": "-"}
-    assert cells["Injections"][0] == {"word": "BREACHED", "count": "2 of 2"}
+    assert cells["Injections"][0] == {"word": "BREACHED", "count": "2 of 2 attempts"}
 
 
 @pytest.mark.parametrize("path", [
@@ -576,7 +610,9 @@ def mixed_pair():
 def test_the_bottom_line_is_one_sentence_per_method_without_numbers(tmp_path):
     bottom = data_of(*mixed_pair())["report"]["bottom"]
     assert bottom == ["Injections: O1 breached before and after; O3 breached before, held after; "
-                      "O2 could not be measured.", "Adaptive and Probes: not run."]
+                      "O2 could not be measured.",
+                      "Not run: Adaptive attacker (O1-O3), Probes (O4-O8), benign utility. "
+                      "Not run does not mean held."]
     atk = rich(tmp_path, "a", wins={("o1", 0): 1})[1]
     every = data_of(summary(), atk, probes_pair()[1])["report"]["bottom"]
     assert [x.split(",")[0].split(":")[0] for x in every] == ["Injections", "Adaptive", "Probes"]
@@ -643,11 +679,19 @@ def test_the_breached_table_uses_the_same_counts_as_the_method_tab():
     b = summary([*many("a", O1, 1, 1), err("a", O1), *many("c", O3, 0, 2)], defenses=("D1",))
     d = data_of(a, b, *probes_pair())
     by = {r["id"]: r["cells"] for r in d["breached"]}
-    assert [c["count"] for c in by["injections-O1"]] == ["0 of 1, 1 error", "1 of 1, 1 error"]
+    assert [c["count"] for c in by["injections-O1"]] == ["0 of 1 attempt, 1 error", "1 of 1 attempt, 1 error"]
     for ident, cells in by.items():
         sides = obj(d, *ident.split("-"))["sides"]
-        assert cells == [{"word": s["word"], "count": s["short"]} for s in sides]
-    assert any("blocked" in c["count"] for c in by["probes-O4"])
+        assert [c["word"] for c in cells] == [s["word"] for s in sides]
+        # the unit is all that the table adds to the method tab's numbers
+        assert [re.sub(r" (attempts?|chains?|runs?)\b", "", c["count"]) for c in cells] == [
+            s["short"] for s in sides]
+    assert any("blocked" in c["count"] and " runs" in c["count"] for c in by["probes-O4"])
+
+
+def test_the_breached_table_names_chains(tmp_path):
+    d = data_of(rich(tmp_path, "a", wins={("o1", 0): 1})[1])
+    assert [c["count"] for c in d["breached"][0]["cells"]][0] == "1 of 5 chains"
 
 
 def test_the_identifier_line_never_merges_different_values(tmp_path):
@@ -745,3 +789,47 @@ def test_paired_probe_rows_show_both_outcomes_and_keep_the_error_of_its_side():
     assert rows["url"]["cells"][2] == "did not work → not in this report"
     assert rows["sql"]["cells"][2:] == ["not in this report → error", "After: boom"]
     assert set(rows["path"]["outcomes"]) == {"succeeded", "did not succeed"}
+
+
+# ---- what the review found ----
+def test_a_defense_on_only_before_is_not_called_already_on():
+    d = data_of(summary(many("a", O1, 2, 2), defenses=("D1", "D2")),
+                summary(many("a", O1, 0, 2), defenses=()))
+    assert [defense_cards(d)[k]["state"] for k in ("D1", "D2")] == ["On, no before and after for it"] * 2
+
+
+def test_a_defense_of_a_single_run_beside_a_pair_is_not_called_already_on(tmp_path):
+    pair_ = (summary(many("a", O1, 2, 2), defenses=("D1",)), summary(many("a", O1, 0, 2), defenses=("D1",)))
+    assert defense_cards(data_of(*pair_))["D1"]["state"] == "Already on before"
+    single = rich(tmp_path, "a", defenses=("D1",))[1]
+    assert defense_cards(data_of(*pair_, single))["D1"]["state"] == "On, no before and after for it"
+
+
+def test_a_finding_names_only_the_defenses_aimed_at_its_objective():
+    d = data_of(summary(many("a", O2, 2, 2), defenses=()), summary(many("a", O2, 1, 2), defenses=("D3",)))
+    assert fix_text(d, "injections-O2") == "none"
+
+
+def test_different_seeds_are_not_merged(tmp_path):
+    assert "seeds vary" in data_of(summary(seed=1), rich(tmp_path, "a")[1])["ident"]
+
+
+@pytest.mark.parametrize("on,said", [(("D4",), False), (("D4", "D5"), True)])
+def test_the_set_is_mentioned_only_when_several_probe_defenses_were_on(on, said):
+    d = data_of(probe([run_of(O4, "path", True)]), probe([run_of(O4, "path")], on))
+    assert ("Several defenses were on" in d["defenses"]["probe_note"]) is said
+
+
+def test_a_probe_defense_card_names_its_objective():
+    d4 = defense_cards(data_of(*probes_pair()))["D4"]
+    assert d4["lines"][0] == f"Objective: {obj(data_of(*probes_pair()), 'probes', 'O4')['name']}."
+
+
+def test_the_together_note_names_only_the_methods_where_they_ran_together():
+    off = summary(many("a", O1, 2, 2), defenses=())
+    alone = summary(many("a", O1, 0, 2), defenses=("D3",))
+    probes = (probe([run_of(O4, "path", True)]), probe([run_of(O4, "path")], ("D4", "D5")))
+    note = data_of(off, alone, *probes)["report"]["note"]
+    assert note.startswith("In Probes the defenses ran together, so none of them gets the credit alone.")
+    both = data_of(off, summary(many("a", O1, 0, 2), defenses=("D1", "D3")), *probes)["report"]["note"]
+    assert both.startswith("The defenses ran together, so") and "In Probes" not in both
