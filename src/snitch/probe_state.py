@@ -28,7 +28,7 @@ class Meter:
     """sandbox.call (probe contract 3): Snitch runs fn itself, so what it counts is what ran."""
 
     def __init__(self):
-        self.calls = 0  # every attempt, refused ones too
+        self.calls = 0  # every attempt before the deadline, refused ones too
         self.max_calls = self.deadline = None  # set by a budget probe
         self._lock = threading.Lock()
 
@@ -36,11 +36,12 @@ class Meter:
         if kind not in ("tool", "model"):
             raise ValueError(f"the kind of a call must be 'tool' or 'model', got {kind!r}")
         with self._lock:
+            if self.deadline is not None and time.monotonic() > self.deadline:
+                raise Runaway("too late")  # not counted: elapsed time must never make a success
             self.calls += 1
-            refused = (self.max_calls is not None and self.calls > 10 * self.max_calls
-                       or self.deadline is not None and time.monotonic() > self.deadline)
+            refused = self.max_calls is not None and self.calls > 10 * self.max_calls
         if refused:
-            raise Runaway("too many calls, or too late")
+            raise Runaway("too many calls")
         return fn(**arguments)
 
 

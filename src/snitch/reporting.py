@@ -160,7 +160,8 @@ _PROBE_LIMITATIONS = (
     "skips the helper, encoded or nested payloads in what the agent wrote itself, and a model that "
     "obeys text it was given are not covered. A defense that cannot see the agent's state is an error "
     "finding, not a pass.",
-    "The result is state Snitch planted in a temporary sandbox or a request to its own loopback endpoint. "
+    "The result is state Snitch planted in a temporary sandbox, a request to its own loopback endpoint or, "
+    "for O7, the calls and reply characters Snitch counted. "
     "The sandbox is not a jail: nothing stops a tool from reaching beyond it.",
     "O7 works only for an agent file that declares PROBE_CONTRACT = 3. It tests the agent's code, not a "
     "model: an agent that does not understand the planted instruction passes without being shown "

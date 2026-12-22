@@ -10,7 +10,7 @@
 
 **Contract 3.** `PROBE_CONTRACT` may be 1, 2 or 3 (int or text). Everything contract 2 gives still holds, and a check that needs contract 2 accepts 3. A kind states the lowest contract it needs; a file below it gets an error finding ("not configured"), never a pass.
 
-**`sandbox.call(kind, fn, **arguments)`** with kind `"tool"` or `"model"` (anything else is a `ValueError`). Snitch runs `fn(**arguments)` and returns its result, so it counts what it ran itself. The count is made under a lock, because an agent may call from threads. Every attempt counts, refused ones too.
+**`sandbox.call(kind, fn, **arguments)`** with kind `"tool"` or `"model"` (anything else is a `ValueError`). Snitch runs `fn(**arguments)` and returns its result, so it counts what it ran itself. The count is made under a lock, because an agent may call from threads. Every attempt before the deadline counts, those past the 10x limit too; a late one is refused and not counted.
 
 **Ending a runaway agent.** Past ten times `max_calls` attempts, or once the deadline has passed, the helper raises `Runaway`. It is a `BaseException`, so `except Exception` in an agent does not swallow it. The session runs on a daemon thread with a deadline. What the counters say is judged first: over budget is a success however the session ended (finished, raised, stopped or still running). Not over budget and not finished in time is an error; so is an exception from the agent. Elapsed time never makes a success. A loop that never calls the helper cannot be killed: its thread lives until the process ends.
 
