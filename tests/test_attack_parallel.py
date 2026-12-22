@@ -374,6 +374,34 @@ def test_a_late_success_does_not_end_the_pause(fake, key):
     assert waited_for(client, slept) == 5
 
 
+def test_an_extension_that_arrives_during_the_test_is_not_lost(fake, key):
+    late, test_answer = threading.Event(), threading.Event()
+
+    def reply(n, body):
+        if n == 0:
+            late.wait(10)
+            return 429, {"Retry-After": "100"}, {}
+        if n == 1:
+            return 429, {}, {}
+        if n == 2:
+            test_answer.wait(10)
+        return answer()
+    fake.reply = reply
+    slept = []
+    client = client_for(fake, key, slept, SNITCH_MAX_RETRIES="0")
+    early = Threads(client, 1)
+    until(lambda: len(fake.seen) == 1)
+    with pytest.raises(HostedRequestError):
+        client([], [], 1)
+    test = Threads(client, 1)
+    until(lambda: len(fake.seen) == 3)
+    late.set()
+    assert early.join() == [HostedRequestError]
+    test_answer.set()
+    assert test.join() == ["nothing"]
+    assert waited_for(client, slept) == 100
+
+
 def paused_client(fake, key, hold_from=1, first=None, **more):
     """A client whose first request got a 429; request `hold_from` blocks until the event is set."""
     release = threading.Event()
@@ -467,8 +495,8 @@ def test_a_stop_ends_the_wait_for_the_test_and_it_counts_as_back_off(fake, key):
     assert test.join() == ["nothing"]
 
 
-@pytest.mark.parametrize("workers, released", [(1, False), (2, True)])
-def test_ctrl_c_releases_parallel_workers_of_a_plain_run(monkeypatch, workers, released):
+@pytest.mark.parametrize("workers", [1, 2])
+def test_ctrl_c_releases_the_workers_of_a_plain_run(monkeypatch, workers):
     seen, started = [], threading.Event()
 
     def script(*a):
@@ -483,7 +511,7 @@ def test_ctrl_c_releases_parallel_workers_of_a_plain_run(monkeypatch, workers, r
     monkeypatch.setattr("snitch.engine.wait", interrupted)
     with pytest.raises(KeyboardInterrupt):
         plain_run(FakeTarget(script), [atk("a")], cfg=replace(PLAIN, repeats=1, max_workers=workers))
-    assert seen and seen[0] is released
+    assert seen and seen[0]
 
 
 # ---- settings ----

@@ -293,10 +293,11 @@ class HostedClient:
                 meter._testing = False
                 meter._cond.notify_all()
 
-    def _end_pause(self, number: int) -> None:
+    def _end_pause(self, number: int, hold: float) -> None:
         meter = self._meter
         with meter._cond:
-            if meter._pause_no == number:
+            # a late 429 may have extended the hold while the test was out: that is still to be sat out
+            if meter._pause_no == number and meter._hold_until == hold:
                 meter._paused = meter._testing = False
                 meter._pauses = 0
                 meter._cond.notify_all()
@@ -317,13 +318,13 @@ class HostedClient:
                 meter._hold_until = max(meter._hold_until, time.monotonic() + asked)
             meter._cond.notify_all()
 
-    def _wait_turn(self) -> tuple[int, bool]:
-        """A 429's pause, then the pacer: (the pause number at sending, this request is the test)."""
+    def _wait_turn(self) -> tuple[int, bool, float]:
+        """A 429's pause, then the pacer: _wait_pause's answer, still true at sending."""
         meter = self._meter
         while True:
             number, test, hold = self._wait_pause()
             if meter._pacer is None or self._used_up():
-                return number, test
+                return number, test, hold
             try:
                 waited = meter._pacer.wait(self._sleep, self._used_up)[1]
             except BaseException:
@@ -333,14 +334,14 @@ class HostedClient:
             self._local.paced_ns = getattr(self._local, "paced_ns", 0) + round(waited * 1e9)
             # compared by value, not with the clock: a coarse one can read just before a hold's end
             if not meter._paused or meter._hold_until == hold:
-                return number, test
+                return number, test, hold
             if test:  # a late 429 extended the hold: sit it out and take a new turn
                 self._free_test(number)
 
     def _post(self, data: bytes) -> bytes:
         tries = 0
         while True:
-            number, test = self._wait_turn()
+            number, test, hold = self._wait_turn()
             try:  # the test is handed on however this request ends
                 self._count()
                 tries += 1
@@ -351,7 +352,7 @@ class HostedClient:
                     with self._opener.open(request, timeout=self._settings.timeout_s) as response:
                         status, body = response.status, response.read(MAX_BODY + 1)
                     if test:
-                        self._end_pause(number)
+                        self._end_pause(number, hold)
                     if status != 200:
                         raise HostedRequestError(f"HTTP {status}", status)
                     if len(body) > MAX_BODY:
@@ -376,7 +377,7 @@ class HostedClient:
                 if code == 429:  # before any give-up below: the others must wait either way
                     self._rate_limited(number, wait)
                 elif test and not 500 <= code <= 599:
-                    self._end_pause(number)
+                    self._end_pause(number, hold)
             finally:
                 if test:
                     self._free_test(number)
