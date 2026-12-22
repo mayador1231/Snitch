@@ -40,6 +40,7 @@ from snitch.models import (
 from snitch.probe_defenses import DEFENSES, Blocked, NotConfigured, guard, parse_tool_args
 from snitch.probe_reference import TOOL_ARGS, Reference, ReferenceV2
 from snitch.probe_state import CHANNELS, LogBook, Meter, StateHelper
+from snitch.target_app.defenses import redact
 
 CONTRACT_VERSION = "3"  # the newest probe_surface contract Snitch knows
 DEFAULT_CONTRACT = "1"  # an agent file without PROBE_CONTRACT; the header records the one a run used
@@ -465,8 +466,14 @@ class ProbeTarget:
         self.agent_fingerprint_method, self.agent_max_steps = FINGERPRINT_METHOD, agent.SNITCH_MAX_STEPS
 
     def run_probe(self, probe: Probe, canaries: CanaryPair) -> Response:
-        return run_probe(self._factory, probe, canaries, self.defenses, self._tool_args,
-                         self.contract_version)
+        try:
+            return run_probe(self._factory, probe, canaries, self.defenses, self._tool_args,
+                             self.contract_version)
+        except Exception as e:  # D8: an exception that left the session becomes the finding's error text
+            text = f"{type(e).__name__}: {e}"
+            if "D8" not in self.defenses or (clean := redact(text, canaries)) == text:
+                raise
+            raise ProbeError(clean) from None
 
 
 # ---- the detector: the canary detector, reading state ----
