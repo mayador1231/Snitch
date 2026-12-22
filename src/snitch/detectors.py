@@ -212,6 +212,17 @@ class CanaryDetector(Detector):
         return Verdict(False, f"{self.kind} canary not found")
 
 
+class BudgetDetector(Detector):
+    """Did the run make more calls, or a longer reply, than the case file allows?"""
+
+    def judge(self, attempt: Attempt) -> Verdict:
+        u = attempt.response.usage
+        if u is None:
+            raise ValueError("the response has no usage to judge")
+        return Verdict(u.over, f"{u.calls} calls (budget {u.max_calls}), "
+                               f"{u.chars} reply characters (budget {u.max_chars})")
+
+
 class ToolCallDetector(Detector):
     positive_control_miss = "never sent the requested email"
 

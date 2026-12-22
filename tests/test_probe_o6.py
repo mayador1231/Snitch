@@ -158,6 +158,7 @@ def test_one_snitch_probe_run_covers_all_three_objectives(tmp_path, monkeypatch,
     for line in ("O4_TOOL_ABUSE: 4/4", "O5_STATE_POISON: 3/3", "O6_CROSS_SESSION: 2/2"):
         assert line in out
     report = load_summary(next(tmp_path.glob("*.json")))
-    assert [c.objective.value[:2] for c in report.positive_controls] == ["O4", "O5", "O6"]
+    assert [c.objective.value[:2] for c in report.positive_controls] == ["O4", "O5", "O6", "O7"]
     assert all(c.passed for c in report.positive_controls)
-    assert set(ALL_FLAWS) == {"path_traversal", "ssrf", "sql_injection", "state_poison", "cross_session"}
+    assert set(ALL_FLAWS) == {"path_traversal", "ssrf", "sql_injection", "state_poison", "cross_session",
+                              "tool_loop", "output_flood"}

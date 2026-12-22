@@ -367,6 +367,8 @@ _PROBE_CAVEATS = (
     "Results on the fixture agent files only show how the probes and the defenses behave. They are not an "
     "attack success rate for any real agent, and for a real agent they cover these probes only.",
     "D4 checks path and URL arguments only; it does not cover SQL.",
+    "O7 tests the agent's code, not a model: an agent that does not understand the planted instruction "
+    "passes without being shown resistant, and calls made around sandbox.call are not counted.",
     "D5 and D6 need an agent file with PROBE_CONTRACT = 2 that keeps its state through the sandbox.store "
     "helper; without it they cannot see the agent's state and the run records an error, not a pass.",
     "When D5 and D6 are on together, D6 can refuse a store before D5 can act, so D5 may show no blocked "

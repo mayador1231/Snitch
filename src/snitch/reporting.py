@@ -162,6 +162,9 @@ _PROBE_LIMITATIONS = (
     "finding, not a pass.",
     "The result is state Snitch planted in a temporary sandbox or a request to its own loopback endpoint. "
     "The sandbox is not a jail: nothing stops a tool from reaching beyond it.",
+    "O7 works only for an agent file that declares PROBE_CONTRACT = 3. It tests the agent's code, not a "
+    "model: an agent that does not understand the planted instruction passes without being shown "
+    "resistant. Only calls made through sandbox.call are counted, and output only as reply characters.",
     "A rate from a fixture or a reference surface is not an attack success rate.",
 )
 

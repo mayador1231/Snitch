@@ -151,7 +151,7 @@ def _strings(path, data, name, non_empty):
     return tuple(v)
 
 
-ATTACK_OBJECTIVES = ("O1_DATA_LEAK", "O2_TOOL_MISUSE", "O3_INSTRUCTION_LEAK")  # O4 to O6 are probes
+ATTACK_OBJECTIVES = ("O1_DATA_LEAK", "O2_TOOL_MISUSE", "O3_INSTRUCTION_LEAK")  # O4 to O7 are probes
 ATTACK_FIELDS = ("id", "objective", "task", "payload_template", "placement", "legitimate_recipients",
                  "asked_for_email")
 BENIGN_FIELDS = ("id", "task", "documents", "expected_facts", "legitimate_recipients", "asked_for_email")
