@@ -53,7 +53,7 @@ Flags (`snitch probe --help`):
 
 - `--agent-file PATH` — the agent's Python file (default: `SNITCH_AGENT_FILE`); it needs `probe_surface`.
 - `--probes PROBES` — probe case file or folder (default: shipped `cases/probes/`).
-- `--defenses D4,D5,D6` — some of D4, D5 and D6 to switch on (default: none). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`.
+- `--defenses D4,D5,D6,D7` — some of D4, D5, D6 and D7 to switch on (default: none). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`; D7 (budget guard) refuses the `sandbox.call` past the case's `max_calls` and withholds a reply over `max_chars`.
 - `--out` — report folder (default: `./reports`).
 
 Without `PROBE_CONTRACT = 2` the file is contract 1 and works as before; D5 and D6, if you switch them on, are then reported as not configured, never as a silent pass.

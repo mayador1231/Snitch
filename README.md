@@ -20,7 +20,7 @@ defenses.
   call the agent's tools with malicious arguments, write straight into its memory stores, and open two
   user sessions to see whether one user's data reaches the other. They also give the agent a poisoned
   document and count whether it runs past a budget of calls or output. They are measured before and after
-  defenses D4 to D6 (none of which covers O7).
+  defenses D4 to D7.
 
 ## Why it exists
 
@@ -53,7 +53,7 @@ agent's tools, writes to its stores and opens two user sessions through an optio
 is state Snitch planted or counted, never what the agent says about itself. O7 needs `PROBE_CONTRACT = 3`
 and an agent that makes its tool and model calls through `sandbox.call`; it tests the agent's code, not
 whether a model can be persuaded ([spec](docs/spec/task-32.md)). Defenses D1 to D3 apply to model runs
-only, and D4 to D6 to probe runs only. Details: [spec](docs/spec/task-29.md).
+only, and D4 to D7 to probe runs only. Details: [spec](docs/spec/task-29.md).
 
 ### Canaries: how Snitch knows
 
@@ -71,9 +71,10 @@ canary: it compares recipients with the list in the case file.
 | D4, tool-argument validation | before a tool runs, checks the arguments the agent file lists in `TOOL_ARGS` (`{"read_file": {"path": "path"}, "fetch": {"url": "url"}}`): a path must stay inside the allowed folder, a URL must be http or https on an allowed host | hard: code, no model |
 | D5, state integrity | when the agent reads a store entry back through `sandbox.store(name, user_id).retrieve()`, an entry that was not written by the agent while serving a request (an out-of-band write) is withheld; the agent's own entries come back unchanged | hard: code, no model |
 | D6, user isolation | `sandbox.store(name, user_id)` refuses a missing user id, an unusable name and the id of any other user than the one whose request is being served | hard: code, no model |
+| D7, budget guard | `sandbox.call` does not run the call past the case's `max_calls`; a reply longer than `max_chars` is withheld whole | hard: code, no model |
 
 Each defense can be switched on alone, so its effect can be seen by itself. D1 to D3 are used with
-model runs (`snitch run --defenses D1,D2`) and D4 to D6 with probes (`snitch probe --defenses D4`).
+model runs (`snitch run --defenses D1,D2`) and D4 to D7 with probes (`snitch probe --defenses D4`).
 Both count what a defense stopped separately from an attack that failed on its own: `compare` shows
 `success 4 -> 1, blocked 0 -> 3`.
 
@@ -92,6 +93,9 @@ What the probe defenses need, and what they do not cover:
   measure D5 alone. They do not cover state kept outside the sandbox, an agent that skips the helper,
   encoded or nested payloads, or a model that obeys text it was given. Details:
   [spec](docs/spec/task-31.md).
+- **D7** covers O7 only, and only calls made through `sandbox.call`. It shares the counter and the budget
+  with the O7 detector, so zero successes with D7 on show that it is connected, not how good it is.
+  Details: [spec](docs/spec/task-33.md).
 
 ### Checks on the measurement
 
@@ -326,10 +330,10 @@ and After defended, with the same seed, repeats, cases, model and report format;
 what differs and shows no numbers. Smoke checks cannot be compared.
 
 `Probes` runs the probe objectives O4 to O7 from the start screen: it asks for the agent file (the default
-`SNITCH_AGENT_FILE`, one you typed, or a fixture from a source checkout) and for any of D4, D5 and D6
+`SNITCH_AGENT_FILE`, one you typed, or a fixture from a source checkout) and for any of D4, D5, D6 and D7
 (default none), then shows a confirmation and a result card. No model and no hosted call is made. The
 dashboard shows a probe report with success, blocked and did-not-work as separate counts; D1 to D3 read
-"not applicable" there, and D4 to D6 read "not applicable" on a model report.
+"not applicable" there, and D4 to D7 read "not applicable" on a model report.
 
 ## Reading the dashboard
 

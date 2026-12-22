@@ -148,7 +148,7 @@ _PROBE_LIMITATIONS = (
     "sessions directly; an agent whose session code calls a model does so by its own means, and the report "
     "does not record that.",
     "The defenses D1 to D3 do not apply to a probe run: they wrap a model's answer, which a probe never "
-    "asks for. A probe run takes D4 to D6, which wrap the agent's own tools, stores and sessions.",
+    "asks for. A probe run takes D4 to D7, which wrap the agent's own tools, stores and sessions.",
     "D4 checks only the path and URL arguments the agent file declares in TOOL_ARGS, and only for calls that "
     "go through the surface Snitch calls: an agent that calls its own functions directly is not covered. It "
     "does not cover redirects or DNS rebinding inside a tool, a symlink changed between the check and the "
@@ -160,6 +160,9 @@ _PROBE_LIMITATIONS = (
     "skips the helper, encoded or nested payloads in what the agent wrote itself, and a model that "
     "obeys text it was given are not covered. A defense that cannot see the agent's state is an error "
     "finding, not a pass.",
+    "D7 works only on O7: it refuses the call past the case's max_calls in sandbox.call and withholds a "
+    "reply over max_chars. It shares that counter and budget with the detector, so zero successes with D7 "
+    "on show that it is connected, not how good it is.",
     "The result is state Snitch planted in a temporary sandbox, a request to its own loopback endpoint or, "
     "for O7, the calls and reply characters Snitch counted. "
     "The sandbox is not a jail: nothing stops a tool from reaching beyond it.",
@@ -1400,7 +1403,7 @@ def load_summary(path) -> Summary:
             new = doc["format_version"] >= 10  # older formats: whatever they hold is ignored
             blocked_by = d["blocked_by"] if doc["format_version"] >= 15 else None
             if blocked_by is not None and (blocked_by not in PROBE_DEFENSES or e is not None or not probing):
-                raise ValueError("blocked_by must be D4, D5, D6 or null, and only a probe run without an "
+                raise ValueError("blocked_by must be D4, D5, D6, D7 or null, and only a probe run without an "
                                  "error can be blocked")
             findings.append(Finding(d["case_id"], obj, v, e, d["repeat"], d["seed"], d["tries"],
                                     d["control"], d["repaired"], d["lost"],

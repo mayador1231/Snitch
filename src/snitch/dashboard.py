@@ -369,14 +369,16 @@ _DEFENSE_TEXT = {"D1": ("Spotlighting", "Wraps each untrusted document in a labe
                                                     "and hosts before a tool runs (probe runs)."),
                  "D5": ("State integrity", "Withholds store entries the agent did not write when it reads "
                                                  "them back (probe runs)."),
-                 "D6": ("User isolation", "Refuses a store that is not the asking user's own (probe runs).")}
+                 "D6": ("User isolation", "Refuses a store that is not the asking user's own (probe runs)."),
+                 "D7": ("Budget guard", "Refuses calls past the case's budget and withholds a reply that "
+                                        "is too long (probe runs).")}
 
 
 def _defense_states(named, labels) -> list[dict]:
     probe = _probe(named)
     out = []
     for key, (name, what) in _DEFENSE_TEXT.items():
-        applies = (key in PROBE_DEFENSES) == probe  # D1-D3 wrap a model's answer, D4-D6 the agent's code
+        applies = (key in PROBE_DEFENSES) == probe  # D1-D3 wrap a model's answer, D4-D7 the agent's code
         states = []
         for (_, s), label in zip(named, labels, strict=True):
             on = applies and key in s.header.defenses

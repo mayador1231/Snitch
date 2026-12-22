@@ -83,4 +83,5 @@
 - [Task 30: D4, tool-argument validation for probe runs](spec/task-30.md)
 - [Task 31: Probe contract 2, D5 state integrity and D6 user isolation](spec/task-31.md)
 - [Task 32: O7 resource abuse and probe contract 3](spec/task-32.md)
+- [Task 33: D7, the budget guard for probe runs](spec/task-33.md)
 - [Coverage check against the spec](spec/coverage-check.md)
