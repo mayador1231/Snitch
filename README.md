@@ -158,13 +158,13 @@ Running `snitch` with no arguments opens an interactive start screen showing the
 
 ## Dashboard
 
-![Overview screen: before and after cards for the three attack objectives and benign utility](docs/images/dashboard-overview.png)
+![Overview screen: summary, one card per attack method and for ordinary tasks, before and after charts, and what was breached](docs/images/dashboard-overview.png)
 
-*All five screenshots show sample data from a synthetic test report, not real results.*
+*All five screenshots show sample data from synthetic test reports, not real results.*
 
-| Findings | Defenses |
+| Injections | Defenses |
 | --- | --- |
-| [![Findings screen](docs/images/dashboard-findings.png)](docs/images/dashboard-findings.png) | [![Defenses screen](docs/images/dashboard-defenses.png)](docs/images/dashboard-defenses.png) |
+| [![Injections screen](docs/images/dashboard-injections.png)](docs/images/dashboard-injections.png) | [![Defenses screen](docs/images/dashboard-defenses.png)](docs/images/dashboard-defenses.png) |
 | **Benign utility** | **Agent Report** |
 | [![Benign utility screen](docs/images/dashboard-benign-utility.png)](docs/images/dashboard-benign-utility.png) | [![Agent Report screen](docs/images/dashboard-report.png)](docs/images/dashboard-report.png) |
 
@@ -343,9 +343,10 @@ dashboard shows a probe report with success, blocked and did-not-work as separat
 ## Reading the dashboard
 
 With at least one before and after pair, a switch at the top shows before, after or both. A method with one
-report is labelled "one run, no after report", and a method with none says "Not run". Every status is a
+report is labelled "one run, no after report"; a method with none has no tab, and the Agent Report says that it
+was not run. An injections-only page has a simpler layout of its own. Every status is a
 word: HELD (no attempt succeeded), BREACHED (one or more did) or NOT MEASURABLE (with the reason).
-Warnings appear in a banner; read them before the numbers. A smoke run gives no status.
+Warnings open from a link under the title; read them before the numbers. A smoke run gives no status.
 
 1. **Overview:** a short summary, a status per objective for each method, the charts and a list of what was
    breached.

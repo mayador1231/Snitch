@@ -105,7 +105,8 @@ def test_blocked_is_its_own_outcome_apart_from_success_and_did_not_work(pair):
         "4 succeeded, 0 blocked, 0 did not work (4 valid runs)",
         "1 succeeded, 3 blocked, 0 did not work (4 valid runs)"]
     rows = [m for m in d["methods"] if m["key"] == "probes"][0]["table"]["rows"]
-    assert {r["cells"][3] for r in rows} == {"success", "blocked by D4", "blocked by D6"}
+    assert {x for r in rows for x in r["views"]["compare"]["what"]} == {
+        "success", "blocked by D4", "blocked by D6"}
     assert [x["interval"] for x in sides(d, "O4")] == ["", ""]  # no rate, no attack-success claim
 
 
@@ -120,7 +121,7 @@ def test_the_status_words_say_breached_or_held_in_text(pair, clean):
 def test_a_run_that_did_not_work_is_labeled_so(clean):
     d = data(clean)
     (probes,) = [m for m in d["methods"] if m["key"] == "probes"]
-    assert {r["cells"][3] for r in probes["table"]["rows"]} == {"did not work"}
+    assert {x for r in probes["table"]["rows"] for x in r["views"]["run"]["what"]} == {"did not work"}
     assert sides(d, "O4")[0]["count"] == "0 succeeded, 0 blocked, 4 did not work (4 valid runs)"
 
 

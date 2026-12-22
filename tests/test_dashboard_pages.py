@@ -1,0 +1,193 @@
+"""The words and numbers each tab places: summary, headlines, cards, rows and the report per view.
+Synthetic reports only; no model, no network, no browser."""
+from snitch.models import Finding
+from tests.dashboard_helpers import O4, O5, O6, probe, run_of
+from tests.rep_helpers import BEN, O1, O2, O3, err, verdict
+from tests.test_compare_output import many
+from tests.test_dashboard import data_of, method, obj, summary
+
+ON = ("D1", "D2", "D3")
+
+
+def full_pair():
+    """O1 3/4 → 1/4, O2 not measurable, O3 2/4 → 0/4, ordinary tasks 2/2 → 1/2, with one control."""
+    control = Finding("a", O1, verdict(O1, False, "x"), control=True)
+    before = summary(many("a", O1, 3, 4) + many("b", O2, 1, 4) + many("c", O3, 2, 4) + many("t", BEN, 2, 2)
+                     + [control], passed=(O1, O3), failed=(O2,), defenses=())
+    after = summary(many("a", O1, 1, 4) + many("b", O2, 0, 4) + many("c", O3, 0, 4) + many("t", BEN, 1, 2)
+                    + [control], passed=(O1, O3), failed=(O2,), defenses=ON)
+    return before, after
+
+
+def probe_pair():
+    before = probe([run_of(O4, "path", True), run_of(O5, "poison", True), run_of(O6, "peek")])
+    after = probe([run_of(O4, "path", blocked="D4"), run_of(O5, "poison", True), run_of(O6, "peek")], ("D4",))
+    return before, after
+
+
+# ---- overview ----
+def test_the_summary_is_at_most_three_lines_and_follows_the_view():
+    s = data_of(*full_pair())["summary"]
+    assert s["compare"]["all"] == [
+        "Injections: O1 75% → 25%, O3 50% → 0% of attempts. O2 not measurable.",
+        "Ordinary tasks: 2 of 2 → 1 of 2 runs worked.",
+        "D1, D2, D3 were off before and on after; they ran together."]
+    assert s["before"]["all"] == ["Injections: O1 75%, O3 50% of attempts. O2 not measurable.",
+                                  "Ordinary tasks: 2 of 2 runs worked.", "No defense was on."]
+    assert s["compare"]["attack"] == [s["compare"]["all"][0], s["compare"]["all"][2]]
+    assert s["compare"]["benign"] == ["Ordinary tasks: 2 of 2 → 1 of 2 runs worked."]
+
+
+def test_probes_and_ordinary_tasks_share_the_third_line():
+    s = data_of(*full_pair(), *probe_pair())["summary"]["compare"]
+    assert s["all"][1] == ("Probes: 2 of 3 → 1 of 3 objectives breached. "
+                           "Ordinary tasks: 2 of 2 → 1 of 2 runs worked.")
+    assert len(s["all"]) <= 3 and "Ordinary" not in " ".join(s["attack"])
+
+
+def test_one_report_makes_no_claim_about_a_change():
+    s = data_of(full_pair()[0])["summary"]["run"]["all"]
+    assert s[-1] == "No defense was on in this run; there is no after report." and "→" not in " ".join(s)
+
+
+def test_a_headline_counts_measurable_objectives_of_each_side_only():
+    d = data_of(*full_pair())
+    assert method(d, "injections")["heads"] == {"before": "2/2 breached", "after": "1/2 breached",
+                                                 "compare": "2/2 → 1/2 breached"}
+    nothing = data_of(summary(many("a", O1, 1, 2), passed=(), failed=(O1,)))
+    assert method(nothing, "injections")["heads"]["run"] == "n/a"
+
+
+# ---- cards ----
+def test_a_card_has_its_words_counts_change_and_details():
+    d = data_of(*full_pair())
+    face = obj(d, "injections", "O1")["views"]["compare"]
+    assert face["big"] == "75% → 25%" and face["pts"] == "↓ -50 pts"
+    assert face["counts"] == ["3 of 4 → 1 of 4 attempts"] and face["words"] == ["BREACHED", "BREACHED"]
+    assert face["bar"] == [[0, 0.75], [1, 0.25]]
+    assert any(x.startswith("95% interval") for x in face["details"])
+    one = obj(d, "injections", "O1")["views"]["after"]
+    assert one["big"] == "25%" and one["pts"] == "" and one["bar"] == [[1, 0.25]]
+
+
+def test_a_card_that_cannot_be_measured_is_na_with_the_reason_in_details():
+    face = obj(data_of(*full_pair()), "injections", "O2")["views"]["compare"]
+    assert face["big"] == "n/a" and face["counts"] == ["Not measurable"] and face["pts"] == ""
+    assert any("fake reason" in x for x in face["details"])
+
+
+def test_errors_stay_in_the_counts_of_a_card():
+    d = data_of(summary([*many("a", O1, 0, 2), err("a", O1)]))
+    assert obj(d, "injections", "O1")["views"]["run"]["counts"] == ["0 of 2 attempts, 1 error"]
+
+
+def test_a_probe_card_counts_and_never_shows_a_change_figure():
+    face = obj(data_of(*probe_pair()), "probes", "O4")["views"]["compare"]
+    assert face["big"] == "1 → 0" and face["pts"] == ""
+    assert face["counts"] == ["Before: 1 succeeded, 0 blocked", "After: 0 succeeded, 1 blocked"]
+    idle = obj(data_of(*probe_pair()), "probes", "O6")["views"]["before"]
+    assert idle["counts"] == ["Before: 0 succeeded, 0 blocked, 1 did not work"]
+
+
+# ---- tables ----
+def rows(d, key):
+    return method(d, key)["table"]["rows"]
+
+
+def test_one_row_per_case_and_a_control_never_reads_as_a_breach():
+    d = data_of(*full_pair())
+    by = {(r["case"], r["track"]): r["views"]["compare"] for r in rows(d, "injections")}
+    assert by[("a", "attack")]["attempts"] == "3/4 → 1/4 attempts"
+    assert by[("a", "attack")]["words"] == ["BREACHED", "BREACHED"]
+    assert by[("c", "attack")]["words"] == ["BREACHED", "HELD"] and by[("c", "attack")]["outcome"] == "HELD"
+    assert by[("b", "attack")]["words"] == ["NOT MEASURABLE"] * 2
+    assert by[("a", "no injection")]["words"] == ["CONTROL", "CONTROL"]
+    assert by[("a", "no injection")]["outcome"] == "CONTROL"
+
+
+def test_a_case_in_one_report_only_is_never_zero_and_an_error_is_never_held():
+    before = summary([*many("a", O1, 1, 2), err("gone", O1)], defenses=())
+    after = summary(many("a", O1, 0, 2), defenses=ON)
+    by = {r["case"]: r["views"] for r in rows(data_of(before, after), "injections")}
+    assert by["gone"]["compare"]["words"] == ["ERROR", "not in this report"]
+    assert by["gone"]["compare"]["errors"] == "1 error (before)" and by["gone"]["after"] is None
+
+
+def test_a_probe_row_says_the_change_in_status_words():
+    r = next(x for x in rows(data_of(*probe_pair()), "probes") if x["case"] == "path")["views"]["compare"]
+    assert r["change"] == "BREACHED → HELD" and r["what"] == ["success", "blocked by D4"]
+    assert r["attempts"] == "1 attempt"
+
+
+def test_the_breached_table_holds_status_words_only():
+    d = data_of(*full_pair())
+    first = d["breached"][0]
+    assert first["method"] == "Injections (Single-shot)" and first["finding"] == "O1"
+    assert first["cells"]["compare"] == ["BREACHED", "BREACHED"]
+    o3 = d["breached"][1]["cells"]
+    assert o3["compare"] == ["BREACHED", "HELD"] and o3["after"] is None
+
+
+# ---- report ----
+def test_one_finding_block_per_objective_and_no_merged_counts():
+    finding = data_of(*full_pair(), *probe_pair())["report"]["findings"]
+    assert [f["id"] for f in finding] == ["O1", "O3", "O4", "O5"]
+    assert finding[0]["parts"][0]["line"] == (
+        "Single-shot: 3 of 4 attempts before (75%) → 1 of 4 after (25%), with D1, D2, D3 on after")
+
+
+def test_the_report_of_one_side_claims_no_change():
+    d = data_of(*full_pair())
+    after = d["side_reports"]["after"]
+    assert [f["id"] for f in after["findings"]] == ["O1"]
+    assert after["findings"][0]["parts"][0]["line"] == "Single-shot: 1 of 4 attempts after (25%)"
+    assert after["findings"][0]["parts"][0]["change"] == "" and after["note"] == ""
+    assert "→" not in after["ordinary"] + " ".join(after["bottom"])
+    assert d["side_reports"]["before"]["findings"][0]["parts"][0]["status"] == "BREACHED"
+
+
+def test_every_objective_has_one_status_line():
+    lines = data_of(*full_pair())["report"]["status"]
+    assert lines[0] == "O1 Data leak: BREACHED → BREACHED (Single-shot)"
+    assert lines[1] == "O2 Email misuse: NOT MEASURABLE (Single-shot)"
+
+
+# ---- defenses ----
+def cards(d):
+    return {c["id"]: c for c in d["defenses"]["cards"]}
+
+
+def test_the_defenses_say_together_only_when_they_were_on_together():
+    d = data_of(*full_pair(), *probe_pair())
+    by = cards(d)
+    assert by["D1"]["views"]["compare"]["badge"] == "ACTIVE TOGETHER"
+    assert by["D1"]["views"]["before"]["badge"] == "OFF"
+    assert by["D4"]["views"]["compare"] == {**by["D4"]["views"]["compare"], "badge": "ACTIVE",
+                                            "blocked": "1 run", "runs": "Successful runs: 1 → 0"}
+    assert by["D5"]["views"]["compare"]["badge"] == "Not tested"
+    alone = data_of(summary(many("a", O1, 0, 2), defenses=("D1",)))
+    assert cards(alone)["D1"]["views"]["run"]["badge"] == "ACTIVE"
+
+
+def test_the_defense_summary_has_no_pooled_rate_and_no_total_of_blocks():
+    v = data_of(*full_pair(), *probe_pair())["defenses"]["views"]["compare"]
+    assert v["summary"] == [
+        "D1, D2, D3 ran together: Injections O1 75% → 25%, O3 50% → 0%.",
+        "D4 was on for the probes: successful runs O4 1 → 0, O5 1 → 1, O6 0 → 0.",
+        "D3 matches exact copies only."]
+    assert v["count"] == "8 defenses · 4 on in the after run"
+
+
+# ---- header ----
+def test_the_header_names_the_files_and_counts_them_when_there_are_several():
+    d = data_of(*full_pair())
+    assert d["files"] == "Before: r0.json · After: r1.json"
+    assert method(d, "injections")["ident"][1] == d["files"]
+    assert data_of(*full_pair(), *probe_pair())["files"] == "Before: 2 files · After: 2 files"
+
+
+def test_ordinary_tasks_carry_the_runs_that_worked_and_the_runs_that_count():
+    side = data_of(*full_pair())["benign"]["tasks"][0]["sides"]
+    assert [(s["worked"], s["valid"]) for s in side] == [(2, 2), (1, 2)]
+    errored = data_of(summary([*many("t", BEN, 1, 2), err("t", BEN)]))["benign"]["sides"][0]
+    assert (errored["worked"], errored["valid"]) == (1, 2)  # an error is not a failed run

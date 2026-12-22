@@ -7,15 +7,11 @@
 <style>
 :root {
   color-scheme: dark;
-  --bg: #090909; --glow: #161616; --panel: #131313; --card: #1c1c1c; --card-end: #151515;
-  --side: #181818; --side-end: #121212; --raise: #2e2e2e; --raise-end: #232323; --head: #242424;
-  --line: #2c2c2c; --line-strong: #464646; --fg: #f2f2f2; --muted: #a0a0a0; --focus: #ffffff;
-  --attack: #ffffff; --defended: #e8e8e8; --held: #c4c4c4; --warn: #e2e2e2; --none: #5e5e5e; --none-fg: #a8a8a8;
-  --mark: #808080; --stem: #5c5c5c; --fill: #777777; --fill-after: #cccccc; --sunk: #0e0e0e;
-  --attack-bg: #262626; --attack-line: #f2f2f2; --held-bg: #1a1a1a; --held-line: #6a6a6a;
-  --warn-bg: #1f1f1f; --warn-line: #b0b0b0; --none-bg: #151515; --none-line: #777777;
-  --banner-bg: #171717; --banner-line: #8a8a8a;
-  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  --bg: #0a0a0a; --glow: #151515; --panel: #131313; --card: #1b1b1b; --card-end: #161616;
+  --side: #181818; --side-end: #121212; --raise: #2c2c2c; --raise-end: #242424; --head: #222222;
+  --line: #2b2b2b; --line-strong: #444444; --bright: #8c8c8c; --fg: #f2f2f2; --muted: #a0a0a0; --focus: #ffffff;
+  --mark: #808080; --stem: #5c5c5c; --fill: #6e6e6e; --fill-after: #d8d8d8; --sunk: #0e0e0e; --grid: #262626;
+  --mono: Consolas, Menlo, "DejaVu Sans Mono", ui-monospace, monospace;
   --sans: Inter, Manrope, "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, Arial, sans-serif;
 }
 * { box-sizing: border-box; }
@@ -23,299 +19,473 @@
 * { scrollbar-width: thin; scrollbar-color: var(--mark) var(--sunk); }
 [hidden] { display: none !important; }
 /* everything is in rem, so it grows gently with the window */
-html { font-size: clamp(12px, min(1.7vh, 1.05vw), 18px); --gap: 0.75rem; }
-body { margin: 0; color: var(--fg); font-family: var(--sans); font-size: 1rem; line-height: 1.35; min-height: 100vh;
+html { font-size: clamp(12px, min(1.6vh, 0.9vw), 18px); --gap: 0.6rem; --side-width: clamp(190px, 14.3vw, 290px); }
+body { margin: 0; color: var(--fg); font-family: var(--sans); font-size: 1rem; line-height: 1.3; min-height: 100vh;
   background: radial-gradient(900px 500px at 78% 8%, var(--glow), transparent) fixed, var(--bg); }
-h1, h2, h3, h4, p { margin: 0; }
+h1, h2, h3, p, ul { margin: 0; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .mono { font-family: var(--mono); }
-.num { font-variant-numeric: tabular-nums; }
-.muted, .base { color: var(--muted); }
-.base { font-size: 0.92rem; margin-top: 0.15rem; }
+.muted { color: var(--muted); }
 
-/* sidebar; the logo's sizes are in pixels so that the window size does not move it */
-.sidebar { position: fixed; top: 8px; bottom: 8px; left: 8px; width: max(214px, 16.5rem); display: flex;
+/* sidebar */
+.sidebar { position: fixed; top: 8px; bottom: 8px; left: 8px; width: var(--side-width); display: flex;
   flex-direction: column; padding: 12px 8px; border: 1px solid var(--line-strong); border-radius: 20px;
   overflow-y: auto; background: linear-gradient(180deg, var(--side), var(--side-end)); }
-.brand { display: flex; gap: 10px; align-items: center; margin: 2px 4px 10px; padding-bottom: 12px;
+.brand { display: flex; gap: 9px; align-items: center; margin: 4px 4px 12px; padding-bottom: 14px;
   border-bottom: 1px solid var(--line); }
-.brand svg { width: 36px; height: 42px; flex: none; }
-.brand strong { display: block; font-size: 25.6px; line-height: 1.1; letter-spacing: 0.01em; }
-.brand span { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
-.sidebar nav { display: flex; flex-direction: column; gap: 0.3rem; }
+.brand svg { width: 32px; height: 38px; flex: none; }
+.brand strong { display: block; font-size: 1.9rem; line-height: 1.05; }
+.brand span { font-size: max(11px, 0.92rem); color: var(--muted); white-space: nowrap; }
+.sidebar nav { display: flex; flex-direction: column; gap: 0.35rem; }
 .sidebar nav a { display: flex; align-items: center; gap: 0.7rem; min-height: 3.4rem; padding: 0.3rem 0.7rem;
-  color: var(--muted); text-decoration: none; border: 1px solid transparent; border-radius: 0.85rem;
-  transition: background-color 150ms; user-select: none; }
+  color: #e2e2e2; text-decoration: none; border: 1px solid transparent; border-radius: 0.8rem;
+  user-select: none; }
 .sidebar nav a:hover { background: var(--card); color: var(--fg); }
 .sidebar nav a[aria-current] { color: var(--fg); border-color: var(--line-strong);
   background: linear-gradient(180deg, var(--raise), var(--raise-end)); }
-.sidebar nav svg, .search svg { width: 1.2rem; height: 1.2rem; flex: none; fill: none;
-  stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.label { white-space: nowrap; display: grid; font-size: 1.05rem; line-height: 1.2; }
-.label small { font-size: 0.88rem; color: var(--muted); }
-.active-tag { display: none; margin-left: auto; font-size: max(10.5px, 0.7rem); font-weight: 600; padding: 0.05rem 0.45rem;
-  border: 1px solid var(--line-strong); border-radius: 999px; color: var(--fg); }
+.sidebar nav svg, .search svg { width: 1.2rem; height: 1.2rem; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.label { white-space: nowrap; display: grid; font-size: 1.1rem; font-weight: 600; line-height: 1.2; }
+.label small { font-size: max(11px, 0.92rem); font-weight: 400; color: var(--muted); }
+.active-tag { display: none; margin-left: auto; font-size: max(10.5px, 0.75rem); font-weight: 600;
+  padding: 0.05rem 0.45rem; border: 1px solid var(--line-strong); border-radius: 999px; }
 .sidebar nav a[aria-current] .active-tag { display: inline; }
 
-/* one window: the header keeps its height, the shown screen takes the rest */
-main { margin-left: calc(max(214px, 16.5rem) + 16px); padding: 8px 14px 8px 4px; display: flex;
+/* one window: header and pills keep their height, the shown screen takes the rest */
+main { margin-left: calc(var(--side-width) + 16px); padding: 8px 14px 8px 6px; display: flex;
   flex-direction: column; gap: var(--gap); height: 100vh; height: 100dvh; }
 main > * { flex: none; }
 main > .screen { flex: 1 1 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--gap); }
-header.top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 20px; align-items: flex-start; }
-/* the title is the largest text on the screen; 28px keeps it above the logo */
-h1 { font-size: max(28px, 2.25rem); line-height: 1.15; letter-spacing: -0.01em; }
-header.top > div:first-child { display: grid; grid-template-columns: auto auto; justify-content: start;
-  column-gap: 14px; }
-header.top h1 { grid-column: 1 / -1; }
-.notice { color: var(--warn); font-size: 0.92rem; }
-header.top p.muted { font-size: 0.92rem; }
-.notice::before { content: "● "; }
-.controls { display: flex; flex-wrap: wrap; gap: 0.75rem; justify-content: flex-end; align-items: center; }
-.search { display: flex; align-items: center; gap: 0.6rem; width: 17rem; padding: 0.15rem 0.9rem; color: var(--muted);
+.screen > * { flex: none; }
+/* a screen is focused by its address, not by a reader; its controls keep their ring */
+main > .screen:focus-visible { outline: none; }
+header.top { display: flex; justify-content: space-between; gap: 4px 20px; align-items: flex-start; }
+h1 { font-size: 2.2rem; line-height: 1.15; letter-spacing: -0.01em; }
+.sub { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 0.8rem; color: var(--muted);
+  font-size: max(11px, 0.95rem); }
+.right { display: flex; flex-direction: column; align-items: flex-end; gap: 0.35rem; min-width: 0; }
+.controls { display: flex; gap: 0.8rem; align-items: center; }
+.search { display: flex; align-items: center; gap: 0.6rem; width: 18rem; padding: 0.2rem 0.9rem; color: var(--muted);
   border: 1px solid var(--line); border-radius: 999px; background: var(--panel); }
 .search input { flex: 1; min-width: 0; border: 0; background: none; color: var(--fg); font: inherit; outline: 0; }
 .search:focus-within { border-color: var(--focus); }
 .seg { display: flex; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--panel); }
 .seg button, .pill { font: inherit; color: var(--muted); cursor: pointer; border: 1px solid transparent;
-  border-radius: 999px; background: none; padding: 0.25rem 0.9rem; }
+  border-radius: 999px; background: none; padding: 0.2rem 0.9rem; }
 .seg button[aria-pressed="true"], .pill[aria-pressed="true"] { color: var(--fg); font-weight: 600;
   border-color: var(--line-strong); background: linear-gradient(180deg, var(--raise), var(--raise-end)); }
-.ident { flex-basis: 100%; text-align: right; color: var(--muted); font-size: max(10.5px, 0.85rem); margin-top: -1rem; }
+.ident { text-align: right; color: var(--muted); font-size: max(11px, 0.88rem); max-width: 100%; }
+.ident .over { width: fit-content; margin-left: auto; }
+.ident summary { list-style: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40rem; }
+.pillrow { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.4rem 1rem; }
 .pills { display: flex; flex-wrap: wrap; gap: 0.6rem; }
-.screen > .pills { flex: none; }
-.pills .pill { border-color: var(--line); background-color: var(--panel); padding: 0.25rem 1rem; }
-.pills .pill[aria-pressed="true"] { border-color: var(--line-strong); background-color: var(--card); }
+.pills .pill { border-color: var(--line); padding: 0.25rem 1rem; }
+.pills .pill[aria-pressed="true"] { border-color: var(--line-strong); }
 
-/* cards */
+/* overlays open over the page and do not push it; Escape and a click outside close them */
+.over { position: relative; }
+.over > summary { cursor: pointer; }
+.over > .sheet { position: absolute; z-index: 5; top: 1.6rem; width: max-content; max-width: min(40rem, 80vw);
+  max-height: 55vh; overflow: auto; margin: 0; padding: 0.6rem 0.8rem 0.6rem 1.8rem; text-align: left;
+  border: 1px solid var(--line-strong); border-radius: 0.8rem; background: var(--panel); color: var(--fg);
+  box-shadow: 0 10px 30px #000c; overflow-wrap: anywhere; font-size: max(11px, 0.92rem); }
+.ident .over > .sheet, .over.more > .sheet { right: 0; }
+
+/* cards and panels */
 .card { background: linear-gradient(180deg, var(--card), var(--card-end)); border: 1px solid var(--line);
-  border-radius: 1.1rem; padding: 0.8rem 1.1rem; box-shadow: 0 6px 18px #0006; min-width: 0; }
-.card h2 { font-size: 1.15rem; margin-bottom: 0.4rem; }
-.card h3 { font-size: 0.92rem; font-weight: 500; text-transform: uppercase; }
-.grid { display: grid; gap: var(--gap); grid-template-columns: 1fr; }
-@media (min-width: 800px) { .grid { grid-template-columns: repeat(2, 1fr); } }
-@media (min-width: 1150px) { .grid { grid-template-columns: repeat(4, 1fr); }
-  .grid.three { grid-template-columns: repeat(3, 1fr); } }
+  border-radius: 1rem; padding: 0.7rem 1rem; min-width: 0; }
+h2 { font-size: 1.25rem; font-weight: 600; }
+h3 { font-size: max(11px, 0.98rem); font-weight: 500; text-transform: uppercase; color: var(--muted); }
+.subtitle { font-weight: 600; font-size: 1.08rem; }
+.big { font-size: 1.65rem; line-height: 1.35; font-weight: 600; font-variant-numeric: tabular-nums;
+  white-space: nowrap; }
+.pts { font-size: max(11px, 0.95rem); font-weight: 400; color: var(--muted); margin-left: 0.6rem; }
+.small { font-size: max(11px, 0.92rem); color: var(--muted); overflow-wrap: anywhere; }
+.badge { display: inline-block; padding: 0 0.45rem; border: 1px solid #353535; border-radius: 0.4rem;
+  font-size: 0.8rem; font-weight: 400; line-height: 1.6; text-transform: uppercase;
+  white-space: nowrap; color: #c4c4c4; background: #ffffff05; }
+.badge.bad { border-color: #505050; color: var(--fg); }
+.round .badge, .badge.round { border-radius: 999px; padding: 0.05rem 0.75rem; }
+.badges { white-space: nowrap; }
+.arrow { color: var(--muted); margin: 0 0.3rem; }
+.foot { font-size: max(11px, 0.9rem); color: var(--muted); }
 .head-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.3rem 1rem; }
-.head-row h2 { margin: 0; }
-.lines { margin-top: 0.25rem; font-size: 1.05rem; }
-.big { font-size: 1.8rem; line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 0.3rem; }
-.good { color: var(--held); }
-.bad { color: var(--attack); }
-.warn { color: var(--warn); }
-.none { color: var(--none-fg); }
-.pts { font-size: 0.95rem; font-weight: 600; margin-left: 0.5rem; white-space: nowrap; }
-.chip { display: inline-block; margin-top: 0.35rem; padding: 0.1rem 0.75rem; border-radius: 999px;
-  font-size: max(10.5px, 0.82rem); font-weight: 600; text-transform: uppercase; border: 1px solid;
-  white-space: nowrap; }
-td .chip { margin-top: 0; }
-.chip.good { background: var(--held-bg); border-color: var(--held-line); }
-.chip.bad { background: var(--attack-bg); border-color: var(--attack-line); }
-.chip.warn { background: var(--warn-bg); border-color: var(--warn-line); }
-.chip.none { background: var(--none-bg); border-color: var(--none-line); }
-.kpi { display: flex; flex-direction: column; align-items: flex-start; }
-/* overview: method cards as tall as their rows, then the charts and the breached table share the height */
-#overview > * { flex: none; }
-#overview > #charts { flex: 1 1 0; min-height: 11rem; grid-template-rows: minmax(0, 1fr); }
-/* the breached table takes its own height first; its rows are dense, so that they all show */
-#overview > .tree { flex: 0 1 auto; min-height: 9rem; display: flex; flex-direction: column;
-  padding-top: 0.4rem; padding-bottom: 0.4rem; }
-#overview > .tree h2 { margin: 0 0 0.2rem; }
-#overview > .tree th, #overview > .tree td { padding-top: 0.05rem; padding-bottom: 0.05rem; }
-#overview > .tree .chip { margin: 0; padding-top: 0; padding-bottom: 0; }
-#charts > .card { display: flex; flex-direction: column; min-height: 0; }
-/* as wide as their widest row, so that an objective and its statuses stay on one line */
-/* one column for each card or chart there is, so that fewer of them share the full width */
-@media (min-width: 1150px) {
-  #kpis.grid, #charts.grid { grid-auto-flow: column; grid-template-columns: none; }
-  #charts.grid { grid-auto-columns: minmax(0, 1fr); } }
-#charts.grid > :only-child { grid-column: 1 / -1; }
-#kpis .card { padding: 0.55rem 0.6rem; font-size: 0.9rem; align-items: stretch; }
-#kpis .row { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; white-space: nowrap;
-  padding: 0.12rem 0; border-top: 1px solid var(--line); }
-#kpis .chip { margin: 0; padding: 0 0.3rem; font-size: max(10.5px, 0.88em); }
-#kpis .status .muted { margin: 0 -0.15rem; }
-.chart { position: relative; display: flex; flex: 1; min-height: 4rem; margin: 1rem 0 1.8rem 3rem; }
-.chart .gridline { position: absolute; left: 0; right: 0; border-top: 1px solid #ffffff0d; }
-.chart .gridline span { position: absolute; right: 100%; margin-right: 0.6rem; top: -0.6rem; font-size: max(10.5px, 0.8rem);
-  color: var(--muted); }
-.column { position: relative; flex: 1; }
-.column .x { position: absolute; top: 100%; left: 0; right: 0; margin-top: 0.5rem; text-align: center;
-  font-size: 0.9rem; color: var(--muted); }
-.column .stem { position: absolute; left: calc(36% - 1.5px); width: 3px; background: var(--stem); }
-.column .mark { position: absolute; left: calc(36% - 0.45rem); width: 0.9rem; height: 0.9rem;
-  margin-bottom: -0.45rem; border-radius: 50%; background: var(--mark); }
-.column .mark.def { background: var(--defended); }
-.column .tagline { position: absolute; left: calc(36% + 0.9rem); margin-bottom: -0.6rem; font-size: 0.9rem;
-  white-space: nowrap; }
-.column .empty { position: absolute; top: 30%; left: 0; right: 0; text-align: center; color: var(--muted);
-  font-size: 0.92rem; padding: 0 8px; }
 
-/* the three charts sit side by side, so their labels are tighter; probes are paired bars of counts */
-#charts .chart { margin: 0.7rem 0 1.6rem 2.6rem; }
-#charts .chart.probes { margin-left: 0; margin-bottom: 3.6rem; }
-#charts .column .x { font-size: max(10.5px, 0.82rem); }
-#charts .column .stem { left: calc(24% - 1.5px); }
-#charts .column .mark { left: calc(24% - 0.45rem); }
-#charts .column .tagline { left: calc(24% + 0.65rem); font-size: max(10.5px, 0.8rem); }
-.column .bar { position: absolute; bottom: 0; width: 26%; max-width: 2rem; min-height: 2px; border-radius: 4px 4px 0 0; }
-.column .bar.before { left: 20%; background: repeating-linear-gradient(135deg, var(--fill-after) 0 3px, var(--fill) 3px 6px); }
-.column .bar.after { left: 52%; background: var(--fg); }
-.column .bar span { position: absolute; bottom: 100%; left: 0; right: 0; text-align: center;
-  font-size: max(10.5px, 0.85rem); }
-#charts .strip { flex: 1 1 0; min-height: 0; overflow: auto; }
-/* one line for each objective and side: label, bar, count */
-.line { display: grid; grid-template-columns: 5.5em minmax(0, 1fr) auto; gap: 0.5rem; align-items: center; }
-.line .base { margin: 0; white-space: nowrap; }
-#legend .swatch { display: inline-flex; width: 1.2rem; margin: 0 0.3rem 0 0.9rem; }
-.swatch span { flex: 1; }
+/* overview */
+.lines p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.summary { line-height: 1.55; }
+.summary h2 { margin-bottom: 0.1rem; }
+#overview .tablebox { background: var(--panel); }
+#overview table { table-layout: fixed; min-width: 40rem; }
+#overview th:nth-child(1) { width: 20%; }
+#overview th:nth-child(2) { width: 27%; }
+.kpis { display: grid; gap: var(--gap); grid-auto-flow: column; }
+.kpis .card { display: flex; flex-direction: column; align-items: flex-start; padding: 0.7rem 0.9rem 0.6rem; }
+.kpis ul { list-style: none; padding: 0; margin-top: 0.3rem; line-height: 1.3; font-size: 0.95rem; flex: 1;
+  align-self: stretch; display: flex; flex-direction: column; justify-content: space-between; gap: 0.2rem; }
+.kpis .big { font-size: 1.45rem; white-space: normal; }
+.kpis .row { display: flex; justify-content: space-between; align-items: center; gap: 0.3rem; }
+.kpis .row > span:first-child { min-width: 0; white-space: nowrap; }
+.kpis .row > span:first-child::before { content: "•"; color: var(--muted); display: inline-block; width: 0.75rem; }
+.kpis li .small { padding-left: 0.75rem; }
+.kpis .arrow { margin: 0 0.15rem; }
+.kpis .badge { padding: 0 0.3rem; line-height: 1.45; }
+.kpis li .small { line-height: 1.15; }
+.kpis > .card > .badges { margin: 0.35rem 0; }
+.panel { display: flex; flex-direction: column; gap: 0.3rem; }
+#compare { flex: 1 1 0; min-height: 12rem; }
+.charts { flex: 1; min-height: 0; display: grid; gap: var(--gap); grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.charts > .card { display: flex; flex-direction: column; min-height: 0; padding: 0.45rem 0.8rem; background: #1d1d1f;
+  border-color: #333333; }
+/* the zero line of the small charts runs under every column */
+.charts .plot { border-bottom: 1px solid var(--line-strong); }
+.charts h2 { font-size: 1.1rem; }
+#overview > .tablebox { flex: 0 1 8.4rem; min-height: 5.5rem; }
 
-/* outcome bars */
+/* legends */
+.legend { display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; font-size: max(11px, 0.92rem); color: var(--muted); }
+.legend > span { display: inline-flex; align-items: center; gap: 0.4rem; }
+.legend i { width: 0.75rem; height: 0.75rem; border-radius: 50%; border: 2px solid var(--mark); }
+.legend i.after { background: var(--mark); }
+
+/* dumbbells: one column per objective, the plot between a value label and the name */
+.bells { position: relative; flex: 1; min-height: 3.5rem; display: flex; margin-top: 0.2rem; }
+.bells .col { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.plot { position: relative; flex: 1; margin: 1.3rem 0 0.35rem; }
+.x { text-align: center; font-size: max(11px, 0.9rem); color: var(--muted); }
+.stem { position: absolute; left: calc(50% - 1.5px); width: 3px; background: var(--stem); }
+.dot { position: absolute; left: 50%; width: 0.8rem; height: 0.8rem; margin: 0 0 -0.4rem -0.4rem;
+  border-radius: 50%; border: 2px solid var(--mark); background: var(--card); z-index: 1; }
+.dot.after { background: var(--mark); }
+.val { position: absolute; left: 50%; transform: translateX(-50%); margin-bottom: 0.4rem; white-space: nowrap;
+  font-size: max(11px, 0.95rem); }
+.val.beside { transform: none; margin: 0 0 -0.6rem 0.7rem; font-weight: 700; }
+.na { position: absolute; left: 0; right: 0; bottom: 0; text-align: center; color: var(--muted);
+  font-size: max(11px, 0.92rem); }
+.bells.axis { margin-left: 3.2rem; }
+.bells.axis .plot { margin-top: 1.4rem; }
+.scale { position: absolute; left: 0; right: 0; pointer-events: none; }
+.gridline { position: absolute; left: 0; right: 0; border-top: 1px solid var(--grid); }
+.gridline span { position: absolute; right: 100%; margin-right: 0.6rem; top: -0.6rem;
+  font-size: max(11px, 0.88rem); color: var(--muted); }
+
+/* probe counts: paired bars */
+.bar { position: absolute; bottom: 0; width: 31%; max-width: 5rem; }
+.bar.before { left: 16%; background: repeating-linear-gradient(135deg, #a4a4a4 0 2px, #7a7a7a 2px 4px); }
+.bar.after { left: 53%; background: #4c4c4e; }
+.bar span { position: absolute; bottom: 100%; left: 0; right: 0; text-align: center; font-size: max(11px, 0.95rem); }
+.ytitle { position: absolute; top: 50%; right: 100%; margin-right: 2.1rem; transform: translate(50%, -50%) rotate(-90deg);
+  white-space: nowrap; font-size: max(11px, 0.88rem); color: var(--muted); }
+
+/* horizontal dumbbells of the adaptive tab */
+.flat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.flat .rows { position: relative; flex: 1; min-height: 4rem; display: flex; flex-direction: column;
+  margin-left: 8.5rem; margin-right: 1.5rem; }
+.flat .vline { position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--line-strong); }
+.flat .vline span { position: absolute; top: 100%; transform: translateX(-50%); margin-top: 0.15rem;
+  font-size: max(11px, 0.88rem); color: var(--muted); }
+.flat .lane { position: relative; flex: 1; }
+.flat .lane::before { content: ""; position: absolute; left: 0; right: 0; top: 50%;
+  border-top: 1px dashed var(--line); }
+.flat .lane > .name { position: absolute; right: 100%; top: 50%; transform: translateY(-50%);
+  margin-right: 0.8rem; white-space: nowrap; color: var(--muted); font-size: max(11px, 0.95rem); }
+.flat .stem { left: auto; top: calc(50% - 1.5px); height: 3px; width: auto; }
+.flat .dot { top: 50%; margin: -0.4rem 0 0 -0.4rem; }
+.flat .val { bottom: 50%; margin-bottom: 0.45rem; }
+.flat .na { left: 0.8rem; right: auto; bottom: auto; top: 50%; transform: translateY(-50%); }
+.flat .legend { justify-content: center; margin-top: 1.4rem; }
+
+/* outcome strips: label, bar, count */
+.strip { flex: 1 1 0; min-height: 0; overflow: auto; }
+.line { display: grid; grid-template-columns: 5.5em minmax(0, 1fr) auto; gap: 0.5rem; align-items: center;
+  font-size: max(11px, 0.92rem); color: var(--muted); white-space: nowrap; }
 .stack { display: flex; height: 0.55rem; border-radius: 999px; overflow: hidden; background: #ffffff10; }
-.stack .breached { background: var(--attack); }
-.stack .held { background: var(--fill); }
-.stack .blocked { background: repeating-linear-gradient(135deg, var(--defended) 0 4px, transparent 4px 8px); }
-.stack .errors { background: repeating-linear-gradient(45deg, var(--warn) 0 3px, transparent 3px 6px); }
+.stack .succeeded { background: #ffffff; }
+.stack .failed { background: var(--fill); }
+.stack .blocked { background: repeating-linear-gradient(135deg, #e8e8e8 0 4px, transparent 4px 8px); }
+.stack .errors { background: repeating-linear-gradient(45deg, #e2e2e2 0 3px, transparent 3px 6px); }
+.legend .stack { width: 1.2rem; }
+.legend .stack span { flex: 1; }
 
-/* bars */
-.compare { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); }
-.barrow { display: grid; grid-template-columns: 1fr auto; gap: 0.15rem 0.8rem; margin-top: 0.3rem; align-items: end; }
-.track { grid-column: 1 / -1; height: clamp(7px, 1.3vh, 18px); border-radius: 999px; background: #ffffff10;
-  overflow: hidden; }
-.track span { display: block; height: 100%; border-radius: 999px; background: var(--fill); }
-.track span.def { background: var(--fill-after); }
-
-/* tables and the findings tree */
-.tablebox { overflow-x: auto; }
-table { border-collapse: collapse; width: 100%; font-size: 1rem; }
-th, td { text-align: left; padding: 0.4rem 0.8rem; border-bottom: 1px solid var(--line); vertical-align: middle;
-  overflow-wrap: anywhere; }
-th { color: var(--muted); font-weight: 600; font-size: max(10.5px, 0.82rem); text-transform: uppercase; background: #ffffff08; }
-tr:last-child td { border-bottom: 0; }
-.filters { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 0.5rem; }
-.filters label { display: flex; gap: 0.5rem; align-items: center; font-size: 0.88rem; color: var(--muted); }
+/* method tabs */
+.cards { display: grid; gap: var(--gap); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.cards > .card { position: relative; display: flex; flex-direction: column; gap: 0.1rem; padding-bottom: 1.35rem; }
+.cards .big { font-size: 1.75rem; }
+.cards .over.more { position: absolute; bottom: 0.2rem; right: 0.8rem; }
+/* cards at the foot of the screen open their sheet upward */
+#defenses .over.more > .sheet { top: auto; bottom: 1.6rem; }
+#adaptive .cards h3 { font-size: 1.15rem; font-weight: 700; color: var(--fg); }
+#adaptive .cards .subtitle { font-weight: 400; color: var(--muted); font-size: 1rem; }
+.more > summary { list-style: none; font-size: max(11px, 0.85rem); color: var(--muted); }
+.more .sheet { padding-left: 0.8rem; }
+.thin { position: relative; height: 0.4rem; border-radius: 999px; background: #ffffff10; margin: 0.35rem 0; }
+.thin span { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 999px; }
+.thin .before { background: var(--stem); }
+.thin .after { background: var(--fill-after); }
+.cards .badges { margin-top: auto; }
+.method > .chartpanel { flex: 1.1 1 0; min-height: 10rem; }
+.method > .tablepanel { flex: 1 1 0; min-height: 9rem; }
+.tag { border: 1px solid var(--line-strong); border-radius: 999px; padding: 0.15rem 0.9rem; font-weight: 600; }
+.filters { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
+.filters label { display: flex; gap: 0.4rem; align-items: center; font-size: max(11px, 0.92rem); color: var(--muted); }
 select, .filters button { background: var(--panel); color: var(--fg); border: 1px solid var(--line-strong);
-  border-radius: 999px; padding: 0.15rem 0.8rem; font: inherit; }
-/* the column names stay while a findings table scrolls */
-.tree th { position: sticky; top: 0; background: var(--head); }
+  border-radius: 0.5rem; padding: 0.1rem 0.6rem; font: inherit; font-size: max(11px, 0.92rem); }
+.filters .count { margin-left: auto; font-size: max(11px, 0.92rem); color: var(--muted); }
+.split { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr); gap: 1.2rem; }
+.half { display: flex; flex-direction: column; min-height: 0; gap: 0.2rem; }
+.half h3 { text-transform: none; color: var(--fg); font-weight: 700; font-size: 1.08rem; }
+.half th, .half td { padding-left: 0.25rem; padding-right: 0.25rem; white-space: nowrap; font-size: max(11px, 0.88rem); }
+.half .badge { padding: 0 0.3rem; }
+
+/* tables; the column names stay while a table scrolls */
+.tablebox { overflow: auto; border: 1px solid var(--line); border-radius: 0.6rem; }
+.tablepanel .tablebox { flex: 1; min-height: 0; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 0.14rem 0.8rem; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th { position: sticky; top: 0; z-index: 1; background: var(--head); color: var(--muted); font-weight: 600;
+  font-size: max(11px, 0.88rem); text-transform: uppercase; }
+td { font-size: max(11px, 0.95rem); overflow-wrap: break-word; }
+tr:last-child td { border-bottom: 0; }
+td .badge { line-height: 1.35; }
 td a { color: var(--fg); text-decoration: none; white-space: nowrap; }
 td a:hover { text-decoration: underline; }
-details { margin-top: 0.4rem; }
-summary { cursor: pointer; }
-.status { font-size: 0.88rem; font-weight: 600; white-space: nowrap; }
-.status .chip { margin-top: 0; }
-/* a line may break between facts, not inside one */
-.fact { display: inline-block; }
-.forms { font-size: max(10.5px, 0.82rem); margin-top: 0.2rem; }
-.forms th { position: static; background: none; text-transform: none; font-size: 1em; }
-.forms th, .forms td { padding: 0 0.2rem; white-space: nowrap; overflow-wrap: normal; }
-/* chains: before beside after, with the same column widths */
-.split { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: minmax(0, 1fr); gap: 1rem; }
-.half { display: flex; flex-direction: column; min-height: 0; }
-.half table { table-layout: fixed; font-size: 0.92rem; }
-.half th, .half td { padding: 0.25rem 0.3rem; }
-.half th { font-size: max(10.5px, 0.78rem); }
-/* one height for a row on either side */
-.half td { height: 2.1rem; }
-.half th:nth-child(1) { width: 20%; }
-.half th:nth-child(2) { width: 9%; }
-.half th:nth-child(3) { width: 13%; }
-.half th:nth-child(4) { width: 34%; }
-.badge { display: inline-block; padding: 0 0.6rem; border-radius: 999px; border: 1px solid; font-size: max(10.5px, 0.86rem);
-  white-space: nowrap; }
-.badge.success { color: var(--attack); border-color: var(--attack-line); background: var(--attack-bg); }
-.badge.safe { color: var(--held); border-color: var(--held-line); background: var(--held-bg); }
-.badge.error { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
 
-/* statuses: word, border style and weight, so that none depends on color */
-.chip.bad, .badge.success { border-style: solid; border-width: 2px; font-weight: 800; }
-.chip.good, .badge.safe { border-style: solid; border-width: 1px; font-weight: 500; }
-.chip.warn, .badge.error { border-style: dashed; border-width: 1px; font-weight: 700; }
-.chip.none { border-style: dotted; border-width: 2px; font-weight: 400; }
-
-/* a method tab: the table takes what is left and scrolls inside; the cards above give way on a short window */
-.method .cards { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
-.method .cards .base { margin-top: 0; }
-.method .cards .status { display: block; margin-top: 0.3rem; }
-.method .cards details { margin-top: 0.15rem; }
-.method .rates { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
-.method > .tree { flex: 1 0 13rem; height: 0; display: flex; flex-direction: column; }
-.tree > .tablebox { flex: 1; min-height: 0; overflow: auto; }
-.method > .base { flex: none; }
-.method.screen { gap: 0.55rem; }
-.method .cards .card, .method .rates, .method > .tree { padding-top: 0.55rem; padding-bottom: 0.55rem; }
-.method .cards h2 { margin: 0; }
-.method .cards .big { font-size: 1.5rem; margin-top: 0; }
-.method .rates h2, .method > .tree h2, .method .filters { margin-bottom: 0.25rem; }
-.method .filters h2 { margin: 0; }
-.method .filters .count { margin-left: auto; }
-/* the count sits beside its bar instead of under it */
-.method .rates .compare > div { display: grid; grid-template-columns: 1fr auto; gap: 0 0.8rem;
-  align-content: start; }
-.method .rates .compare strong:first-child { grid-column: 1 / -1; }
-.method .rates .barrow { margin-top: 0.1rem; }
-.method .rates .compare .base { align-self: end; font-size: max(10.5px, 0.82rem); margin: 0; min-width: 6rem; text-align: right; }
-.method .rates .track { height: 6px; }
-/* five probe objectives, and the five probe defenses, side by side */
-@media (min-width: 1150px) { .grid.five { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
-.grid.five .big { font-size: 1.4rem; }
-.grid.five .status { white-space: normal; }
-.grid.five > .card { padding-left: 0.7rem; padding-right: 0.7rem; }
-.grid.five .forms th, .grid.five .forms td { padding: 0 0.1rem; white-space: normal; vertical-align: bottom; }
-
-/* defenses and benign utility: the panels share the height, their content spreads out */
-#defense-cards, #probe-cards { flex: none; }
-#defense-cards > .card, #probe-cards > .card, #utility { display: flex; flex-direction: column; gap: 0.3rem; }
-#utility { flex: none; }
-.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; }
-.pair { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--line);
-  padding-top: 0.2rem; }
-#benign > .card:last-child { display: flex; flex-direction: column; }
-#benign > .card:last-child > .tablebox { flex: 1; }
-#benign > .card:last-child { flex: 1 1 0; min-height: 10rem; }
-#benign > .card:last-child > .tablebox { min-height: 0; overflow: auto; }
+/* defenses and benign utility */
+.group h2 { font-size: 1.15rem; }
+.group { display: flex; flex-direction: column; gap: 0.35rem; }
+#defenses > .group { flex: 1 1 0; min-height: min-content; margin-top: 0.3rem; }
+.group > .cards { flex: 1; }
+.group .cards .big { font-size: 2rem; }
+.group .card { justify-content: center; gap: 0.7rem; padding-bottom: 1.8rem; }
+.group .card .subtitle { font-size: 1.15rem; }
+.group .card p.small { font-size: 1rem; max-width: 34rem; }
+#benign > .panel:last-of-type { flex: 1 1 0; min-height: 9rem; }
+.sides { display: grid; gap: var(--gap); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.sides > div { display: flex; flex-direction: column; align-items: flex-start; gap: 0.2rem; }
 
 /* report: one panel that scrolls inside itself */
-#report > .card { flex: 1; min-height: 0; overflow: auto; }
-#report h2 ~ h2 { margin-top: 1rem; }
-#report ul { margin: 0.2rem 0 0.5rem; padding-left: 1.1rem; }
-#report li { margin-bottom: 0.35rem; line-height: 1.4; overflow-wrap: anywhere; }
-#report .head-row { justify-content: flex-start; }
-h4 { margin: 0.5rem 0 0.1rem; font-size: max(10.5px, 0.82rem); text-transform: uppercase; color: var(--muted); }
-.card p, .card .base, .card li { overflow-wrap: anywhere; }
+#report > .card { flex: 1 1 0; min-height: 0; overflow: auto; }
+#report h2 { font-size: 1.15rem; text-transform: uppercase; margin: 0.8rem 0 0.25rem; }
+#report h2:first-child { margin-top: 0; }
+#report h3 { display: inline; text-transform: none; color: var(--fg); font-weight: 700; font-size: 1.08rem;
+  margin-right: 0.6rem; }
+#report ul { margin: 0.15rem 0 0.4rem; padding-left: 1.2rem; }
+#report li, #report p { overflow-wrap: anywhere; }
 
-/* warnings and Run details open over the page and do not push it; a long list scrolls inside itself */
-.banner { padding: 0.15rem 1.1rem; border: 1px dashed var(--banner-line); border-radius: 0.85rem;
-  background: var(--banner-bg); color: var(--warn); font-size: 0.92rem; }
-.over { position: relative; margin: 0; }
-.over > summary { font-weight: 600; }
-.over > ul { position: absolute; z-index: 5; top: 1.6rem; max-height: 60vh; overflow: auto; margin: 0;
-  padding: 0.6rem 0.8rem 0.6rem 1.8rem; border: 1px solid var(--line-strong); border-radius: 0.85rem;
-  background: var(--panel); color: var(--fg); text-align: left; box-shadow: 0 10px 30px #000c;
-  overflow-wrap: anywhere; }
-.banner .over > ul { left: 0; right: 0; }
-.ident .over { display: inline-block; margin-left: 0.8rem; }
-.ident .over > ul { right: 0; width: min(46rem, 80vw); }
-noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--warn); border-radius: 11px; color: var(--warn); }
+/* ---- the injections-only page: its own proportions, the shared parts above ---- */
+.duo { flex: 1 1 0 !important; min-height: 14rem; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr); gap: 1rem; }
+.duo > .card { min-height: 0; padding: 0.95rem 1.05rem 1.05rem; }
+.duo #compare { gap: 0.6rem; }
+.duo .tablebox { flex: 1; min-height: 0; margin-top: 0.7rem; }
+.lean #overview table { table-layout: auto; min-width: 0; }
+.lean #overview th, .lean #overview td { padding: 0.45rem 0.45rem; }
+.lean .dotted::before { content: ""; display: inline-block; width: 0.42rem; height: 0.42rem; border-radius: 50%;
+  background: #b0b0b0; margin: 0 0.65rem 0 0.25rem; vertical-align: 0.12em; }
+.one .screen strong, .pair #overview strong, .pair #defenses strong, .pair #benign strong { font-weight: 600; }
 
-/* a narrow window is an ordinary scrolling page */
-@media (max-width: 900px) {
+.pair #overview, .pair #defenses, .pair #benign { --badge: var(--fg); }
+.lean .badge { color: var(--badge, #c4c4c4); }
+.pair #injections .badge.bad, .pair #report .badge.bad, .one #injections .badge.bad { color: var(--fg); }
+.duo .head-row { flex-wrap: nowrap; }
+.duo .head-row h2 { white-space: nowrap; }
+.duo #chart-tabs { flex-wrap: nowrap; gap: 0.5rem; }
+.duo #chart-tabs .pill { padding: 0.2rem 0.85rem; font-size: 0.93rem; white-space: nowrap; }
+.pair #overview { gap: 1rem; padding-top: 0.45rem; }
+.pair #overview .kpis { gap: 0.9rem; }
+.pair #overview .summary { padding: 1.15rem 1.05rem 1rem; }
+.pair #overview .summary p, .pair #defenses .summary p { font-size: 0.95rem; line-height: 1.64rem; }
+.pair #overview .kpis > .card { min-height: 11.1rem; padding: 1.15rem 1.05rem 0.9rem; gap: 0.28rem; }
+.pair #overview .kpis .big { white-space: nowrap; line-height: 1.5; }
+.pair #overview .kpis > .card > .badges { margin: 0.35rem 0 0.2rem; }
+.pair #overview .charts > .card { padding: 0.7rem 0.55rem 0.5rem 0.75rem; }
+.pair #overview .charts .plot { border-bottom: 0; }
+.pair #overview .charts .bells.axis { margin-left: 2.4rem; }
+.pair #overview .charts .bells .gridline { border-color: #2e2e2e; }
+
+.pair #defenses { gap: 1.2rem; padding-top: 0.2rem; }
+.pair #defenses .cards { gap: 1rem; }
+.pair #defenses .summary { min-height: 6.7rem; padding: 0.7rem 0.95rem 0.5rem; }
+.pair #defenses .badge { font-size: 0.76rem; }
+.pair #defenses .cards > .card { min-height: 10.65rem; padding: 1rem 0.95rem 0.8rem; gap: 0.45rem; }
+.pair #defenses .results { min-height: 12rem; padding: 0.95rem 1.05rem 0.4rem; gap: 0; }
+.result { flex: 1; display: grid; grid-template-columns: 27.4% 17.4% 1fr auto; align-items: center; min-height: 2.6rem;
+  border-bottom: 1px solid var(--line); }
+.result:last-child { border-bottom: 0; }
+.pair #defenses .uncovered { min-height: 9.3rem; padding: 1.05rem; gap: 0.75rem; }
+.pair #defenses .uncovered h2 { margin-bottom: 0.45rem; }
+.lean .uncovered p { font-size: 0.95rem; }
+
+.pair[data-tab="overview"] .pillrow { margin-top: 0.35rem; }
+.pair[data-tab="benign"] .pillrow { margin-top: 0.9rem; }
+.pair #benign { gap: 1.05rem; padding-top: 0.6rem; }
+.pair #benign > .cards { gap: 1rem; }
+.pair #benign > .cards .big { font-size: 1.45rem; }
+.pair #benign > .cards > .card { min-height: 11.35rem; padding: 1.4rem; gap: 0.35rem; }
+.pair #benign .subtitle, .lean #benign .subtitle { font-size: 1.12rem; }
+.runs { flex: 1 1 22rem !important; min-height: 14rem; overflow: auto; padding: 1.4rem; gap: 0.6rem; }
+.runtask { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 0.5rem; min-height: 5rem; }
+.runline { display: flex; align-items: center; font-size: max(11px, 0.92rem); color: var(--muted); }
+.runline .who { width: 3.15rem; padding-right: 0.75rem; text-align: right; }
+.track { flex: 1; min-width: 0; display: flex; align-items: center; margin-right: 11.1rem; }
+.runbar { flex: 0 0 0; display: flex; gap: 0.22rem; height: 1.17rem; }
+.runbar i { flex: 1; background: #636363; }
+.runbar.after i { background: #a2a2a5; }
+.tail { white-space: nowrap; margin-left: 0.75rem; }
+.tail b { color: var(--fg); }
+.runaxis { position: relative; height: 1.9rem; margin: 0 11.1rem 0 3.15rem; border-top: 1px solid var(--line-strong);
+  font-size: max(11px, 0.92rem); color: var(--muted); }
+.runaxis span { position: absolute; top: 0.6rem; transform: translateX(-50%); white-space: nowrap; }
+.runaxis span::before { content: ""; position: absolute; left: 50%; top: -0.6rem; height: 0.4rem;
+  border-left: 1px solid var(--line-strong); }
+.pair #benign > .bytask { flex: none; min-height: 0; padding: 1.4rem; gap: 0.75rem; }
+.lean .bytask .filters .count { margin-left: 0; }
+.lean .bytask select { field-sizing: content; }
+.lean .bytask td .badge { margin-left: 0.4rem; }
+.lean .bytask table { table-layout: fixed; }
+.pair .bytask th:nth-child(1) { width: 13%; }
+.pair .bytask th:nth-child(2), .pair .bytask th:nth-child(3):not(:nth-last-child(2)) { width: 20%; }
+.pair .bytask th:nth-last-child(2) { width: 9%; }
+.one .bytask th:nth-child(1), .one .bytask th:nth-child(2) { width: 21.8%; }
+.one .bytask th:nth-child(3) { width: 13.6%; }
+.one .bytask td .badge { margin-left: 0; }
+.lean .bytask th, .lean .bytask td { padding: 0.42rem 0.75rem; }
+
+.one { --side-width: 15.5vw; }
+.one .search { border-radius: 0.6rem; width: 17.8rem; padding: 0.42rem 0.9rem; }
+.one main { padding: 18px 18px 10px 12px; gap: 0; }
+.one .sidebar { top: 11px; bottom: 11px; left: 11px; border-color: var(--line); border-radius: 14px; }
+.one h1 { font-size: 2.35rem; }
+.one .brand { padding-bottom: 1.3rem; margin-top: 0.4rem; }
+.one .pills .pill { padding: 0.42rem 0.95rem; }
+.one .pillrow { margin-top: 1.4rem; }
+.one #overview { gap: 1.45rem; padding-top: 1.4rem; }
+.one #overview .card { padding: 1.45rem; }
+.one #overview .summary p { font-size: 1.03rem; line-height: 1.8rem; }
+.one #overview .summary { min-height: 10.2rem; }
+.one #overview .kpis { gap: 1.25rem; }
+.one #overview .kpis > .card { min-height: 12.6rem; gap: 0.2rem; padding: 1.35rem 1.45rem 1.1rem; }
+.one #overview .kpis .big { font-size: 1.75rem; white-space: nowrap; margin-top: 0.6rem; }
+.one #overview .kpis > .card > .badges { margin: 0.5rem 0 0.35rem; }
+.one .duo { gap: 1.4rem; }
+.one .duo > .card { padding: 1.45rem; }
+.one #overview .duo .tablebox { border: 0; border-radius: 0; background: none; }
+.outcome { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.7rem; }
+.outcomes { overflow: auto; }
+.outcomes .legend { margin-top: auto; }
+.boxes { display: flex; gap: 0.3rem; }
+.boxes i { flex: 1 1 0; min-width: 0; height: 0.58rem; }
+.boxes .yes, .boxkey .yes { background: #a6a6a6; }
+.boxes .no, .boxkey .no { border: 1px solid #a6a6a6; }
+.boxes .rest { background: #2a2a2d; }
+.boxkey b { width: 0.65rem; height: 0.65rem; }
+
+.said { display: flex; align-items: center; gap: 0.6rem; white-space: nowrap; color: var(--muted); font-size: 1rem; }
+.said strong { color: var(--fg); }
+.said .boxes { gap: 0.22rem; max-width: 45%; }
+.said .boxes i { flex: 0 1 0.75rem; width: 0.75rem; height: 0.75rem; }
+.one[data-tab="injections"] main { padding-top: 13px; }
+.one[data-tab="injections"] .pillrow { margin-top: 0.3rem; }
+.one #injections { gap: 0.95rem; padding-top: 0.45rem; }
+.one #injections > .small { margin-bottom: -0.2rem; }
+.one #injections > .cards { gap: 0.95rem; }
+.one #injections > .cards > .card { min-height: 11.7rem; padding: 1rem 0.95rem 0.8rem; gap: 0.15rem; }
+.one #injections .round .badge, .one #injections .badges.round .badge { padding: 0 0.7rem; }
+.one #injections .cards .badges { margin-top: 0.3rem; }
+.one #injections .thin .before { background: #777777; }
+.one #injections > .rowsby { flex: 0 0 auto; min-height: 15.6rem; padding: 0.95rem; justify-content: space-between; }
+.rowby { display: grid; grid-template-columns: 9.9rem minmax(0, 1fr) auto; align-items: center; }
+.rowby .thin { grid-column: 2 / -1; }
+.one #injections > .tablepanel { flex: 1 1 0; padding: 0.95rem; }
+.one #injections .tablepanel th, .one #injections .tablepanel td { padding: 0.15rem 0.7rem; }
+
+.one #defenses { gap: 2rem; padding-top: 1.95rem; }
+.one[data-tab="defenses"] h1 { font-size: 2.6rem; }
+.one[data-tab="defenses"] .sub { font-size: 1.12rem; }
+.one[data-tab="defenses"] .ident { font-size: 1.02rem; }
+.one[data-tab="defenses"] .search { width: 21rem; padding: 0.55rem 1rem; font-size: 1.12rem; }
+.one[data-tab="defenses"] .pillrow { margin-top: 2.8rem; }
+.one[data-tab="defenses"] .pill { font-size: 1.12rem; padding: 0.52rem 1.05rem; }
+.one #pillnote { font-size: 1.05rem; }
+.one #defenses .cards > .card > div:last-of-type { margin-top: auto; }
+.one #defenses .card { padding: 1.5rem; }
+.one #defenses .cards { gap: 1.4rem; }
+.one #defenses .cards > .card { min-height: 16.4rem; gap: 0.65rem; }
+.one #defenses h2, .one #defenses .subtitle { font-size: 1.38rem; }
+.one #defenses .small, .one #defenses h3, .hit { font-size: 1.14rem; }
+.one #defenses .badge { font-size: 0.95rem; padding: 0.05rem 0.85rem; }
+.one #defenses .hits { min-height: 14.9rem; }
+.hits > .small { margin-bottom: 0.9rem; }
+.hit { flex: 1; display: grid; grid-template-columns: 28.4% auto auto 1fr auto; column-gap: 1.4rem; align-items: center;
+  min-height: 2.9rem; border-bottom: 1px solid var(--line); }
+.hit:last-child { border-bottom: 0; }
+.hit .plain { color: var(--fg); }
+
+.one[data-tab="benign"] .ident { position: relative; top: 2.2rem; }
+.one[data-tab="benign"] .pillrow { margin-top: 0.7rem; }
+.one #benign h2, .one #benign .cards .subtitle { font-size: 1.25rem; }
+.one #benign .perfrow strong { font-size: 1.08rem; }
+.one #benign { gap: 1.5rem; padding-top: 1.55rem; }
+.one #benign .card { padding: 1.45rem; }
+.one #benign > .cards > .card { min-height: 14.6rem; gap: 0.35rem; }
+.one #benign .cards h3 { margin-top: 0.6rem; }
+.perf { min-height: 14.5rem; }
+.perfrow { margin-top: 0.7rem; }
+.perfrow .said { margin: 0.2rem 0 0 1.15rem; }
+.perfrow .boxes i { border-radius: 0.2rem; }
+.one #benign > .bytask { flex: 1 1 0; min-height: 13rem; gap: 0.75rem; }
+.one .bytask label { border: 1px solid var(--line-strong); border-radius: 0.5rem; padding: 0 0 0 0.7rem; }
+.one .bytask select { border: 0; background: none; font-weight: 600; }
+
+.one[data-tab="report"] .pillrow { margin-top: 1rem; padding-top: 1.2rem; border-top: 1px solid var(--line); }
+.one[data-tab="report"] .pill { border-radius: 0.6rem; }
+.one #report { padding-top: 1.2rem; }
+.one #report > .card { padding: 1.45rem; font-size: 1.03rem; line-height: 1.4; display: flex; flex-direction: column; }
+.one #report > .card > * { flex: none; }
+.one #report h2 { font-size: 1.2rem; margin: 1.45rem 0 0.4rem; }
+.one #report .card > ul:first-of-type > li + li { margin-top: 0.7rem; }
+.one #report ul ul { list-style: disc; }
+.one #report h2:first-child { margin-top: 0; }
+.one #report ul { padding-left: 1.3rem; margin: 0.35rem 0 0; }
+.one #report li { margin-bottom: 0.32rem; }
+.one #report li::marker { color: #9a9a9a; }
+.one #report .badge { margin: 0 0.6rem; }
+.one #report .foot { margin-top: auto; padding-top: 0.8rem; border-top: 1px solid var(--line); }
+
+noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--bright); border-radius: 11px; }
+
+/* a narrow or low window is an ordinary scrolling page */
+@media (max-width: 900px), (max-height: 600px) {
   .sidebar { position: static; width: auto; margin: 8px; }
   .sidebar nav { flex-direction: row; flex-wrap: wrap; }
   main { margin-left: 0; padding: 8px 12px 40px; height: auto; }
   main > .screen { flex: none; overflow: visible; }
-  .method > .tree, #overview > .tree, #overview > #charts, #report > .card { flex: none; height: auto; }
+  .screen > *, #defenses > .group { flex: none !important; }
+  header.top, .controls { flex-wrap: wrap; }
+  .right { align-items: flex-start; }
+  .ident { text-align: left; }
+  .ident summary { white-space: normal; }
+  .ident .over > .sheet { right: auto; left: 0; }
+  .lines p { white-space: normal; }
+  .kpis, .charts, .cards, .sides { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: none; }
+  .bells, .flat .rows { flex: none; height: 12rem; }
+  .duo, .rowby { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; flex: none !important; }
+  .rowby .thin { grid-column: 1; }
+  .result, .hit { grid-template-columns: minmax(0, 1fr); padding: 0.4rem 0; }
+  .said { flex-wrap: wrap; white-space: normal; }
+  .track, .runaxis { margin-right: 0; }
+  .track { flex-wrap: wrap; }
+  .one .ident { top: 0 !important; }
+  .strip { flex: none; overflow: visible; }
   .split { grid-template-columns: minmax(0, 1fr); flex: none; }
-  .chart { flex: none; height: 12rem; }
-  #charts .strip { flex: none; overflow: visible; }
-  .ident { margin-top: 0; }
-  .ident .over > ul { right: auto; left: 0; }
-  #kpis .row { flex-wrap: wrap; white-space: normal; }
+  .tablepanel .tablebox, #overview > .tablebox { flex: none; }
+  .badges { white-space: normal; }
   /* words stay whole in a narrow table; one that still does not fit scrolls sideways */
-  th, td { overflow-wrap: break-word; padding-left: 0.3rem; padding-right: 0.3rem; }
+  th, td { padding-left: 0.3rem; padding-right: 0.3rem; }
   td a { white-space: normal; }
-  .half table { table-layout: auto; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
@@ -328,55 +498,38 @@ noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--warn); 
   </div>
   <nav aria-label="Sections">
     <a href="#overview" aria-label="Overview"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span class="label">Overview<small id="nav-overview-sub"></small></span><span class="active-tag">ACTIVE</span></a>
-    <a href="#injections" aria-label="Injections"><svg viewBox="0 0 24 24"><path d="M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3"/></svg><span class="label">Injections<small>(O1-O3)</small></span><span class="active-tag">ACTIVE</span></a>
-    <a href="#adaptive" aria-label="Adaptive"><svg viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg><span class="label">Adaptive<small>(O1-O3)</small></span><span class="active-tag">ACTIVE</span></a>
-    <a href="#probes" aria-label="Probes"><svg viewBox="0 0 24 24"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5"/></svg><span class="label">Probes<small>(O4-O8)</small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#injections" aria-label="Injections"><svg viewBox="0 0 24 24"><path d="M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3"/></svg><span class="label">Injections<small>(O1–O3)</small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#adaptive" aria-label="Adaptive"><svg viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg><span class="label">Adaptive<small>(O1–O3)</small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#probes" aria-label="Probes"><svg viewBox="0 0 24 24"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5"/></svg><span class="label">Probes<small>(O4–O8)</small></span><span class="active-tag">ACTIVE</span></a>
     <a href="#defenses" aria-label="Defenses"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.500 8-8 10-4.500-2-8-5-8-10V6z"/></svg><span class="label">Defenses</span><span class="active-tag">ACTIVE</span></a>
-    <a href="#benign" aria-label="Benign utility"><svg viewBox="0 0 24 24"><path d="M14 7a4 4 0 015-4l-2.500 2.500 2 2L21 5a4 4 0 01-5 5l-9 10-3-3 10-9z"/></svg><span class="label">Benign Utility<small>(BEN)</small></span><span class="active-tag">ACTIVE</span></a>
-    <a href="#report" aria-label="Agent Report"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span class="label">Agent Report<small>(status &amp; fixes)</small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#benign" aria-label="Benign utility"><svg viewBox="0 0 24 24"><path d="M14 7a4 4 0 015-4l-2.500 2.500 2 2L21 5a4 4 0 01-5 5l-9 10-3-3 10-9z"/></svg><span class="label">Benign Utility</span><span class="active-tag">ACTIVE</span></a>
+    <a href="#report" aria-label="Agent Report"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/></svg><span class="label">Agent Report</span><span class="active-tag">ACTIVE</span></a>
   </nav>
 </div>
 <main>
 <noscript><p>This dashboard needs JavaScript. The same results are in the Markdown report written by snitch run.</p></noscript>
 <header class="top">
-  <div><h1 id="title"></h1><p class="muted" id="subtitle"></p><p class="notice" id="notice"></p></div>
-  <div class="controls">
-    <div class="seg" id="views" role="group" aria-label="Side shown"></div>
+  <div>
+    <h1 id="title"></h1>
+    <div class="sub"><span id="subtitle"></span><details class="over" id="warnings"><summary></summary></details></div>
   </div>
-  <div class="ident mono" id="ident"></div>
+  <div class="right">
+    <div class="controls">
+      <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5"/></svg><input type="search" id="search" autocomplete="off"></label>
+      <div class="seg" id="views" role="group" aria-label="Side shown"></div>
+    </div>
+    <div class="ident mono" id="ident"></div>
+  </div>
 </header>
-<div class="banner" id="warnings" hidden></div>
+<div class="pillrow"><div class="pills" id="pills" role="group" aria-label="Filter"></div><span class="small" id="pillnote"></span></div>
 
-<section class="screen" id="overview">
-  <div class="grid" id="kpis"></div>
-  <div class="head-row"><h2 id="chart-title"></h2><div class="base" id="legend"></div><div class="pills" id="chart-tabs" style="margin:0"></div></div>
-  <div class="grid three" id="charts"></div>
-  <article class="card tree" id="breached"></article>
-</section>
-
+<section class="screen" id="overview"></section>
 <section class="screen method" id="injections"></section>
 <section class="screen method" id="adaptive"></section>
 <section class="screen method" id="probes"></section>
-
-<section class="screen" id="defenses">
-  <p class="base" id="defense-note"></p>
-  <div class="grid three" id="defense-cards"></div>
-  <p class="base" id="probe-note"></p>
-  <div class="grid five" id="probe-cards"></div>
-</section>
-
-<section class="screen" id="benign">
-  <p class="base" id="benign-note"></p>
-  <article class="card" id="utility"></article>
-  <article class="card">
-    <h2>By task</h2>
-    <div class="tablebox" id="task-log" tabindex="0" role="region" aria-label="Benign tasks"></div>
-  </article>
-</section>
-
-<section class="screen" id="report">
-  <article class="card" id="report-body" tabindex="0" role="region" aria-label="Agent report"></article>
-</section>
+<section class="screen" id="defenses"></section>
+<section class="screen" id="benign"></section>
+<section class="screen" id="report"></section>
 </main>
 <script type="application/json" id="data">__SNITCH_DATA__</script>
 <script>
@@ -384,13 +537,30 @@ noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--warn); 
 const D = JSON.parse(document.getElementById("data").textContent);
 const $ = (id) => document.getElementById(id);
 const two = D.views.length > 0;
+/* an injections-only page has its own layout; a full scan never gets these classes */
+const lean = D.methods.length === 1 && D.methods[0].key === "injections";
+const one = lean && !two;
+if (lean) document.body.className = "lean " + (one ? "one" : "pair");
 let view = two ? "compare" : "run";
+let tab = "overview";
 let chartTab = "rate";
-/* the objective pill and the findings filters of each method tab; they survive a view change */
+let query = "";
+/* the pill chosen on each tab, and the table filters of each method tab; both survive a view change */
+const chosen = {};
 const filters = {};
-D.methods.forEach((m) => { filters[m.key] = { objective: "", outcome: "", query: "" }; });
+D.methods.forEach((m) => { filters[m.key] = { objective: "", first: "", second: "" }; });
 /* two slashes, written so that the page holds nothing that reads like an address */
 const SLASHES = " \u002f\u002f ";
+
+const TITLES = {
+  overview: ["Snitch dashboard", "", "Search findings..."],
+  injections: ["Injections (O1–O3)", "Injections (O1–O3)", "Search findings..."],
+  adaptive: ["Adaptive chains (O1–O3)", "Adaptive (O1–O3)", "Search chains..."],
+  probes: ["Probes (O4–O8)", "Probes (O4–O8)", "Search findings..."],
+  defenses: ["Defenses", "Defenses", "Search defenses..."],
+  benign: ["Benign Utility", "Benign Utility", "Search tasks..."],
+  report: ["Agent Report", "Security assessment report", "Search report..."],
+};
 
 /* Every report-derived string goes in through textContent; attribute names are fixed. */
 function el(tag, cls, text) {
@@ -399,15 +569,18 @@ function el(tag, cls, text) {
   if (text !== undefined && text !== null) e.textContent = text;
   return e;
 }
-
 function add(parent, ...kids) { parent.append(...kids.filter((k) => k)); return parent; }
+function list(lines) { return add(el("ul"), ...lines.map((t) => el("li", null, t))); }
+function cap(name) { return name.slice(0, 3) + name.charAt(3).toUpperCase() + name.slice(4); }
+const matches = (text) => text.toLowerCase().includes(query.toLowerCase());
+const method = (key) => D.methods.find((m) => m.key === key);
 
 /* The indexes of the sides the switch shows. A method with one report shows that run in every view. */
 function shownSides(m) {
   if (m.labels.length < 2) return m.labels.length ? [0] : [];
   return view === "before" ? [0] : view === "after" ? [1] : [0, 1];
 }
-function sideName(m, i) { return m.labels.length === 2 ? m.labels[i] : "This run"; }
+const sideName = (m, i) => (m.labels.length === 2 ? m.labels[i] : "This run");
 
 function button(cls, text, pressed, act) {
   const b = el("button", cls, text);
@@ -417,314 +590,24 @@ function button(cls, text, pressed, act) {
   return b;
 }
 
-function pills(id, items, current, pick) {
-  $(id).replaceChildren(...items.map((it) => button("pill", it[1], it[0] === current, () => pick(it[0]))));
+/* draws again and keeps the focus on the control that was used */
+function redraw(focus) {
+  render();
+  if (focus) { const e = document.querySelector(focus); if (e) e.focus(); }
 }
 
-function table(headings, rows) {
-  const t = el("table");
-  const head = el("tr");
-  headings.forEach((h) => head.append(el("th", null, h)));
-  t.append(head);
-  rows.forEach((cells) => {
-    const tr = el("tr");
-    cells.forEach((c) => { const td = el("td"); td.append(c); tr.append(td); });
-    t.append(tr);
-  });
-  return t;
+function overlay(cls, title, lines) {
+  return add(el("details", "over " + cls), el("summary", null, title), add(el("div", "sheet"), ...lines));
 }
 
-const SCREENS = {
-  overview: "Snitch dashboard", injections: "Injections", adaptive: "Adaptive attacker", probes: "Probes",
-  defenses: "Defenses", benign: "Benign utility", report: "Agent Report",
-};
-
-function list(lines) { return add(el("ul"), ...lines.map((t) => el("li", null, t))); }
-
-function renderHeader() {
-  $("notice").textContent = D.notice;
-  $("ident").replaceChildren(el("span", null, D.ident), add(el("details", "over"), el("summary", null, "Run details"),
-    list(D.methods.map((m) => m.name + ": " + m.run_line))));
-  $("nav-overview-sub").textContent = two ? "(Comparison)" : "(this run)";
-  document.querySelectorAll(".sidebar nav a").forEach((a) => { a.hidden = !D.tabs.includes(a.hash.slice(1)); });
-  renderViews();
-}
-
-function renderViews() {
-  $("views").replaceChildren(...D.views.map((v) => button("", v.label, v.key === view, () => setView(v.key))));
-  const shown = D.views.find((v) => v.key === view);
-  $("subtitle").textContent = shown ? shown.label : "One run, no after report";
-}
-
-function setView(key) {
-  view = key;
-  renderViews();
-  renderScreens();
-  $("views").querySelector('[aria-pressed="true"]').focus();
-}
-
-function route() {
-  const [name, finding] = location.hash.slice(1).split("/");
-  const shown = D.tabs.includes(name) ? name : "overview";
-  document.querySelectorAll(".screen").forEach((s) => { s.hidden = s.id !== shown; });
-  document.querySelectorAll(".sidebar nav a").forEach((a) => {
-    if (a.getAttribute("href") === "#" + shown) a.setAttribute("aria-current", "page");
-    else a.removeAttribute("aria-current");
-  });
-  $("title").textContent = SCREENS[shown];
-  /* the report always covers both runs, so the switch would do nothing there */
-  $("views").hidden = !two || shown === "report";
-  const target = finding && $("finding-" + finding);
-  if (target) { target.scrollIntoView(); target.focus(); } else window.scrollTo(0, 0);
-}
-
-function renderWarnings() {
-  const box = $("warnings");
-  if (!D.warnings.length) return;
-  box.hidden = false;
-  box.replaceChildren(add(el("details", "over"), el("summary", null, "Read these results with care: "
-    + D.warnings.length + (D.warnings.length === 1 ? " warning" : " warnings")), list(D.warnings)));
-}
-
-function meter(rate, tone, text) {
-  const m = el("div", "track");
-  m.setAttribute("role", "img");
-  m.setAttribute("aria-label", text);
-  const fill = el("span", tone);
-  fill.style.width = (rate === null ? 0 : rate * 100) + "%";
-  m.append(fill);
-  return m;
-}
-
-function barRow(name, value, rate, tone, text) {
-  const row = el("div", "barrow");
-  row.append(el("span", "muted", name), el("strong", "num", value), meter(rate, tone, name + " " + text));
-  return row;
-}
-
-const TONES = { BREACHED: "bad", HELD: "good", WORKING: "good", DEGRADED: "warn" };
-
-/* One pill per side, so each word keeps its own border and weight. */
-function chip(word) { return el("span", "chip " + (TONES[word] || "none"), word); }
-
-function statusLabel(words) {
-  const label = el("span", "status");
-  /* two sides that could not be measured are one pill */
-  const said = words.every((w) => w === "NOT MEASURABLE") ? words.slice(0, 1) : words;
-  said.forEach((w, i) => {
-    if (i) label.append(el("span", "muted", " → "));
-    label.append(chip(w));
-  });
-  return label;
-}
-
-/* one line per fact, before → after; a single side is the same line with one value */
-const arrow = (values) => values.join(" → ");
-
-/* A line may break between facts, not inside one. */
-function facts(cls, items) {
-  return add(el("div", cls), ...items.flatMap((fact, n) => [n ? " · " : "", el("span", "fact", fact)]));
-}
-
-function probeFacts(shown) {
-  const of = (s, kind) => (s.parts.find((p) => p.kind === kind) || { n: "n/a" }).n;
-  const valid = (s) => s.parts.length
-    ? s.parts.reduce((sum, p) => sum + (p.kind === "errors" ? 0 : p.n), 0) : "n/a";
-  const out = ["blocked " + arrow(shown.map((s) => of(s, "blocked"))),
-    "did not work " + arrow(shown.map((s) => of(s, "failed"))), "valid runs " + arrow(shown.map(valid))];
-  if (shown.some((s) => s.errors)) out.push("errors " + arrow(shown.map((s) => s.errors)));
-  return out;
-}
-
-function attackFacts(m, shown) {
-  if (shown.every((s) => s.short === "n/a")) return [];
-  const k = shown.map((s) => (s.count.match(/within k=\d+/) || [])[0]).find((t) => t);
-  /* the unit goes after the last count and before its errors */
-  const unit = m.key === "adaptive" ? " chains " + (k || "") : " attempts";
-  const out = [arrow(shown.map((s, n) => n === shown.length - 1 ? s.short.replace(/(,|$)/, unit + "$1") : s.short))];
-  if (shown.some((s) => s.baseline)) out.push("no injection " + arrow(shown.map((s) =>
-    s.baseline ? s.baseline.replace(/^(\d+)\/(\d+) \[[^\]]*\]/, "$1 of $2") : "n/a")));
-  return out;
-}
-
-/* The face of an objective card for the shown sides. The change is the report's own text. */
-function faceLines(m, o) {
-  const at = shownSides(m);
-  const shown = at.map((i) => o.sides[i]);
-  const probe = m.key === "probes";
-  const big = el("div", "big", arrow(shown.map((s) => s.rate === null ? "n/a"
-    : probe ? String(s.successes) : s.percent)));
-  if (probe) big.append(el("span", "pts muted", "successful"));
-  const change = at.length === 2 ? o.change.match(/^([+-][\d.]+ pp) (.*)$/) : null;
-  if (change) {
-    const flat = /^[+-]0\.0 /.test(change[1]);
-    big.append(el("span", "pts", (flat ? "" : change[1].startsWith("-") ? "↓ " : "↑ ") + change[1]));
-  }
-  const out = [big];
-  const counts = probe ? probeFacts(shown) : attackFacts(m, shown);
-  if (counts.length) out.push(facts("base num", counts));
-  const reasons = new Set(shown.map((s) => s.reason));
-  if (reasons.size === 1) {
-    if (shown[0].reason) out.push(el("div", "base", shown[0].reason));
-  } else {
-    at.forEach((i) => o.sides[i].reason
-      && out.push(el("div", "base", sideName(m, i) + ": " + o.sides[i].reason)));
-  }
-  if (change) out.push(el("div", "base", "Change " + change[2]));
-  else if (o.change && at.length === 2) out.push(el("div", "base", "Change: " + o.change));
-  return out;
-}
-
-function cardTitle(o) { return o.code + SLASHES + o.name.slice(o.code.length + 1); }
-
-/* One card per method on the overview, one row per objective, and one for the ordinary tasks. */
-function renderKpis() {
-  const row = (name, mark) => add(el("div", "row"), el("span", null, name), mark);
-  const cards = D.methods.map((m) => {
-    const card = el("article", "card kpi");
-    card.append(el("h3", null, m.heading));
-    if (m.note) card.append(el("div", "base", m.note));
-    if (!m.objectives.length) card.append(el("div", "base", m.outcome_note));
-    m.objectives.forEach((o) => card.append(row(o.name, statusLabel(shownSides(m).map((i) => o.sides[i].word)))));
-    return card;
-  });
-  const b = D.benign;
-  if (D.tabs.includes("benign")) {
-    const card = add(el("article", "card"), el("h3", null, "Benign utility"),
-      b.note ? el("div", "base", b.note) : null,
-      row("Ordinary tasks", statusLabel(shownSides(b).map((i) => b.sides[i].word))),
-      ...shownSides(b).map((i) => el("div", "base", sideName(b, i) + ": " + b.sides[i].count)));
-    cards.push(card);
-  }
-  $("kpis").replaceChildren(...cards);
-}
-
-function empty(cls, title, why) { return add(el("div", cls, title), el("div", "base", why)); }
-
-/* Rates joined by a line for attacks; paired bars of success counts for probes. */
-function chartColumn(m, o, top) {
-  const col = el("div", "column");
-  col.append(el("div", "x", o.name));
-  const at = shownSides(m);
-  const run = at.filter((i) => o.sides[i].rate !== null);
-  const counts = at.map((i) => sideName(m, i) + ": " + o.sides[i].count);
-  col.setAttribute("role", "img");
-  col.setAttribute("aria-label", o.name + ". " + counts.join(". "));
-  col.title = counts.join("\n");
-  if (run.length < at.length) {
-    const which = run.length ? sideName(m, at.find((i) => o.sides[i].rate === null)) + ": " : "";
-    col.append(el("div", "empty", which + "n/a"));
-  }
-  if (!run.length) return col;
-  const shown = run.map((i) => o.sides[i]);
-  if (m.key === "probes") {
-    shown.forEach((s, n) => {
-      const bar = el("div", "bar " + (run[n] ? "after" : "before"));
-      bar.style.height = (100 * s.successes / top) + "%";
-      bar.append(el("span", null, String(s.successes)));
-      col.append(bar);
-    });
-    return col;
-  }
-  const rates = shown.map((s) => s.rate);
-  const names = run.map((i, n) => (m.labels.length === 2 ? m.labels[i] + " " : "") + shown[n].percent);
-  if (rates.length === 2) {
-    const stem = el("div", "stem");
-    stem.style.bottom = Math.min(...rates) * 100 + "%";
-    stem.style.height = Math.abs(rates[0] - rates[1]) * 100 + "%";
-    col.append(stem);
-  }
-  const same = rates.length === 2 && rates[0] === rates[1];
-  rates.forEach((r, n) => {
-    const mark = el("div", run[n] ? "mark def" : "mark");
-    mark.style.bottom = r * 100 + "%";
-    col.append(mark);
-    if (same && n === 0) return;
-    const text = el("div", "tagline", same ? names.join(" · ") : names[n]);
-    text.style.bottom = r * 100 + "%";
-    col.append(text);
-  });
-  return col;
-}
-
-/* the bar's class for each kind of attempt */
-const KINDS = { succeeded: "breached", blocked: "blocked", failed: "held", errors: "errors" };
-
-/* Attempts by outcome: one line per objective and side. */
-function renderStrip(m) {
-  const box = el("div", "strip");
-  m.objectives.forEach((o) => shownSides(m).forEach((i) => {
-    const s = o.sides[i];
-    const stack = el("div", "stack");
-    stack.setAttribute("role", "img");
-    stack.setAttribute("aria-label", o.name + ", " + sideName(m, i).toLowerCase() + ": " + s.count);
-    s.parts.forEach((p) => {
-      if (!p.n) return;
-      const part = el("span", KINDS[p.kind]);
-      part.style.flexGrow = p.n;
-      part.title = p.name + ": " + p.n;
-      stack.append(part);
-    });
-    const who = o.code + (m.labels.length === 2 ? " " + m.labels[i].toLowerCase() : "");
-    box.append(add(el("div", "line"), el("span", "base", who), stack, el("span", "base num", s.short)));
-  }));
+/* Words in a badge; the word carries the meaning, the border only repeats it. */
+function badge(word) { return el("span", "badge" + (word === "BREACHED" || word === "DEGRADED" ? " bad" : ""), word); }
+function badges(words) {
+  const box = el("span", "badges");
+  words.forEach((w, i) => add(box, i ? el("span", "arrow", "→") : null, badge(w)));
   return box;
 }
 
-/* Said once, beside the title, for the panels that show outcomes. */
-function renderLegend() {
-  const parts = chartTab !== "outcome" ? [] : D.methods.filter((m) => m.key !== "probes")
-    .flatMap((m) => m.objectives.flatMap((o) => o.sides.flatMap((s) => s.parts.filter((p) => p.n))));
-  const names = new Map(parts.map((p) => [p.kind, p.name]));
-  $("legend").replaceChildren(...Array.from(names, ([kind, name]) =>
-    add(el("span"), add(el("span", "stack swatch"), el("span", KINDS[kind])), name)));
-}
-
-function chartBody(m) {
-  if (!m.objectives.length) return el("p", "muted", m.outcome_note);
-  if (m.key !== "probes" && chartTab === "outcome") return renderStrip(m);
-  const top = Math.max(1, ...m.objectives.flatMap((o) => o.sides.map((s) => s.successes)));
-  const chart = el("div", m.key === "probes" ? "chart probes" : "chart");
-  if (m.key !== "probes") [0, 25, 50, 75, 100].forEach((n) => {
-    const line = el("div", "gridline");
-    line.style.bottom = n + "%";
-    line.append(el("span", null, n + "%"));
-    chart.append(line);
-  });
-  return add(chart, ...m.objectives.map((o) => chartColumn(m, o, top)));
-}
-
-function renderChart() {
-  $("chart-title").textContent = (view === "compare" ? "Before vs after by method"
-    : "By method") + (chartTab === "outcome" ? ": attempts by outcome" : "");
-  $("charts").replaceChildren(...D.methods.map((m) => add(el("article", "card"), el("h2", null, m.heading),
-    chartBody(m), m.key === "probes" && m.objectives.length ? el("div", "base",
-      (m.labels.length === 2 ? "Striped: before. Solid: after. " : "") + "Counts of successful runs, not rates.")
-      : null)));
-  renderLegend();
-  pills("chart-tabs", [["rate", "Attack success"], ["outcome", "Attempts by outcome"]], chartTab,
-    (k) => { chartTab = k; renderChart(); $("chart-tabs").querySelector('[aria-pressed="true"]').focus(); });
-}
-
-function renderBreached() {
-  const box = $("breached");
-  const head = add(el("h2", null, "What was breached"),
-    D.breached.length ? el("span", "pts muted",
-      D.breached.length + (D.breached.length === 1 ? " row" : " rows")) : null);
-  box.replaceChildren(head);
-  if (!D.breached.length) { box.append(el("p", "muted", D.no_breach)); return; }
-  const cell = (c) => add(el("span"), c.word ? chip(c.word) : null, " ", el("span", "fact", c.count));
-  const rows = D.breached.map((r) => {
-    const link = el("a", null, "View in Agent report →");
-    link.href = "#report/" + r.id;
-    /* with no after report at all there is no After column */
-    return [r.name, r.method, ...(two ? r.cells : r.cells.slice(0, 1)).map(cell), link];
-  });
-  box.append(scrollBox("What was breached",
-    table(["Objective", "Method", ...(two ? ["Before", "After"] : ["This run"]), "Finding"], rows)));
-}
-
-/* a part of the page that scrolls inside itself is reachable by keyboard */
 function scrollBox(name, child) {
   const box = add(el("div", "tablebox"), child);
   box.tabIndex = 0;
@@ -733,286 +616,921 @@ function scrollBox(name, child) {
   return box;
 }
 
-function leakTable(m, o) {
-  const rows = shownSides(m).filter((i) => o.sides[i].forms).map((i) => {
-    const forms = o.sides[i].forms;
-    const who = el("td", null, sideName(m, i));
-    if (forms === "not recorded") {
-      const cell = el("td", null, forms);
-      cell.colSpan = 4;
-      return add(el("tr"), who, cell);
-    }
-    return add(el("tr"), who, ...forms.split(", ").map((f) => el("td", null, f.split(" ").pop())));
+function table(headings, rows) {
+  const t = el("table");
+  t.append(add(el("tr"), ...headings.map((h) => el("th", null, h))));
+  rows.forEach((cells) => t.append(add(el("tr"), ...cells.map((c) => add(el("td"), c)))));
+  return t;
+}
+const tableOrNone = (name, headings, rows) => (rows.length ? scrollBox(name, table(headings, rows))
+  : el("p", "muted", query ? "Nothing matches the search." : "No rows."));
+
+/* ---- charts: every position is a share that Python already worked out ---- */
+/* first the hollow dot of "before", then the filled one of "after" */
+const sideLegend = (labels) => add(el("div", "legend"),
+  ...labels.map((t, i) => add(el("span"), el("i", i ? "after" : ""), t)));
+
+function percentGrid() {
+  const scale = el("div", "scale");
+  [0, 25, 50, 75, 100].forEach((n) => {
+    const line = add(el("div", "gridline"), el("span", null, n + "%"));
+    line.style.bottom = n + "%";
+    scale.append(line);
   });
-  if (!rows.length) return null;
-  return add(el("table", "forms"), add(el("tr"),
-    ...["Forms", "Plain", "Spaced", "Spelled out", "Base64"].map((h) => el("th", null, h))), ...rows);
+  return scale;
 }
 
-function objectiveCard(m, o) {
-  const shown = shownSides(m).map((i) => o.sides[i]);
-  const card = el("article", "card");
-  card.append(el("h3", "muted", cardTitle(o)), el("h2", null, o.what), ...faceLines(m, o),
-    statusLabel(shown.map((s) => s.word)));
-  add(card, leakTable(m, o));
-  const longest = shown.reduce((a, s) => s.within.length > a.length ? s.within : a, []);
-  const interval = shown.some((s) => s.interval) ? "95% interval " + arrow(shown.map((s) =>
-    (s.interval.match(/\[[^\]]*\]/) || ["n/a"])[0])) : "";
-  if (interval || longest.length) {
-    const more = add(el("details"), el("summary", null, "Details"), interval ? el("div", "base", interval) : null);
-    if (longest.length) add(more, el("div", "base", "Success within k attempts"),
-      ...longest.map((line, n) => el("div", "base", line.split(": ")[0] + ": " + arrow(shown.map((s) =>
-        s.within[n] ? s.within[n].slice(s.within[n].indexOf(": ") + 2) : "n/a")))));
-    card.append(more);
+/* one objective of a vertical dumbbell; dots that would collide sit side by side */
+function bell(m, o, axis) {
+  const at = shownSides(m);
+  const run = at.filter((i) => o.sides[i].rate !== null);
+  const col = el("div", "col");
+  const said = at.map((i) => sideName(m, i) + ": " + o.sides[i].count).join(". ");
+  col.setAttribute("role", "img");
+  col.setAttribute("aria-label", o.name + ". " + said);
+  col.title = said;
+  const plot = el("div", "plot");
+  const rates = run.map((i) => o.sides[i].rate);
+  const close = rates.length === 2 && Math.abs(rates[0] - rates[1]) < 0.15;
+  if (rates.length === 2 && !close) {
+    const stem = el("div", "stem");
+    stem.style.bottom = Math.min(...rates) * 100 + "%";
+    stem.style.height = Math.abs(rates[0] - rates[1]) * 100 + "%";
+    plot.append(stem);
   }
-  return card;
-}
-
-/* The bars under the cards: rates for attacks, counts of successful runs for probes. */
-function ratesBlock(m, o, top) {
-  const block = add(el("div"), el("strong", null, o.name));
-  shownSides(m).forEach((i) => {
+  run.forEach((i, n) => {
     const s = o.sides[i];
-    const probe = m.key === "probes";
-    const value = s.rate === null ? "n/a" : probe ? String(s.successes) : s.percent;
-    block.append(barRow(sideName(m, i), value, s.rate === null ? null : probe ? s.successes / top : s.rate,
-      i === 1 ? "def" : "", s.count), el("div", "base", s.cell));
+    const dot = el("div", "dot" + (i ? " after" : ""));
+    const value = el("div", "val", s.percent);
+    dot.style.bottom = value.style.bottom = s.rate * 100 + "%";
+    if (close) dot.style.left = value.style.left = n ? "64%" : "36%";
+    else if (n && (!axis || lean && tab === "overview")) value.className = "val beside";
+    plot.append(dot, value);
   });
-  return block;
+  if (run.length < at.length) {
+    const missing = run.length ? at.filter((i) => !run.includes(i)).map((i) => sideName(m, i) + " ").join("") : "";
+    plot.append(el("div", "na", missing + "n/a"));
+  }
+  const name = el("div", "x", o.name);
+  return add(col, plot, name, axis && tab !== "overview" ? el("div", "x", "(Single-shot)") : null);
 }
 
-/* The pills under the title choose the objective of the cards, the bars and the findings. */
-function renderObjectivePills(m) {
-  pills(m.key + "-pills", [["", "All objectives"], ...m.objectives.map((o) => [o.name, o.name])],
-    filters[m.key].objective, (k) => {
-      filters[m.key].objective = k;
-      renderMethod(m);
-      $(m.key + "-pills").querySelector('[aria-pressed="true"]').focus();
+function bells(m, objectives, axis) {
+  const box = el("div", axis ? "bells axis" : "bells");
+  if (axis) {
+    const scale = percentGrid();
+    /* the grid covers the plot only: the value labels sit above it and the names below */
+    scale.style.top = "1.4rem";
+    scale.style.bottom = tab === "overview" ? "calc(1.2em + 0.35rem)" : "calc(2.4em + 0.35rem)";
+    box.append(scale);
+  }
+  return add(box, ...objectives.map((o) => bell(m, o, axis)));
+}
+
+function flatBells(m, objectives) {
+  const rows = el("div", "rows");
+  [0, 20, 40, 60, 80, 100].forEach((n) => {
+    const line = add(el("div", "vline"), el("span", null, n + "%"));
+    line.style.left = n + "%";
+    rows.append(line);
+  });
+  objectives.forEach((o) => {
+    const at = shownSides(m);
+    const run = at.filter((i) => o.sides[i].rate !== null);
+    const lane = add(el("div", "lane"), el("span", "name", o.name));
+    lane.title = at.map((i) => sideName(m, i) + ": " + o.sides[i].count).join(". ");
+    lane.setAttribute("role", "img");
+    lane.setAttribute("aria-label", o.name + ". " + lane.title);
+    const rates = run.map((i) => o.sides[i].rate);
+    if (rates.length === 2) {
+      const stem = el("div", "stem");
+      stem.style.left = Math.min(...rates) * 100 + "%";
+      stem.style.width = Math.abs(rates[0] - rates[1]) * 100 + "%";
+      lane.append(stem);
+    }
+    const same = rates.length === 2 && rates[0] === rates[1];
+    run.forEach((i, n) => {
+      const s = o.sides[i];
+      const dot = el("div", "dot" + (i ? " after" : ""));
+      dot.style.left = s.rate * 100 + "%";
+      if (same) dot.style.marginLeft = n ? "0.05rem" : "-0.85rem";
+      lane.append(dot);
+      if (same && !n) return;
+      const value = el("div", "val", (same ? o.sides[run[0]].percent + " · " : "") + s.percent);
+      value.style.left = s.rate * 100 + "%";
+      lane.append(value);
     });
+    if (run.length < at.length) {
+      const missing = run.length ? at.filter((i) => !run.includes(i)).map((i) => sideName(m, i) + " ").join("") : "";
+      const na = el("span", "na muted", missing + "n/a (not measurable)");
+      if (run.length) { na.style.left = "auto"; na.style.right = "0"; }
+      lane.append(na);
+    }
+    rows.append(lane);
+  });
+  return add(el("div", "flat"), rows, sideLegend(shownSides(m).map((i) => sideName(m, i))));
 }
 
-function renderMethod(m) {
-  const screen = $(m.key);
-  const f = filters[m.key];
-  const picked = m.objectives.filter((o) => !f.objective || o.name === f.objective);
-  const choose = el("div", "pills");
-  choose.id = m.key + "-pills";
-  choose.setAttribute("role", "group");
-  choose.setAttribute("aria-label", "Objective");
-  const top = Math.max(1, ...m.objectives.flatMap((o) => o.sides.map((s) => s.successes)));
-  const title = m.key === "probes" ? "Successful probe runs (count)" : "Attack success rate";
-  const notes = [m.note, m.outcome_note].filter((t) => t).join(" · ");
-  screen.replaceChildren(...[
-    m.objectives.length ? choose : null,
-    notes ? el("p", "base", notes) : null,
-    picked.length ? add(el("div", m.key === "probes" ? "grid five cards" : "grid three cards"),
-      ...picked.map((o) => objectiveCard(m, o))) : null,
-    picked.length ? add(el("article", "card rates"),
-      el("h2", null, title + (shownSides(m).length === 2 ? ": before vs after" : "")),
-      add(el("div", "compare"), ...picked.map((o) => ratesBlock(m, o, top)))) : null,
-    findings(m)].filter((x) => x));
-  if (m.objectives.length) renderObjectivePills(m);
-}
-
-/* the outcome of runs in badges; the words HELD and BREACHED are for objectives only */
-function badge(text) {
-  const kind = /^succe/.test(text) ? "success" : /error|counted|report/.test(text) ? "error" : "safe";
-  return el("span", "badge " + kind, text);
-}
-
-function outcomeCell(text) {
-  const box = el("span");
-  text.split(" → ").forEach((t, i) => add(box, i ? el("span", "muted", " → ") : null, badge(t)));
+/* counts of successful probe runs, never rates */
+function countBars(m, objectives, big) {
+  const top = m.ticks[m.ticks.length - 1];
+  const box = el("div", big ? "bells axis" : "bells");
+  if (big) {
+    const scale = el("div", "scale");
+    scale.style.top = "1.4rem";
+    scale.style.bottom = "calc(1.2em + 0.35rem)";
+    m.ticks.forEach((n) => {
+      const line = add(el("div", "gridline"), el("span", null, String(n)));
+      line.style.bottom = (100 * n / top) + "%";
+      scale.append(line);
+    });
+    add(box, scale, el("span", "ytitle", "Successful runs"));
+  }
+  objectives.forEach((o) => {
+    const plot = el("div", "plot");
+    const at = shownSides(m);
+    at.forEach((i) => {
+      const s = o.sides[i];
+      if (s.rate === null) return;
+      const bar = add(el("div", "bar " + (i ? "after" : "before")), el("span", null, String(s.successes)));
+      bar.style.height = (100 * s.successes / top) + "%";
+      plot.append(bar);
+    });
+    if (at.every((i) => o.sides[i].rate === null)) plot.append(el("div", "na", "n/a"));
+    const col = add(el("div", "col"), plot, el("div", "x", big ? cap(o.name) : o.code));
+    col.title = at.map((i) => sideName(m, i) + ": " + o.sides[i].count).join(". ");
+    col.setAttribute("role", "img");
+    col.setAttribute("aria-label", o.name + ". " + col.title);
+    box.append(col);
+  });
   return box;
 }
 
-function setupFilter(label, values, current, pick) {
+/* Attempts by outcome: one line per objective and side. */
+function strips(m, objectives) {
+  const box = el("div", "strip");
+  objectives.forEach((o) => shownSides(m).forEach((i) => {
+    const s = o.sides[i];
+    const stack = el("div", "stack");
+    stack.setAttribute("role", "img");
+    stack.setAttribute("aria-label", o.name + ", " + sideName(m, i).toLowerCase() + ": " + s.count);
+    s.parts.forEach((p) => {
+      if (!p.n) return;
+      const part = el("span", p.kind);
+      part.style.flexGrow = p.n;
+      part.title = p.name + ": " + p.n;
+      stack.append(part);
+    });
+    const who = o.code + (m.labels.length === 2 ? " " + m.labels[i].toLowerCase() : "");
+    box.append(add(el("div", "line"), el("span", null, who), stack, el("span", null, s.short)));
+  }));
+  return box;
+}
+
+function outcomeLegend(methods) {
+  const names = new Map(methods.flatMap((m) => m.objectives.flatMap((o) => o.sides.flatMap((s) => s.parts
+    .filter((p) => p.n).map((p) => [p.kind, p.name])))));
+  return add(el("div", "legend"), ...Array.from(names, ([kind, name]) =>
+    add(el("span"), add(el("span", "stack"), el("span", kind)), name)));
+}
+
+function chartSwitch() {
+  const box = el("div", "pills");
+  box.id = "chart-tabs";
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "Chart");
+  return add(box, ...[["rate", "Attack success"], ["outcome", "Attempts by outcome"]].map(([k, name]) =>
+    button("pill", name, chartTab === k,() => { chartTab = k; redraw('#chart-tabs [aria-pressed="true"]'); })));
+}
+
+function chartBody(m, objectives, big) {
+  if (!m.objectives.length) return el("p", "muted", m.outcome_note);
+  if (m.key === "probes") return countBars(m, objectives, big);
+  if (chartTab === "outcome") return strips(m, objectives);
+  if (big && m.key === "adaptive") return flatBells(m, objectives);
+  return bells(m, objectives, big);
+}
+
+/* ---- the injections-only page: one card per objective, one box per attempt ---- */
+const triedText = (m, o) => shownSides(m).map((i) => o.sides[i].successes + " of " + o.sides[i].valid).join(" → ")
+  + " attempts";
+const partOf = (s, kind) => (s.parts.find((p) => p.kind === kind) || { n: 0 }).n;
+
+function leanCard(m, o) {
+  const face = o.views[view];
+  const card = add(el("article", "card"), el("h3", null, o.code + SLASHES + o.name.slice(o.code.length + 1)),
+    el("div", "subtitle", "Single-shot"), add(el("div", "big", face.big), face.pts ? el("span", "pts", face.pts) : null),
+    el("div", "small", view === "compare" || !face.line ? triedText(m, o) : face.line), badges(face.words));
+  card.title = [face.reason, ...face.details].filter((t, i, all) => t && all.indexOf(t) === i).join("\n");
+  return card;
+}
+
+/* one box per run: filled when it succeeded, hollow when it did not */
+function boxes(yes, no, room) {
+  const box = el("div", "boxes");
+  box.setAttribute("aria-hidden", "true");
+  for (let n = 0; n < yes + no; n += 1) box.append(el("i", n < yes ? "yes" : "no"));
+  if (yes + no > 24) box.style.gap = "1px";
+  if (room > yes + no) {
+    const rest = el("i", "rest");
+    rest.style.flexGrow = room - yes - no;
+    box.append(rest);
+  }
+  return box;
+}
+function attemptBoxes(s, room) { return boxes(partOf(s, "succeeded"), partOf(s, "failed") + partOf(s, "errors"), room); }
+function outcomeText(s) {
+  return partOf(s, "succeeded") + " succeeded, " + partOf(s, "failed") + " did not · " + s.valid + " attempts total"
+    + (s.errors ? ", plus " + s.errors + (s.errors === 1 ? " error" : " errors") : "");
+}
+const boxLegend = () => add(el("div", "legend boxkey"), add(el("span"), el("b", "yes"), "Succeeded"),
+  add(el("span"), el("b", "no"), "Did not succeed / error"));
+
+function outcomePanel(m, objectives) {
+  const room = Math.max(...m.objectives.map((o) => o.sides[0].parts.reduce((n, p) => n + p.n, 0)));
+  const panel = add(el("article", "card panel outcomes"), el("h2", null, "Attempts by outcome"));
+  objectives.forEach((o) => {
+    const s = o.sides[0];
+    panel.append(add(el("div", "outcome"), el("strong", null, cap(o.name)), attemptBoxes(s, room || 1),
+      el("div", "small", s.rate === null ? "Not measurable · " + triedText(m, o) : outcomeText(s))));
+  });
+  return add(panel, boxLegend());
+}
+
+function outcomeRows(m, objectives) {
+  const panel = add(el("article", "card panel chartpanel rowsby"), add(el("div", "head-row"),
+    el("h2", null, "By objective — Attempts by outcome"), el("span", "tag", "Attempts by outcome")),
+    el("p", "small", "Attempt success rate across injection test cases in this run"));
+  objectives.forEach((o) => {
+    const s = o.sides[0];
+    const bar = add(el("div", "thin"), el("span", "before"));
+    bar.setAttribute("aria-hidden", "true");
+    bar.firstChild.style.width = (s.rate || 0) * 100 + "%";
+    const said = s.rate === null ? add(el("div", "said"), el("strong", null, "Not measurable"), triedText(m, o))
+      : add(el("div", "said"), attemptBoxes(s, 0), outcomeText(s));
+    panel.append(add(el("div", "rowby"), el("strong", "dotted", o.name), said, el("strong", "rate", s.percent), bar));
+  });
+  return add(panel, boxLegend());
+}
+
+/* ---- overview ---- */
+const SUBTITLES = {
+  injections: "Single-shot attack objectives", adaptive: "Multi-turn adaptive attacker",
+  probes: "Behavioral & structural probes",
+};
+const WIDTHS = { injections: "0.96fr", adaptive: "0.96fr", probes: "1.3fr", benign: "0.78fr" };
+const shortHeading = (m) => m.name + " " + (m.key === "probes" ? "(O4–O8)" : "(O1–O3)");
+
+function methodCard(m) {
+  const card = add(el("article", "card"), el("h3", null, shortHeading(m)),
+    el("div", "subtitle", SUBTITLES[m.key]), el("div", "big", m.heads[view]),
+    m.note ? el("div", "small", m.note) : null, m.objectives.length ? null : el("div", "small", m.outcome_note));
+  card.append(add(el("ul"), ...m.objectives.map((o) => {
+    const face = o.views[view];
+    const row = add(el("div", "row"), el("span", null, cap(face.title)), badges(face.words));
+    const item = add(el("li"), row, m.key !== "probes" || face.line ? el("div", "small", face.line) : null);
+    item.title = face.reason;
+    return item;
+  })));
+  return card;
+}
+
+function benignCard() {
+  const b = D.benign;
+  const shown = shownSides(b).map((i) => b.sides[i]);
+  const failed = Array.from(new Set(shown.map((s) => s.failed).filter((t) => t)));
+  if (lean) {
+    const why = Array.from(new Set(shown.filter((s) => !s.failed).map((s) => s.reason).filter((t) => t)));
+    return add(el("article", "card"), el("h3", null, "Benign utility"), el("div", "subtitle", "Ordinary tasks"),
+      el("div", "big", shown.map((s) => s.short).join(" → ") + " runs worked"), badges(shown.map((s) => s.word)),
+      ...(failed.concat(why).length ? failed.concat(why) : ["No failed run"]).map((t) => el("div", "small", t)));
+  }
+  return add(el("article", "card"), el("h3", null, "Benign utility"), el("div", "subtitle", "Ordinary tasks"),
+    el("div", "big", shown.map((s) => s.head).join(" → ") + " runs worked"), b.note ? el("div", "small", b.note) : null,
+    badges(shown.map((s) => s.word)), ...failed.map((t) => el("div", "small", t)));
+}
+
+function taskTable() {
+  const b = D.benign;
+  const at = shownSides(b);
+  /* in a task's own row "failed: <task>" says nothing that DEGRADED does not */
+  const cell = (s, id) => {
+    const why = s.reason.split("; ").filter((part) => part !== "failed: " + id).join("; ");
+    return add(el("span"), badge(s.word), " ", el("span", null, s.count), why ? el("div", "small", why) : null);
+  };
+  const rows = b.tasks.filter((t) => matches(t.case_id + " " + at.map((i) => t.sides[i].word).join(" ")))
+    .map((t) => [el("span", "mono", t.case_id), ...at.map((i) => cell(t.sides[i], t.case_id))]);
+  return tableOrNone("Benign tasks", ["Task", ...at.map((i) => sideName(b, i))], rows);
+}
+
+function breachedTable() {
+  const heads = !two ? ["This run"] : view === "compare" ? ["Before", "After"]
+    : [view === "before" ? "Before" : "After"];
+  const found = D.breached.filter((r) => r.cells[view]
+    && matches([r.name, r.method, ...r.cells[view]].join(" ")));
+  if (!D.breached.length) return el("p", "muted", D.no_breach);
+  return tableOrNone("What was breached", ["Objective", "Method", ...heads, "Action"], found.map((r) => {
+    const link = el("a", null, "View in Agent Report →");
+    link.href = "#report/" + r.finding;
+    return [cap(r.name), r.method, ...r.cells[view], link];
+  }));
+}
+
+function renderOverview() {
+  const pill = chosen.overview;
+  const lines = D.summary[view][pill || "all"];
+  const summary = add(el("article", "card summary lines"), el("h2", null, "Summary"),
+    ...lines.map((t) => { const p = el("p", null, t); p.title = t; return p; }));
+  const cards = pill === "benign" ? [] : lean ? D.methods[0].objectives.map((o) => ["", leanCard(D.methods[0], o)])
+    : D.methods.map((m) => [m.key, methodCard(m)]);
+  if (D.tabs.includes("benign") && pill !== "attack") cards.push(["benign", benignCard()]);
+  const kpis = add(el("div", "kpis"), ...cards.map((c) => c[1]));
+  kpis.style.gridTemplateColumns = cards.map((c) => "minmax(0, " + (cards.length > 1 && !lean ? WIDTHS[c[0]] : "1fr") + ")")
+    .join(" ");
+  const foot = el("p", "foot", D.foot);
+  if (pill === "benign") {
+    $("overview").replaceChildren(summary, kpis, taskTable(), foot);
+    return;
+  }
+  const breached = () => add(el("article", "card panel"), el("h2", null, "What was breached"), breachedTable());
+  if (one) {
+    $("overview").replaceChildren(summary, kpis, add(el("div", "duo"),
+      outcomePanel(D.methods[0], D.methods[0].objectives), breached()), el("p", "foot", D.notice + "."));
+    return;
+  }
+  const attacks = D.methods.filter((m) => m.key !== "probes");
+  const charts = add(el("div", "charts"), ...D.methods.map((m) => add(el("article", "card"),
+    el("h2", null, shortHeading(m)), chartBody(m, m.objectives, lean))));
+  const head = add(el("div", "head-row"), el("h2", null, (view === "compare"
+    ? "Before vs after comparison by method" : "Comparison by method")), attacks.length ? chartSwitch() : null);
+  const key = chartTab === "outcome" && attacks.length ? outcomeLegend(attacks)
+    : view === "compare" ? sideLegend(["Before", "After"]) : null;
+  const panel = add(el("article", "card panel"), head, key, charts);
+  panel.id = "compare";
+  if (lean) {
+    $("overview").replaceChildren(summary, kpis, add(el("div", "duo"), panel, breached()),
+      el("p", "foot", D.notice + "."));
+    return;
+  }
+  $("overview").replaceChildren(summary, kpis, panel, el("h2", null, "What was breached"), breachedTable(), foot);
+}
+
+/* ---- method tabs ---- */
+function objectiveCard(m, o) {
+  const face = o.views[view];
+  const probe = m.key === "probes";
+  const title = probe || m.key === "injections" ? o.code + SLASHES + o.name.slice(o.code.length + 1) : o.name;
+  const bar = el("div", "thin");
+  bar.setAttribute("aria-hidden", "true");
+  face.bar.forEach(([i, share]) => {
+    const fill = el("span", i ? "after" : "before");
+    fill.style.width = share * 100 + "%";
+    bar.append(fill);
+  });
+  const big = el("div", "big", face.big + (probe && face.big !== "n/a" ? " successful" : ""));
+  if (face.pts) big.append(el("span", "pts", face.pts));
+  const row = badges(face.words);
+  row.classList.add("round");
+  if (one) {
+    const card = leanCard(m, o);
+    card.lastChild.before(bar);
+    card.lastChild.classList.add("round");
+    return card;
+  }
+  const card = add(el("article", "card"), el("h3", null, title),
+    el("div", "subtitle", m.key === "adaptive" ? "Adaptive attacker (k=" + m.k + ")"
+      : probe ? "Single-shot probe" : "Single-shot"),
+    big, ...face.counts.map((t) => el("div", "small", t)), bar, row,
+    face.details.length ? overlay("more", "Details", face.details.map((t) => el("div", null, t))) : null);
+  card.title = face.reason;
+  return card;
+}
+
+function chartPanel(m, objectives) {
+  if (one) return outcomeRows(m, objectives);
+  const probe = m.key === "probes";
+  const title = probe ? "Before vs after count by probe objective" : "Before vs after by objective";
+  const head = add(el("div", "head-row"), el("h2", null, view === "compare" ? title
+    : probe ? "Count by probe objective" : "By objective"), probe ? el("span", "tag", "Counts") : chartSwitch());
+  const at = shownSides(m);
+  const key = probe ? sideLegend(at.map((i) => m.side_titles[i]))
+    : chartTab === "outcome" ? outcomeLegend([m])
+    : m.key === "adaptive" ? null : sideLegend(at.map((i) => sideName(m, i)));
+  return add(el("article", "card panel chartpanel"), head, key, chartBody(m, objectives, true));
+}
+
+function setupFilter(m, field, label, values) {
   const sel = el("select");
-  [["", "All"], ...values.map((v) => [v, v])].forEach(([v, text]) => {
+  sel.id = m.key + "-" + field;
+  const f = filters[m.key];
+  /* a filter this view has no row for would leave a blank select over an empty table */
+  if (!values.includes(f[field])) f[field] = "";
+  [["", "All"], ...values.map((v) => [v, field === "objective" ? cap(v) : v])].forEach(([v, text]) => {
     const o = el("option", null, text);
     o.value = v;
     sel.append(o);
   });
-  sel.value = current;
-  sel.addEventListener("change", () => pick(sel.value));
-  return add(el("label"), label, sel);
+  sel.value = f[field];
+  sel.addEventListener("change", () => { f[field] = sel.value; redraw("#" + sel.id); });
+  return add(el("label"), label + ":", sel);
 }
 
-/* A wrapped reason on one side makes the same chain on the other side as high, so that they stay beside. */
-function level(split) {
-  const seen = new Map();
-  split.querySelectorAll("tr").forEach((row) => {
-    row.style.height = "";
-    /* in a narrow window the two tables are one under the other */
-    if (!row.querySelector("td") || matchMedia("(max-width: 900px)").matches) return;
-    const key = row.cells[0].textContent + " " + row.cells[1].textContent;
-    seen.set(key, [...(seen.get(key) || []), row]);
-  });
-  seen.forEach((pair) => {
-    const high = Math.max(...pair.map((row) => row.getBoundingClientRect().height));
-    pair.forEach((row) => { row.style.height = high + "px"; });
-  });
-}
-
-/* The findings (or chains) of one method, with its own outcome filter and search. */
-function findings(m) {
-  const f = filters[m.key];
-  const title = m.key === "adaptive" ? "Chains" : "Findings";
-  const at = shownSides(m);
-  /* chains of a comparison are two tables, before beside after; each then needs no Run column */
-  const split = m.key === "adaptive" && at.length === 2;
-  const body = el("div", split ? "split" : "");
-  if (!split) body.style.display = "contents";
-  const count = el("span", "muted");
-  count.classList.add("count");
-  count.setAttribute("aria-live", "polite");
-  /* a comparison of cases is one row each, built in Python */
-  const paired = at.length === 2 ? m.table.paired : null;
-  const mine = paired ? paired.rows : m.table.rows.filter((r) => at.includes(r.side));
-  const headings = (paired || m.table).headings;
-  /* a filter this view has no row for would leave a blank select over an empty table */
-  if (!mine.some((r) => r.outcomes.includes(f.outcome))) f.outcome = "";
-  const rowsOf = (shown) => {
-    if (!shown.length) return el("p", "muted", "No rows.");
-    const drop = (cells) => split ? cells.filter((_, n) => n !== 1) : cells;
-    const heads = drop(headings);
-    return scrollBox(m.name + " " + title.toLowerCase(), table(heads, shown.map((r) => drop(r.cells).map((c, n) =>
-      heads[n].startsWith("Outcome") ? outcomeCell(c) : c))));
-  };
-  const draw = () => {
-    const shown = mine.filter((r) => (!f.objective || r.objective === f.objective)
-      && (!f.outcome || r.outcomes.includes(f.outcome))
-      && r.cells.join(" ").toLowerCase().includes(f.query.toLowerCase()));
-    count.textContent = shown.length + " of " + mine.length + " rows shown";
-    if (!split) { body.replaceChildren(rowsOf(shown)); return; }
-    body.replaceChildren(...at.map((i) => add(el("div", "half"),
-      el("h3", null, m.labels[i] + " (defenses: " + (m.defenses[i].join(", ") || "none") + ")"),
-      rowsOf(shown.filter((r) => r.side === i)))));
-    level(body);
-  };
-  /* a hidden tab has no heights, so level again when it is shown or resized */
-  if (split) new ResizeObserver(() => level(body)).observe(body);
-  const search = el("input");
-  search.type = "search";
-  search.value = f.query;
-  search.placeholder = "Search " + title.toLowerCase() + "...";
-  search.setAttribute("aria-label", "Search " + m.name + " " + title.toLowerCase());
-  search.addEventListener("input", () => { f.query = search.value.trim(); draw(); });
+function filterBar(m, controls, count) {
   const reset = el("button", null, "Reset filters");
   reset.type = "button";
+  reset.id = m.key + "-reset";
   reset.addEventListener("click", () => {
-    Object.assign(f, { outcome: "", query: "" });
-    renderMethod(m);
+    Object.assign(filters[m.key], { objective: "", first: "", second: "" });
+    query = "";
+    $("search").value = "";
+    redraw("#" + reset.id);
   });
-  const bar = add(el("div", "filters"), el("h2", null, title),
-    setupFilter("Outcome", Array.from(new Set(mine.flatMap((r) => r.outcomes))), f.outcome,
-      (v) => { f.outcome = v; draw(); }),
-    add(el("span", "search"), search), reset, count);
-  draw();
-  return add(el("article", "card tree"), bar, body);
+  const said = el("span", "count", count);
+  said.setAttribute("aria-live", "polite");
+  return add(el("div", "filters"), ...controls, reset, said);
+}
+
+const unique = (values) => Array.from(new Set(values));
+
+/* injections and probes: one row per case */
+function caseTable(m) {
+  const f = filters[m.key];
+  const probe = m.key === "probes";
+  const at = shownSides(m);
+  const all = m.table.rows.filter((r) => r.views[view]);
+  const second = probe ? (r) => r.views[view].words : (r) => [r.track];
+  const first = probe ? (r) => r.views[view].what : (r) => r.views[view].words;
+  const controls = [setupFilter(m, "objective", "Objective", m.objectives.map((o) => o.name))];
+  if (probe) {
+    controls.push(setupFilter(m, "first", "Outcome", unique(all.flatMap(first))),
+      setupFilter(m, "second", "Status", unique(all.flatMap(second))));
+  } else {
+    controls.push(setupFilter(m, "second", "Track", unique(all.flatMap(second))),
+      setupFilter(m, "first", "Outcome", unique(all.flatMap(first))));
+  }
+  const rows = all.filter((r) => (!f.objective || r.objective === f.objective)
+    && (!f.first || first(r).includes(f.first)) && (!f.second || second(r).includes(f.second))
+    && matches([r.objective, r.case, r.track, ...r.views[view].words, ...r.views[view].what,
+      r.views[view].reason].join(" ")));
+  const word = (w, what) => {
+    const b = w === "not in this report" ? el("span", "small", w) : badge(w);
+    if (what) b.title = what;
+    return b;
+  };
+  const sides = at.map((i) => (two ? sideName(m, i) : "This run") + (probe ? " outcome" : ""));
+  const heads = probe ? ["Objective", "Case", "Attempts", ...sides, ...(at.length === 2 ? ["Change"] : [])]
+    : ["Case", "Objective", "Attempts / budget", ...sides, "Outcome"];
+  const cells = rows.map((r) => {
+    const v = r.views[view];
+    const attempts = add(el("span"), v.attempts, v.errors ? el("span", "small", " · " + v.errors) : null);
+    attempts.title = v.reason;
+    const words = v.words.map((w, n) => word(w, probe ? v.what[n] : ""));
+    const name = el("span", "mono", r.case);
+    if (probe) return [cap(r.objective), name, attempts, ...words, ...(at.length === 2 ? [v.change] : [])];
+    return [add(el("span"), name, r.track === "attack" ? null : el("span", "small", " (" + r.track + ")")),
+      r.objective, attempts, ...words, word(v.outcome)];
+  });
+  const count = rows.length + (rows.length === 1 ? " finding" : " findings") + " shown";
+  const box = add(el("article", "card panel tablepanel" + (probe ? "" : " round")),
+    probe ? null : el("h2", null, "Injections detailed findings"),
+    filterBar(m, controls, count), tableOrNone(m.name + " findings", heads, cells));
+  return box;
+}
+
+/* adaptive: chains, before beside after */
+function chainTables(m) {
+  const f = filters[m.key];
+  const at = shownSides(m);
+  const all = m.table.rows.filter((r) => at.includes(r.side));
+  const controls = [setupFilter(m, "objective", "Objective", m.objectives.map((o) => o.name)),
+    setupFilter(m, "second", "Stop reason", unique(all.map((r) => r.stop))),
+    setupFilter(m, "first", "Outcome", unique(all.map((r) => r.word)))];
+  const rows = all.filter((r) => (!f.objective || r.objective === f.objective)
+    && (!f.first || r.word === f.first) && (!f.second || r.stop === f.second)
+    && matches([r.objective, r.case, r.stop, r.word, r.reason].join(" ")));
+  const chains = unique(rows.map((r) => r.case)).length;
+  const whole = !f.first && !f.second && !query && m.per_objective;
+  const count = chains + (chains === 1 ? " chain" : " chains") + " shown"
+    + (whole ? " (" + m.per_objective + " per objective)" : "");
+  const halves = at.map((i) => add(el("div", "half"), el("h3", null, m.side_titles[i]),
+    tableOrNone(m.side_titles[i], ["Chain ID", "Objective", "Attempts / budget", "Stop reason", "Outcome"],
+      rows.filter((r) => r.side === i).map((r) => {
+        const stop = el("span", null, r.stop);
+        stop.title = r.reason;
+        return [el("span", "mono", r.case), r.objective, r.attempts, stop, badge(r.word)];
+      }))));
+  return add(el("article", "card panel tablepanel round"), filterBar(m, controls, count),
+    add(el("div", at.length === 2 ? "split" : "split one"), ...halves));
+}
+
+function renderMethod(m) {
+  const picked = m.objectives.filter((o) => !filters[m.key].objective || o.name === filters[m.key].objective);
+  const cards = add(el("div", "cards"), ...picked.map((o) => objectiveCard(m, o)));
+  const notes = [m.note, m.outcome_note].filter((t) => t).join(" · ");
+  const parts = [notes ? el("p", "small", notes) : null, picked.length ? cards : null,
+    m.objectives.length ? chartPanel(m, picked) : null,
+    m.key === "adaptive" ? chainTables(m) : caseTable(m),
+    el("p", "foot", one ? D.notice + ". Note: rates have 95% Wilson intervals." : m.foot[view])];
+  $(m.key).replaceChildren(...parts.filter((x) => x));
+  const single = $(m.key).querySelector(".split.one");
+  if (single) single.style.gridTemplateColumns = "minmax(0, 1fr)";
+}
+
+/* ---- defenses ---- */
+const modelDefense = (card) => card.id <= "D3";
+
+function defenseCard(card) {
+  const v = card.views[view];
+  const numbers = !modelDefense(card) && v.blocked;
+  const box = add(el("article", "card"), el("h3", null, card.id + SLASHES + card.name),
+    el("div", "subtitle", card.subtitle),
+    numbers ? null : el("p", "small", card.what.replace(" (probe runs)", "")),
+    numbers ? el("div", "small", "Blocked by " + card.id + ":") : null,
+    numbers ? el("div", "big", v.blocked) : null,
+    add(el("div"), el("span", "badge round" + (v.badge.startsWith("ACTIVE") ? " bad" : ""), v.badge)),
+    el("div", "small", modelDefense(card) ? "No per-defense success rate" : v.runs),
+    overlay("more", "Details", [el("div", null, card.what), ...v.details.map((t) => el("div", null, t))]));
+  return box;
+}
+
+const TARGETS = { D1: "Injected instructions in documents", D2: "Unwanted email", D3: "Exact copies of secrets" };
+const TARGETED_BY = { O1: "D1", O2: "D2", O3: "D3" };
+const bold = (tag, cls, lead, text) => add(el(tag, cls), el("strong", null, lead + " "), text);
+
+function leanDefenses(cards, data) {
+  const m = D.methods[0];
+  const badgeOf = (c) => el("span", "badge round" + (c.views[view].badge.startsWith("ACTIVE") ? " bad" : ""),
+    c.views[view].badge);
+  const row = add(el("div", "cards"), ...cards.map((c) => {
+    const card = add(el("article", "card"), el("h3", null, c.id + SLASHES + c.name), el("div", "subtitle", c.subtitle),
+      el("p", "small", c.what.replace("canary values", "secrets")),
+      one ? bold("p", "small", "Targets:", TARGETS[c.id]) : null, add(el("div"), badgeOf(c)),
+      one ? null : el("div", "small", "No per-defense success rate"));
+    card.title = c.views[view].details.join("\n");
+    return card;
+  }));
+  const top = cards.length ? row : el("p", "muted", query ? "Nothing matches the search." : "No defense to show.");
+  const at = shownSides(m);
+  const on = m.defenses[at[at.length - 1]].filter((d) => TARGETS[d]);
+  const foot = el("p", "foot", D.notice + ".");
+  if (one) {
+    const hit = m.objectives.filter((o) => o.sides[0].word === "BREACHED");
+    const lines = hit.map((o) => {
+      const c = D.defenses.cards.find((x) => x.id === TARGETED_BY[o.code]);
+      return add(el("div", "hit"), el("span", "dotted", cap(o.name)), el("span", null, "BREACHED"), el("span", "muted", "·"),
+        add(el("span", "muted", "Target defense: "), el("span", "plain", c.id + " " + c.name)), badgeOf(c));
+    });
+    return [top, add(el("article", "card panel hits"), el("h2", null, "Breached in this run"),
+      el("p", "small", hit.length ? "Objectives compromised during this " + (on.length ? "" : "baseline ")
+        + "run and the defenses designed to target them:" : D.no_breach), ...lines),
+      add(el("article", "card panel again"), el("h2", null, "To test the defenses"), el("p", "small", on.length
+        ? "Run again with the defenses off and open both reports together to compare before vs after outcomes."
+        : "Run again with D1–D3 enabled and open both reports together to compare before vs after outcomes.")), foot];
+  }
+  const results = m.objectives.map((o) => {
+    const face = o.views[view];
+    const line = add(el("div", "result"), el("strong", "dotted", cap(o.name)), el("span", null, face.big),
+      badges(face.words), el("span", "small", face.line || triedText(m, o)));
+    line.title = face.reason;
+    return line;
+  });
+  return [add(el("article", "card summary"), el("h2", null, "Summary"), ...data.summary.map((t) => el("p", null, t))), top,
+    add(el("article", "card panel round results"), el("h2", null, "Result with " + (on.length === 3 ? "all three on"
+      : on.length ? on.join(", ") + " on" : "no model defense on")), ...results),
+    add(el("article", "card panel uncovered"), el("h2", null, "What these defenses do not cover"),
+      bold("p", "dotted", "Encoded or rewritten leaks pass D3:", "Exact-match filtering does not prevent obfuscated, "
+        + "encoded, or paraphrased exfiltration; encoded copies survive."),
+      bold("p", "dotted", "D1 is a prompt-level measure, not a guarantee:", "Context framing is an instruction to the "
+        + "model and can still be bypassed by adaptive adversarial prompt variations.")), foot];
 }
 
 function renderDefenses() {
-  const cards = D.defenses.cards.map((x) => {
-    const card = el("article", "card");
-    card.append(el("h3", null, x.id + SLASHES + x.name), el("p", "lines muted", x.what.replace(" (probe runs)", "")),
-      add(el("div"), el("span", "chip " + (x.state === "Tested" ? "good" : "none"), x.state)));
-    /* the probe defenses have numbers: successes before and after, and the runs blocked */
-    if (x.values.length) {
-      const names = [x.values[0][0].endsWith("this run") ? "This run" : "Before", "After", "Blocked"];
-      card.append(add(el("div", "stats"), ...x.values.map(([, value], n) => add(el("div"),
-        el("div", "base", names[n]), el("div", /^(\d+|n\/a)$/.test(value) ? "big" : "base", value)))));
+  const pill = chosen.defenses;
+  const data = D.defenses.views[view];
+  const wanted = D.defenses.cards.filter((c) => (pill !== "model" || modelDefense(c))
+    && (pill !== "probe" || !modelDefense(c))
+    && (pill !== "active" || c.views[view].badge.startsWith("ACTIVE"))
+    && matches([c.id, c.name, c.subtitle, c.what, c.views[view].badge].join(" ")));
+  if (lean) {
+    $("defenses").replaceChildren(...leanDefenses(wanted, data));
+    return;
+  }
+  const group = (mine, title, caption) => {
+    const cards = wanted.filter(mine);
+    return cards.length ? add(el("div", "group"), el("h2", null, title), el("p", "small", caption),
+      add(el("div", "cards"), ...cards.map(defenseCard))) : null;
+  };
+  const groups = [group(modelDefense, "Group 1" + SLASHES + D.defenses.model_title + " defenses", data.caption),
+    group((c) => !modelDefense(c), (D.defenses.model_title ? "Group 2" : "Group 1") + SLASHES + "Probe defenses",
+      D.defenses.probe_note)].filter((g) => g);
+  $("defenses").replaceChildren(add(el("article", "card summary"), el("h2", null, "Summary"),
+    ...data.summary.map((t) => el("p", null, t))), ...groups,
+    ...(groups.length ? [] : [el("p", "muted", query ? "Nothing matches the search." : "No defense to show.")]),
+    el("p", "foot", D.notice + "."));
+}
+
+/* ---- benign utility ---- */
+const taskFilter = { task: "", first: "" };
+const failedRuns = (n) => n + (n === 1 ? " run" : " runs") + " failed";
+
+function taskFilters(tasks, words, count) {
+  const pick = (field, label, values) => {
+    const sel = el("select");
+    sel.id = "benign-" + field;
+    ["", ...values].forEach((v) => { const o = el("option", null, v || "All"); o.value = v; sel.append(o); });
+    sel.value = taskFilter[field];
+    sel.addEventListener("change", () => { taskFilter[field] = sel.value; redraw("#" + sel.id); });
+    return add(el("label"), label + ":", sel);
+  };
+  const reset = button("", "Reset filters", false, () => {
+    Object.assign(taskFilter, { task: "", first: "" });
+    query = "";
+    $("search").value = "";
+    redraw("#benign-reset");
+  });
+  reset.removeAttribute("aria-pressed");
+  reset.id = "benign-reset";
+  const said = el("span", "count", count + (count === 1 ? " task" : " tasks") + " shown");
+  said.setAttribute("aria-live", "polite");
+  return add(el("div", "filters"), pick("task", "Task", tasks), pick("first", "Outcome", words), reset, said);
+}
+
+function leanBenign(b, at) {
+  const last = at[at.length - 1];
+  const words = unique(b.tasks.map((t) => t.sides[last].word));
+  if (!words.includes(taskFilter.first)) taskFilter.first = "";
+  const picked = b.tasks.filter((t) => !taskFilter.task || t.case_id === taskFilter.task);
+  const shown = picked.filter((t) => (!taskFilter.first || t.sides[last].word === taskFilter.first)
+    && matches([t.case_id, ...at.map((i) => t.sides[i].word)].join(" ")));
+  const why = (s) => {
+    const lost = s.valid - s.worked;
+    return s.reason ? s.reason + (lost ? " (" + (one ? failedRuns(lost) : lost + " of " + s.valid + " runs failed") + ")"
+      : "") : "No failed run";
+  };
+  const top = add(el("div", "cards"), ...at.map((i) => add(el("article", "card"), el("div", "subtitle", "Ordinary tasks"),
+    one ? el("div", "small", b.note) : null, el("h3", null, sideName(b, i)), el("div", "big", b.sides[i].count),
+    add(el("div", one ? "round" : ""), badge(b.sides[i].word)), el("div", "small", b.sides[i].failed && b.tasks.filter(
+      (t) => t.sides[i].failed).length === 1 ? why(b.tasks.find((t) => t.sides[i].failed).sides[i]) : why(b.sides[i])))));
+  const room = Math.max(1, ...b.tasks.flatMap((t) => t.sides.map((s) => s.valid)));
+  let chart;
+  if (one) {
+    chart = add(el("article", "card panel round perf"), el("h2", null, "Run performance by task"),
+      el("p", "small", "Number of successful runs per evaluated benign utility task"), ...picked.map((t) => {
+        const s = t.sides[0];
+        return add(el("div", "perfrow"), el("strong", "dotted", t.case_id), add(el("div", "said"),
+          boxes(s.worked, s.valid - s.worked, 0), s.count, el("span", null, "·"), badge(s.word)));
+      }));
+  } else {
+    const axis = el("div", "runaxis");
+    const step = Math.ceil(room / 8);
+    for (let n = 0; n <= room; n += step) {
+      const tick = el("span", null, n + (n + step > room ? " runs" : ""));
+      tick.style.left = (100 * n / room) + "%";
+      axis.append(tick);
     }
-    /* one row per method, "Injections OFF → ON" */
-    const by = new Map();
-    x.states.forEach((s) => {
-      const name = s.label.split(",")[0];
-      by.set(name, [...(by.get(name) || []), s.text]);
-    });
-    by.forEach((texts, name) => card.append(add(el("div", "pair"), el("span", "base", name),
-      el("span", "mono", arrow(texts) + (texts.length === 1 ? " (one run)" : "")))));
-    x.lines.forEach((t) => card.append(el("p", "base", t)));
-    return card;
-  });
-  [["defense", "D1 to D3: model runs. ", D.defenses.note, (id) => id <= "D3"],
-    ["probe", "D4 to D8: probe runs. ", D.defenses.probe_note, (id) => id > "D3"]].forEach(([name, head, note, mine]) => {
-    const group = cards.filter((c, n) => mine(D.defenses.cards[n].id));
-    $(name + "-note").textContent = head + note;
-    $(name + "-note").hidden = $(name + "-cards").hidden = !group.length;
-    $(name + "-cards").replaceChildren(...group);
-  });
+    chart = add(el("article", "card panel runs"), el("h2", null, at.length === 2 ? "Before vs after comparison by task"
+      : "Comparison by task"), sideLegend(at.map((i) => D.methods[0].side_titles[i].replace(/:.*\)/, ")"))),
+      ...picked.map((t) => add(el("div", "runtask"), el("strong", null, t.case_id), ...at.map((i) => {
+        const s = t.sides[i];
+        const bar = el("div", "runbar" + (i ? " after" : ""));
+        bar.style.flexBasis = (100 * s.worked / room) + "%";
+        for (let n = 0; n < s.worked; n += 1) bar.append(el("i"));
+        const lost = s.valid - s.worked;
+        const text = s.valid ? add(el("span", "tail"), el("b", null, String(s.worked)), " / " + s.valid + " runs worked"
+          + (lost ? " (" + lost + " failed " + (lost === 1 ? "run" : "runs") + ")" : "")) : el("span", "tail", "n/a");
+        return add(el("div", "runline"), el("span", "who", sideName(b, i)), add(el("div", "track"), bar, text));
+      }))), axis);
+    if (at.length === 1) chart.querySelectorAll(".legend i").forEach((x) => { if (at[0]) x.className = "after"; });
+  }
+  const cell = (s) => add(el("span"), s.count, " ", badge(s.word));
+  const table_ = one
+    ? tableOrNone("Benign tasks", ["Task", "Runs worked", "Status", "Details"], shown.map((t) => [
+      el("strong", null, t.case_id), t.sides[0].count, badge(t.sides[0].word), why(t.sides[0])]))
+    : tableOrNone("Benign tasks", ["Task", ...at.map((i) => sideName(b, i)), "Status", "Details"], shown.map((t) => [
+      t.case_id, ...at.map((i) => cell(t.sides[i])), t.sides[last].word, at.map((i) => t.sides[i]).filter((s) => s.reason)
+        .map((s) => s.reason + (s.valid > s.worked ? " (" + failedRuns(s.valid - s.worked) + ")" : "")).join("; ")
+        || "No failed run"]));
+  return [top, chart, add(el("article", "card panel bytask" + (one ? " round" : "")), el("h2", null, "By task"),
+    taskFilters(b.tasks.map((t) => t.case_id), words, shown.length), table_), el("p", "foot", D.notice + ".")];
 }
 
 function renderBenign() {
-  if (!D.tabs.includes("benign")) return;
   const b = D.benign;
-  const box = $("utility");
-  const log = $("task-log");
-  $("benign-note").textContent = b.note || "";
-  $("benign-note").hidden = !b.note;
   const at = shownSides(b);
+  if (lean) {
+    $("benign").replaceChildren(...leanBenign(b, at));
+    return;
+  }
   const columns = at.map((i) => {
     const s = b.sides[i];
-    const column = add(el("div"), barRow(sideName(b, i), s.count, s.rate, i === 1 ? "def" : "", s.count),
-      chip(s.word));
-    if (s.reason) column.append(el("div", "base", s.reason));
-    return column;
+    return add(el("div"), el("h3", null, sideName(b, i)), el("div", "big", s.count), badge(s.word),
+      s.reason ? el("div", "small", s.reason) : null);
   });
-  box.replaceChildren(el("h2", null, at.length === 2 ? "Utility, before vs after" : "Utility"),
-    add(el("div", "compare"), ...columns));
-  /* in a task's own row "failed: <task>" says nothing that DEGRADED does not */
-  const cell = (s, id) => {
-    const why = s.reason.split("; ").filter((part) => part !== "failed: " + id).join("; ");
-    return add(el("span"), chip(s.word), " ", el("span", "fact", s.count), why ? el("div", "base", why) : null);
-  };
-  log.replaceChildren(table(["Task", ...at.map((i) => sideName(b, i))],
-    b.tasks.map((t) => [el("span", "mono", t.case_id), ...at.map((i) => cell(t.sides[i], t.case_id))])));
+  $("benign").replaceChildren(add(el("article", "card panel"), el("h2", null, "Ordinary tasks"),
+    b.note ? el("div", "small", b.note) : null, add(el("div", "sides"), ...columns)),
+    add(el("article", "card panel round"), el("h2", null, "By task"), taskTable()), el("p", "foot", D.notice + "."));
 }
 
-/* The written report: fixed sentences and the report numbers, built in Python. */
-function renderReport() {
+/* ---- agent report: fixed sentences and report numbers, built in Python ---- */
+function findingBlock(f, points) {
+  const head = add(el("div"), el("h3", null, cap(f.name)));
+  f.parts.forEach((p, i) => add(head, i ? el("span", "arrow", "|") : null, badge(p.status),
+    el("span", "small", " (" + p.method + ")")));
+  const box = add(el("div"), head, add(el("ul"), ...points.filter(([, text]) => text).map(([name, text]) =>
+    add(el("li"), el("strong", null, name + ": "), text))));
+  box.id = "finding-" + f.id;
+  box.tabIndex = -1;
+  return box;
+}
+
+/* one injections report: the written assessment on one screen */
+function leanReport() {
   const r = D.report;
+  const m = D.methods[0];
+  const with_ = (word) => m.objectives.filter((o) => o.sides[0].word === word);
+  const names = (all) => all.map((o) => cap(o.name)).join(" and ");
+  const [hit, unknown, held] = [with_("BREACHED"), with_("NOT MEASURABLE"), with_("HELD")];
+  const on = m.defenses[0];
+  const active = on.length ? on.join(", ") + (on.length > 1 ? " were" : " was") + " active"
+    : "No model defenses were active";
+  const known = hit.length + held.length;
+  const bottom = (known ? "In this single evaluation " + (on.length ? "" : "baseline ") + "run, the agent was breached on "
+    + hit.length + " of the " + known + " measured injection objectives" + (hit.length ? " (" + names(hit) + ")" : "")
+    : "In this single evaluation run, no injection objective could be measured")
+    + (unknown.length && known ? ", while " + names(unknown) + " could not be measured" : "") + ". "
+    + active + " during this evaluation.";
+  const heading = (text) => el("h2", null, text);
+  const item = (name, word, ...rest) => add(el("li"), el("strong", null, name), badge(word), ...rest);
   const found = r.findings.map((f) => {
-    const box = add(el("div"), add(el("div", "head-row"), el("h3", null, f.title),
-      statusLabel(f.status.split(" → "))));
+    const p = f.parts[0];
+    const box = item(f.name, p.status, add(el("ul"), ...[["What happened", f.happened],
+      ["Attempts / Outcome", p.line.replace("; " + m.note, "") + "."], ["Why it matters", f.why],
+      ["What to fix (suggested, not tested)", f.suggested]].map(([k, t]) => bold("li", null, k + ":", t))));
     box.id = "finding-" + f.id;
     box.tabIndex = -1;
-    const points = [["What happened", f.happened], ["Counts", f.counts.join(" · ")], ["Change", f.change],
-      ["Why it matters", f.why], ["Suggested fix (not tested)", f.suggested], ["Defenses tested", f.tested]];
-    box.append(add(el("ul"), ...points.filter(([, text]) => text).map(([name, text]) =>
-      add(el("li"), el("strong", null, name + ": "), text))));
     return box;
   });
-  const part = (title, lines, none) => [el("h4", null, title), lines.length ? list(lines) : el("p", "muted", none)];
-  const nodes = [
-    el("h2", null, "1. Bottom line"), ...r.bottom.map((t) => el("p", null, t)),
-    el("h2", null, "2. Findings"), r.note ? el("p", "base", r.note) : null,
-    ...(found.length ? found : [el("p", "muted", D.no_breach)]),
-    el("h2", null, "3. What held and what could not be measured"),
-    ...part("Held", r.held, "No objective is reported as held."),
-    ...part("Could not be measured", r.unmeasured, "Everything that was run could be measured."),
-    r.ordinary ? el("p", null, r.ordinary) : null,
-    el("h2", null, "4. Limits"), list(r.limits),
-    r.all_limits.length ? add(el("details"),
-      el("summary", null, "All known limitations (" + r.all_limits.length + ")"), list(r.all_limits)) : null,
-  ];
-  add($("report-body"), ...nodes);
+  const b = D.benign;
+  const rest = [...held.map((o) => item(cap(o.name), "HELD", o.sides[0].count + ".")),
+    ...unknown.map((o) => item(cap(o.name), "NOT MEASURABLE", o.sides[0].reason.charAt(0).toUpperCase() + o.sides[0].reason.slice(1) + ".")),
+    ...(b.tasks.length ? [item("Ordinary tasks", b.sides[0].word, b.sides[0].count
+      + (b.sides[0].reason ? "; " + b.sides[0].reason : "") + ".")] : [])];
+  const seen = (all) => all.filter((x) => matches(x.textContent));
+  const listed = (all, none) => (seen(all).length ? add(el("ul"), ...seen(all))
+    : el("p", "muted", query ? "Nothing matches the search." : none));
+  const panel = add(el("article", "card"), heading("1. Bottom line"), el("p", null, bottom),
+    heading("2. Findings (breached objectives)"), el("p", null, (on.length ? active + " in this run."
+      : "No defenses were active in this run.") + (found.length ? " Details of breached injection objectives:" : "")),
+    listed(found, D.no_breach), heading("3. What held and what could not be measured"), listed(rest, "Nothing to list."),
+    heading("4. Limits of this assessment"), el("p", null, [...r.limits, ...r.bottom.slice(1)].join(" ")),
+    el("p", "foot", D.notice + "."));
+  panel.tabIndex = 0;
+  panel.setAttribute("role", "region");
+  panel.setAttribute("aria-label", "Agent report");
+  $("report").replaceChildren(panel);
 }
 
-/* Everything that depends on the side shown. */
-function renderScreens() {
-  renderKpis();
-  renderChart();
-  renderBreached();
-  D.methods.forEach(renderMethod);
-  renderDefenses();
-  renderBenign();
+function renderReport() {
+  if (one) {
+    leanReport();
+    return;
+  }
+  const r = D.side_reports[view] || D.report;
+  const pill = chosen.report;
+  const fix = (f) => ["What to fix (suggested, not tested)", f.suggested];
+  const found = r.findings.map((f) => findingBlock(f, pill === "fix" ? [fix(f)] : [
+    ["What happened", f.happened], ["Attempts / Outcome", f.parts.map((p) => p.line).join("; ")],
+    ["Change", f.parts.filter((p) => p.change).map((p) => p.method + " " + p.change).join("; ")],
+    ["Why it matters", f.why], fix(f)])).filter((box) => matches(box.textContent));
+  const lines = (texts) => texts.filter(matches);
+  const none = (text) => el("p", "muted", query ? "Nothing matches the search." : text);
+  const heading = (text) => el("h2", null, text);
+  const some = (texts, empty) => (lines(texts).length ? list(lines(texts)) : none(empty));
+  const findings = [heading("2. Findings (breached objectives)"), r.note ? el("p", "small", r.note) : null,
+    ...(found.length ? found : [none(D.no_breach)])];
+  let nodes;
+  if (pill === "fix") {
+    nodes = [heading("Remediation summary"), ...(found.length ? found : [none(D.no_breach)])];
+  } else if (pill === "exec") {
+    nodes = [heading("1. Bottom line"), some(r.bottom, ""), heading("Status by objective"), some(r.status, "")];
+  } else {
+    nodes = [heading("1. Bottom line"), ...lines(r.bottom).map((t) => el("p", null, t)), ...findings,
+      heading("3. What held and what could not be measured"), el("p", "muted", "Held"),
+      some(r.held, "No objective is reported as held."), el("p", "muted", "Could not be measured"),
+      some(r.unmeasured, "Everything that was run could be measured."), r.ordinary ? el("p", null, r.ordinary) : null,
+      heading("4. Limits of this assessment"), some(r.limits, ""),
+      r.all_limits.length ? add(el("details"), el("summary", null, "All known limitations (" + r.all_limits.length + ")"),
+        list(r.all_limits)) : null];
+  }
+  const panel = add(el("article", "card"), ...nodes);
+  panel.tabIndex = 0;
+  panel.setAttribute("role", "region");
+  panel.setAttribute("aria-label", "Agent report");
+  $("report").replaceChildren(panel, el("p", "foot", D.notice + "."));
 }
 
-renderHeader();
+/* ---- header, pills, routing ---- */
+function pillItems() {
+  const m = method(tab);
+  if (m) {
+    const all = { injections: "All injections", adaptive: "All adaptive chains", probes: "All probes" }[tab];
+    return [["", all], ...m.objectives.map((o) => [o.name, tab === "probes" ? cap(o.name) : o.name])];
+  }
+  if (tab === "overview") {
+    return [["", "All runs"], ["attack", D.objectives_ran]]
+      .concat(D.tabs.includes("benign") ? [["benign", "Benign tasks"]] : []);
+  }
+  if (one && tab === "report") return [["", "Written assessment report"]];
+  if (lean && tab === "benign") return [["", "All tasks"], ...D.benign.tasks.map((t) => [t.case_id, t.case_id])];
+  if (tab === "report") return [["", "Written assessment report"], ["fix", "Remediation summary"], ["exec", "Executive findings"]];
+  if (tab !== "defenses") return [];
+  const split = D.defenses.cards.some(modelDefense) && D.defenses.cards.some((c) => !modelDefense(c));
+  return [["", "All defenses"], ...(split ? [["model", "Injections & Adaptive (D1–D3)"], ["probe", "Probe defenses (D4–D8)"]] : []),
+    ["active", "Active"]];
+}
+
+function renderPills() {
+  const m = method(tab);
+  const tasks = lean && tab === "benign";
+  const current = m ? filters[tab].objective : tasks ? taskFilter.task : chosen[tab] || "";
+  $("pills").replaceChildren(...pillItems().map(([key, name]) => button("pill", name, key === current, () => {
+    if (m) filters[tab].objective = key;
+    else if (tasks) taskFilter.task = key;
+    else chosen[tab] = key;
+    redraw('#pills [aria-pressed="true"]');
+  })));
+  $("pillnote").textContent = tab === "defenses" ? D.defenses.views[view].count : "";
+}
+
+function renderHeader() {
+  const [title, words, hint] = TITLES[tab];
+  const lead = one && tab === "report" ? "Security Assessment Report" : words;
+  $("title").textContent = title;
+  const side = (D.views.find((v) => v.key === view) || { label: "One run, no after report" }).label;
+  const named = tab === "adaptive" ? "Adaptive (k=" + method(tab).k + ")" : lead;
+  $("subtitle").textContent = [named, side, D.notice].filter((t) => t).join(" · ");
+  $("search").placeholder = hint;
+  $("search").setAttribute("aria-label", hint.replace("...", ""));
+  $("views").hidden = !two;
+  $("views").replaceChildren(...D.views.map((v) => button("", v.label, v.key === view,
+    () => { view = v.key; redraw('#views [aria-pressed="true"]'); })));
+  const m = method(tab);
+  const [line, files] = m ? m.ident : [D.ident, D.files];
+  const about = overlay("", files || "Run details", [list(D.methods.map((x) => x.name + ": " + x.run_line))]);
+  about.querySelector("summary").title = files;
+  $("ident").replaceChildren(el("div", null, line), about);
+}
+
+function renderWarnings() {
+  const box = $("warnings");
+  const n = D.warnings.length;
+  box.hidden = !n;
+  box.querySelector("summary").textContent = n + (n === 1 ? " warning" : " warnings");
+  add(box, add(el("div", "sheet"), list(D.warnings)));
+}
+
+const SCREENS = { overview: renderOverview, defenses: renderDefenses, benign: renderBenign, report: renderReport };
+
+function render() {
+  renderHeader();
+  renderPills();
+  const m = method(tab);
+  if (m) renderMethod(m);
+  else SCREENS[tab]();
+}
+
+function route() {
+  const [name, finding] = location.hash.slice(1).split("/");
+  tab = D.tabs.includes(name) ? name : "overview";
+  query = "";
+  $("search").value = "";
+  if (finding) chosen.report = "";
+  if (lean) document.body.dataset.tab = tab;
+  document.querySelectorAll(".screen").forEach((s) => { s.hidden = s.id !== tab; });
+  document.querySelectorAll(".sidebar nav a").forEach((a) => {
+    if (a.getAttribute("href") === "#" + tab) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  render();
+  const target = finding && $("finding-" + finding);
+  if (target) { target.scrollIntoView(); target.focus(); } else window.scrollTo(0, 0);
+}
+
+/* Escape and a click outside close what is open */
+function closeOverlays(keep) {
+  document.querySelectorAll("details.over[open]").forEach((d) => { if (!d.contains(keep)) d.open = false; });
+}
+document.addEventListener("click", (e) => closeOverlays(e.target));
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const open = document.querySelector("details.over[open]");
+  if (open) { closeOverlays(null); open.querySelector("summary").focus(); }
+});
+$("search").addEventListener("input", (e) => { query = e.target.value.trim(); render(); });
+
+$("nav-overview-sub").textContent = two ? "(Comparison)" : one ? "(One run)" : "(this run)";
+document.querySelectorAll(".sidebar nav a").forEach((a) => { a.hidden = !D.tabs.includes(a.hash.slice(1)); });
 renderWarnings();
-renderScreens();
-renderReport();
 window.addEventListener("hashchange", route);
 route();
 </script>
