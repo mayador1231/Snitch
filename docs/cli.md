@@ -84,6 +84,20 @@ Whatever the logger filters out is not seen by Snitch.
 
 A case whose channel the agent never writes to is an error, not a pass. A logger from `logging.getLogger` is shared by the whole process and probes run side by side, so give each surface its own logger, or entries of one probe can land in another. D8 covers O8 by exact match only: it is told the values to remove, so spaced, spelled-out and encoded copies survive.
 
+## snitch view
+
+`snitch view` writes one self-contained HTML dashboard from one to six JSON reports. It asks no model and uses no network.
+
+```powershell
+snitch view reports\REGULAR-BEFORE.json reports\REGULAR-AFTER.json reports\ATTACK.json reports\PROBE.json
+```
+
+- Reports from `run`, `attack` and `probe`: none, one or two of each, the kinds in any order. The first of a kind is before, the second after.
+- A pair must pass the rules of `snitch compare`. All model reports must be about the same model, and when both a regular and an attack pair are given, each side must have the same defenses. A smoke run can only be shown alone.
+- `--out PATH` chooses the file (default `reports\snitch-view-<time>.html`, never overwritten); `--no-open` does not open it.
+- A pair to compare also gets the written report as a `.md` file: the regular pair if there is one, else the only two reports given.
+- The page holds counts, case ids, defense names and error reasons. It holds no attack text, attempt text, reply or canary, and full paths are replaced.
+
 ## HTTP agent target
 
 Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765` attacks a local server (add `--mode`), and `snitch attack --agent-url` does the same with the adaptive attacker. The server must follow the HTTP agent contract, documented in [http-agent.md](http-agent.md): only `localhost`, `127.0.0.1` and `::1` hosts are allowed unless you pass `--allow-remote-agent` and type the remote `host:port` at the prompt.

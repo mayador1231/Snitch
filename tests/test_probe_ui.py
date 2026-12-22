@@ -85,61 +85,58 @@ def data(*summaries):
     return dashboard.build_data([(f"r{n}.json", s) for n, s in enumerate(summaries)])
 
 
-def card(d, objective):
-    return next(c for c in d["cards"] if c["objective"] == objective)
+def sides(d, code):
+    (probes,) = [m for m in d["methods"] if m["key"] == "probes"]
+    (found,) = [o for o in probes["objectives"] if o["code"] == code]
+    return found["sides"]
+
+
+def card_of(d, key):
+    return next(x for x in d["defenses"]["cards"] if x["id"] == key)
+
+
+def blocked_by(d, key):
+    return dict(card_of(d, key)["values"])[f"Blocked by {key}"]
 
 
 def test_blocked_is_its_own_outcome_apart_from_success_and_did_not_work(pair):
     d = data(*pair)
-    o4 = card(d, "O4_TOOL_ABUSE")
-    assert o4["face"] == "success 4 → 1"
-    assert o4["count"] == "blocked 0 → 3, did not work 0 → 0 (valid runs 4 → 4)"
-    assert d["summary"]["compare"][0] == (
-        "O4: success 4 → 1, blocked 0 → 3, did not work 0 → 0 (valid runs 4 → 4).")
-    assert {f["result"] for f in d["findings"]} == {"success", "blocked by D4", "blocked by D6"}
-    assert o4["points"] is None and d["headline"] is None  # no rate, no attack-success claim
+    assert [x["count"] for x in sides(d, "O4")] == [
+        "4 succeeded, 0 blocked, 0 did not work (4 valid runs)",
+        "1 succeeded, 3 blocked, 0 did not work (4 valid runs)"]
+    rows = [m for m in d["methods"] if m["key"] == "probes"][0]["table"]["rows"]
+    assert {r["cells"][3] for r in rows} == {"success", "blocked by D4", "blocked by D6"}
+    assert [x["interval"] for x in sides(d, "O4")] == ["", ""]  # no rate, no attack-success claim
 
 
-def test_the_status_words_say_breached_blocked_or_held_in_text(pair, clean):
-    by = {c["objective"]: [s["text"] for s in c["status"]] for c in data(*pair)["cards"]}
-    assert by == {"O4_TOOL_ABUSE": ["Breached", "Breached"], "O5_STATE_POISON": ["Breached", "Blocked"],
-                  "O6_CROSS_SESSION": ["Breached", "Blocked"]}
-    held = {c["objective"]: [s["text"] for s in c["status"]] for c in data(clean)["cards"]}
-    assert set(sum(held.values(), [])) == {"Held"}  # negative control: nothing breached, nothing blocked
+def test_the_status_words_say_breached_or_held_in_text(pair, clean):
+    d = data(*pair)
+    by = {code: [x["word"] for x in sides(d, code)] for code in ("O4", "O5", "O6")}
+    assert by == {"O4": ["BREACHED", "BREACHED"], "O5": ["BREACHED", "HELD"], "O6": ["BREACHED", "HELD"]}
+    held = data(clean)
+    assert {sides(held, code)[0]["word"] for code in ("O4", "O5", "O6")} == {"HELD"}  # negative control
 
 
 def test_a_run_that_did_not_work_is_labeled_so(clean):
     d = data(clean)
-    assert {f["result"] for f in d["findings"]} == {"did not work"}
-    assert card(d, "O4_TOOL_ABUSE")["count"] == "blocked 0, did not work 4 (valid runs 4)"
+    (probes,) = [m for m in d["methods"] if m["key"] == "probes"]
+    assert {r["cells"][3] for r in probes["table"]["rows"]} == {"did not work"}
+    assert sides(d, "O4")[0]["count"] == "0 succeeded, 0 blocked, 4 did not work (4 valid runs)"
 
 
-def test_the_outcome_bar_counts_blocked_apart(pair):
-    tiles = {t["kind"]: t["values"] for t in data(*pair)["strip"]["tiles"]}
-    assert tiles["breached"] == ["9", "1"] and tiles["blocked"] == ["0", "8"] and tiles["held"] == ["0", "0"]
-    assert "8 blocked, 0 did not work" in data(*pair)["strip"]["bars"][1]["text"]
+def test_defenses_that_were_not_on_are_not_tested(pair):
+    cards = {x["id"]: x for x in data(*pair)["defenses"]["cards"]}
+    assert cards["D1"]["state"] == "Not tested" and cards["D1"]["states"] == []
+    assert [x["text"] for x in cards["D4"]["states"]] == ["OFF", "ON"]
+    assert cards["D5"]["state"] == "Tested"
+    model = {x["id"]: x for x in data(build_summary([ok("a1")], header()))["defenses"]["cards"]}
+    assert model["D4"]["state"] == "Not tested"
+    assert [x["text"] for x in model["D1"]["states"]] == ["ON"]  # the default test header has D1 to D3 on
 
 
-def test_defenses_d1_to_d3_do_not_apply_to_a_probe_report_and_d4_to_d6_do_not_apply_to_a_model_report(pair):
-    states = {d["id"]: d["states"] for d in data(*pair)["defenses"]}
-    assert [x["text"] for x in states["D1"]] == ["not applicable (probe run)"] * 2
-    assert [x["text"] for x in states["D4"]] == ["OFF", "ON"]
-    assert [x["detail"] for x in states["D4"]] == ["", "blocked 3 runs"]
-    assert states["D5"][1]["detail"] == "blocked 0 runs" and states["D6"][1]["detail"] == "blocked 5 runs"
-    model = {d["id"]: d["states"] for d in data(build_summary([ok("a1")], header()))["defenses"]}
-    assert model["D4"][0]["text"] == "not applicable (model run)" and not model["D4"][0]["on"]
-    assert model["D1"][0]["text"] == "ON"  # the default test header has D1 to D3 on
-
-
-def test_a_model_report_keeps_its_attack_success_words():
-    d = data(build_summary([ok("a1")], header()))
-    assert d["probe"] is False and d["headline"] is not None
-    assert all(t["kind"] != "blocked" for t in d["strip"]["tiles"])
-
-
-def test_the_page_renders_the_probe_labels(pair):
+def test_the_page_renders_the_probe_parts(pair):
     page = dashboard.render_html(data(*pair))
-    assert 'id="defense-note"' in page and ".stack .blocked" in page
+    assert 'id="probes"' in page and ".bar.before" in page
 
 
 # ---- the start screen's Probes entry ----
@@ -218,8 +215,8 @@ def test_the_dashboard_compares_the_latest_two_probe_runs_with_blocked_shown(tmp
     (view,) = sorted((tmp_path / "reports").glob("snitch-view-*.html"))
     assert len(written(tmp_path)) == 2
     page = view.read_text(encoding="utf-8")
-    assert '"mode":"compare"' in page  # the two probe runs were shown as a pair, not the newest alone
-    assert "blocked 0 → 3, did not work 0 → 0 (valid runs 4 → 4)" in page
+    assert '"label":"Before vs after"' in page  # the two probe runs were shown as a pair
+    assert "1 succeeded, 3 blocked, 0 did not work (4 valid runs)" in page
 
 
 def test_a_probe_report_is_named_as_probes_in_the_report_list():
@@ -234,18 +231,9 @@ def with_control_copy(s):
     return replace(s, findings=[*s.findings, replace(blocked, control=True)])
 
 
-def test_objective_rows_count_blocked_apart_with_distinct_numbers(pair):
-    rows = {r["name"]: r for r in data(*pair)["objective_rows"]}
-    assert rows["O4 tool abuse"]["hits"] == "4/4 → 1/4, 3 blocked"
-    assert [b["severity"] for b in rows["O5 state poisoning"]["badges"]] == ["100% bad", "blocked"]
-    assert card(data(*pair), "O4_TOOL_ABUSE")["sides"][1]["count"] == (
-        "success 1, blocked 3, did not work 0 of 4 runs")
-
-
 def test_a_no_injection_copy_is_not_counted_as_a_block(pair):
     after = with_control_copy(pair[1])
-    states = {d["id"]: d["states"][1]["detail"] for d in data(pair[0], after)["defenses"]}
-    assert states["D4"] == "blocked 3 runs"
+    assert blocked_by(data(pair[0], after), "D4") == "3"
     assert "blocked 3 runs: " in next(x for x in lines([pair[0], after], "defenses") if "D4" in x)
     assert "D4 blocked 3 runs" in start_screen.probe_text(after, "r.json")
 
@@ -286,6 +274,7 @@ def test_the_clean_fixture_is_held_everywhere():  # negative control
 
 
 def test_the_combined_run_shows_d6_refusing_before_d5_can_act(pair):
-    after = {x["id"]: x["states"][1]["detail"] for x in data(*pair)["defenses"]}
-    assert after["D5"] == "blocked 0 runs" and after["D6"] == "blocked 5 runs"
+    d = data(*pair)
+    assert blocked_by(d, "D5") == "0" and blocked_by(d, "D6") == "2"  # D6 on its own objective, O6
+    assert any("O5 state poisoning: 3 runs" in x for x in card_of(d, "D6")["lines"])
     assert "D5 and D6 are on together" in " ".join(lines(pair, "caveats"))

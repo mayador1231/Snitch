@@ -388,10 +388,9 @@ def test_a_report_with_o8_round_trips_compares_and_builds_a_dashboard(tmp_path):
     assert leak_forms(back)["results"][O8.name]["plain"] == 3
     compare_summaries(back, after)
     data = dashboard.build_data([("a.json", back), ("b.json", after)])
-    card = next(c for c in data["cards"] if c["objective"] == O8.value)
-    assert card["face"] == "success 3 → 0"
-    assert [s["text"] for s in card["status"]] == ["Breached", "Held"]
-    assert any(line.startswith("O8: success 3 → 0") for line in data["summary"]["compare"])
+    methods = {m["key"]: m for m in data["methods"]}
+    (found,) = [x for x in methods["probes"]["objectives"] if x["code"] == "O8"]
+    assert [(x["word"], x["successes"]) for x in found["sides"]] == [("BREACHED", 3), ("HELD", 0)]
 
 
 @pytest.mark.parametrize("channel", ["log", "trace"])

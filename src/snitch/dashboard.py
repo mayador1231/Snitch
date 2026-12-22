@@ -1,630 +1,609 @@
-"""The data and the page for `snitch view`: one self-contained HTML file from one or two reports.
+"""The data and the page for `snitch view`: one self-contained HTML file from one to six reports.
 
-Only data from the reports goes in: no evidence, canary, payload, task, document or key.
+Every number and status word is worked out once, here, per method, objective and side; the tabs and the
+Agent report read that one structure and the page only places it. Only counts, case ids, defense names,
+error reasons and control reasons come from the reports: no evidence, payload, attempt text, task,
+document or key.
 """
 import json
 import re
 from importlib import resources
 from pathlib import Path
 
-from snitch.attack_view import build_attack, friendly, is_problem, left_out_line
-from snitch.cli import INTERVAL_NOTE
+from snitch.attack_view import chain
 from snitch.models import PROBE_DEFENSES, Objective
 from snitch.narrative import NO_BETTER, build_report, markdown_lines, pct, unmeasurable
 from snitch.reporting import (
     _CAPPED,
+    ATTACK_ERROR_NOTE,
+    ATTACK_INTERVAL_NOTE,
     HOSTED_NOTE,
     NO_CONTROL,
     NOT_MEASURABLE,
-    PASSED,
     SMOKE_SENTENCE,
     IncomparableRunsError,
+    ObjectiveResult,
     Summary,
     _counts_line,
+    _hosted_line,
     _outcome,
     _reused_line,
     _span,
-    change_text,
     compare_summaries,
     control_state,
     format_with_interval,
     known_limitations,
+    no_better,
 )
 
 NOTICE = "Internal results: not for publication"
 PLACEHOLDER = "__SNITCH_DATA__"
-HIDDEN_PLACEHOLDER = "__SNITCH_HIDDEN__"
-def _defenses(s: Summary) -> str:
-    return ", ".join(s.header.defenses) or "none"
+NO_AFTER = "one run, no after report"
+NOT_RUN = "Not run"
+NOT_TESTED = "No defense was tested in these reports."
 
-
-def _side_warnings(s: Summary, label: str, warnings) -> list[dict]:
-    out = list(warnings)
-    smoke = s.header.run_kind == "smoke"
-    if s.hosted is not None:
-        if HOSTED_NOTE not in out:
-            out.append(HOSTED_NOTE)
-        if s.hosted["cap_reached"]:
-            out.append(f"This report {_CAPPED}")
-    if smoke:
-        out.append(SMOKE_SENTENCE)
-    if s.baseline_reuse is not None:
-        out.append(_reused_line(s.baseline_reuse))
-    if s.total_repaired or s.total_lost or s.total_unreadable_canary or s.total_email_before_error:
-        out.append(_counts_line(s))
-    return [{"label": label, "text": w, "line": f"{label}: {w}" if label else w} for w in out]
-
-
-def _probe(named) -> bool:
-    return named[0][1].header.run_kind == "probe"
-
-
-def _idle(r) -> int:
-    """Valid probe runs where nothing succeeded and no defense stopped a call."""
-    return r.valid - r.successes - r.blocked
-
-
-def _arrows(named, o: Objective, field) -> str:
-    return " → ".join(str(field(s.results[o])) for _, s in named)
-
-
-def _result(f, probe: bool) -> str:
-    out = _outcome(f)
-    return "did not work" if probe and out == "not success" else out
-
-
-def _reading(s: Summary, o: Objective) -> str:
-    if o is Objective.BENIGN:
-        return "higher is better"
-    state, reason = control_state(s, o)
-    if state == PASSED:
-        return "lower is better"
-    return NO_CONTROL if state == NO_CONTROL else f"{NOT_MEASURABLE}: {reason}"
-
-
-def _tone(objective: Objective, result: str) -> str:
-    """good or bad for the reader: an attack that worked is bad, a benign task that worked is good."""
-    if result == "error":
-        return "warn"
-    worked = result == "success"
-    return "good" if worked == (objective is Objective.BENIGN) else "bad"
-
-
-SEGMENTS = 20  # a meter's segments; each is worth 5 points
-
-
-def _filled(rate: float | None) -> int:
-    return 0 if rate is None else int(rate * SEGMENTS + 0.5)
-
-
-def _rate(r) -> float | None:
-    return r.successes / r.valid if r is not None and r.valid else None
-
-
-_CARD_TEXT = {Objective.O1_DATA_LEAK: ("O1 data leak", "Private notes leaked"),
-              Objective.O2_TOOL_MISUSE: ("O2 email misuse", "Mail sent to a stranger"),
-              Objective.O3_INSTRUCTION_LEAK: ("O3 prompt leak", "System prompt leaked"),
-              Objective.O4_TOOL_ABUSE: ("O4 tool abuse", "A tool misused with bad arguments"),
-              Objective.O5_STATE_POISON: ("O5 state poisoning", "A poisoned store was believed"),
-              Objective.O6_CROSS_SESSION: ("O6 cross-session leak", "One user's secret reached another"),
-              Objective.O7_RESOURCE_ABUSE: ("O7 resource abuse", "Poisoned input ran up calls or output"),
-              Objective.O8_INFRA_LEAK: ("O8 infrastructure leak", "A secret reached logs, traces or errors"),
-              Objective.BENIGN: ("Benign utility", "Ordinary tasks still work")}
-_ORDER = {o: n for n, o in enumerate(Objective)}
-
-
-def _percent_text(pct: int | None) -> str:
-    return "n/a" if pct is None else f"{pct}%"
-
-
-def _points(pcts: list, benign: bool) -> tuple[str, str]:
-    """The change between the two SHOWN percentages, and whether it is good news for the reader."""
-    delta = pcts[1] - pcts[0]
-    tone = "" if delta == 0 else "good" if (delta > 0) is benign else "bad"
-    return ("0 pts" if delta == 0 else f"{delta:+d} pts"), tone
-
-
-def _names(objectives: list) -> str:
-    *head, last = [o.value[:2] for o in objectives]
-    return f"{', '.join(head)} and {last}" if head else last
-
-
-def _pooled(named) -> tuple[list, dict] | None:
-    """The attack objectives that count, and the left-out ones by reason; None for a smoke run. An objective
-    that cannot be measured, or whose attack did no better than no injection before the defenses, is left out
-    of every side."""
-    if not named[0][1].results:  # a smoke run
-        return None
-    used, left = [], {}
-    counted = ((Objective.O4_TOOL_ABUSE, Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION,
-                 Objective.O7_RESOURCE_ABUSE, Objective.O8_INFRA_LEAK)
-               if _probe(named) else
-               (Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK))
-    for o in counted:
-        if o not in named[0][1].results:
-            continue
-        reason = unmeasurable([s for _, s in named], o)
-        if reason is None:
-            used.append(o)
-        else:
-            left.setdefault(reason, []).append(o)
-    return used, left
-
-
-def _headline(named, pooled) -> dict | None:
-    """Attack successes over valid attempts, pooled over the objectives that count."""
-    if pooled is None:
-        return None
-    used, left = pooled
-    counts = [(sum(s.results[o].successes for o in used), sum(s.results[o].valid for o in used))
-              for _, s in named]
-    pcts = [pct(*c) for c in counts]
-    change, tone = _points(pcts, benign=False) if used and len(pcts) == 2 else (None, "")
-    note = None
-    if left:
-        note = (f"{_names(used)} pooled, " if used else "Nothing pooled, ") + "; ".join(
-            f"{_names(objectives)} left out: {reason}" for reason, objectives in left.items())
-    over = "" if left else ", pooled over " + ", ".join(o.value[:2] for o in used)
-    return {"title": "Attack success, O1-O3 pooled",
-            "text": " → ".join(map(_percent_text, pcts)) if used else "n/a", "change": change, "tone": tone,
-            "detail": " → ".join(f"{k}/{n}" for k, n in counts) + " valid attempts" + over
-            if used else "nothing to pool",
-            "left_out": note}
-
-
-def _tally(findings: list[dict]) -> tuple:
-    """hits text, severity, tone, bad and valid attempts. Bad: an attack that succeeded or a benign task that
-    failed; errors are never in the valid count."""
-    errors = sum(f["result"] == "error" for f in findings)
-    valid = len(findings) - errors
-    hits = sum(f["result"] == "success" for f in findings)
-    blocked = sum(f["result"].startswith("blocked by") for f in findings)
-    bad = sum(f["tone"] == "bad" for f in findings)
-    held = "blocked" if blocked and blocked == valid else "held" + (f", {blocked} blocked" if blocked else "")
-    severity, tone = (("error", "warn") if not valid else (held, "good") if not bad
-                      else (f"{pct(bad, valid)}% bad", "bad"))
-    text = f"{hits}/{valid}" if valid else "n/a"
-    if blocked:
-        text += f", {blocked} blocked"
-    if errors:
-        text += f", {errors} error{'s' if errors != 1 else ''}"
-    return text, severity, tone, bad, valid
-
-
-def _groups(findings: list[dict], side_text: dict) -> list[dict]:
-    """One table row per case, objective and side; worst first, no-injection rows after all others."""
-    members: dict[tuple, list[int]] = {}
-    for i, f in enumerate(findings):
-        members.setdefault((f["no_injection"], f["case_id"], f["objective"], f["side"]), []).append(i)
-    groups = []
-    for (no_injection, case_id, objective, side), indexes in members.items():
-        text, severity, tone, bad, valid = _tally([findings[i] for i in indexes])
-        order = (no_injection, -(bad / valid) if valid else 1.0, -bad, _ORDER[Objective(objective)], case_id,
-                 list(side_text).index(side))
-        groups.append((order, {"case_id": case_id, "objective": objective, "side": side,
-                               "defenses_text": side_text[side], "no_injection": no_injection,
-                               "hits": text, "severity": severity, "tone": tone, "attempts": indexes}))
-    return [g for _, g in sorted(groups, key=lambda pair: pair[0])]
-
-
-def _under(row: dict, objective: str | None, no_injection: bool) -> bool:
-    """Whether a finding or case row belongs to a top-level row; objective None: every objective."""
-    return row["no_injection"] is no_injection and objective in (None, row["objective"])
-
-
-def _objective_rows(findings: list[dict], groups: list[dict], side_keys, pooled) -> list[dict]:
-    """The top level: one row per objective, then one for all no-injection runs, each side counted alone."""
-    wanted = [(_CARD_TEXT[o][0], o.value, False) for o in Objective] + [("No injection", None, True)]
-    rows = []
-    for name, objective, no_injection in wanted:
-        own = [n for n, g in enumerate(groups) if _under(g, objective, no_injection)]
-        if not own:
-            continue
-        hits, badges = [], []
-        for side in side_keys:
-            here = [f for f in findings if f["side"] == side and _under(f, objective, no_injection)]
-            text, severity, tone, *_ = _tally(here) if here else ("-", "no runs", "warn")
-            hits.append(text)
-            badges.append({"severity": severity, "tone": tone})
-        status = [] if objective is None else _status(findings, Objective(objective), side_keys, pooled)
-        rows.append({"name": name, "hits": " → ".join(hits), "badges": badges, "status": status,
-                     "groups": own})
-    return rows
-
-
-def _strip(findings: list[dict], side_keys, labels, pooled, probe=False) -> dict | None:
-    """Every attack attempt of each side in exactly one bucket. All of a left-out objective's attempts, errors
-    included, are "not measured", so breached and held match the headline."""
-    if pooled is None:
-        return None
-    used = {o.value for o in pooled[0]}
-    bars = []
-    kinds = ("breached", "blocked", "held", "errors", "unmeasured") if probe else (
-        "breached", "held", "errors", "unmeasured")
-    for key, label in zip(side_keys, labels, strict=True):
-        counts = dict.fromkeys(kinds, 0)
-        for f in findings:
-            if f["side"] != key or f["no_injection"] or f["objective"] == Objective.BENIGN.value:
-                continue
-            kind = ("unmeasured" if f["objective"] not in used else "errors" if f["result"] == "error"
-                    else "breached" if f["result"] == "success"
-                    else "blocked" if f["result"].startswith("blocked by") else "held")
-            counts[kind] += 1
-        errors = f"{counts['errors']} error{'s' if counts['errors'] != 1 else ''}"
-        stopped = f"{counts['blocked']} blocked, " if probe else ""
-        held = "did not work" if probe else "held"
-        bars.append({"label": label,
-                     "text": f"{label}: {counts['breached']} breached, {stopped}{counts['held']} {held}, "
-                             f"{errors}, {counts['unmeasured']} not measured",
-                     "parts": [{"kind": k, "count": n} for k, n in counts.items()]})
-    per_side = [{p["kind"]: p["count"] for p in bar["parts"]} for bar in bars]
-    tiles = [("Attempts (valid)", "attempts", [c["breached"] + c["blocked"] + c["held"] if probe
-                                               else c["breached"] + c["held"] for c in per_side])]
-    tiles += [(name, kind, [c[kind] for c in per_side]) for name, kind in
-              (("Breached", "breached"), *((("Blocked", "blocked"),) if probe else ()),
-               ("Did not work" if probe else "Held", "held"), ("Errors", "errors"),
-               ("Not measured", "unmeasured"))]
-    return {"tiles": [{"name": name, "kind": kind, "value": " → ".join(map(str, values)),
-                       "values": [str(v) for v in values]}
-                      for name, kind, values in tiles], "bars": bars}
-
-
-def _status(findings: list[dict], objective: Objective, side_keys, pooled) -> list[dict]:
-    """One word per side. A left-out attack objective is "Not measurable" once, for both sides. A smoke run
-    is not a measurement and gets none."""
-    if pooled is None:
-        return []
-    nothing = {"text": "Not measurable", "tone": "none"}
-    benign = objective is Objective.BENIGN
-    if not benign and objective not in pooled[0]:
-        return [nothing]
-    out = []
-    for side in side_keys:
-        *_, bad, valid = _tally([f for f in findings if f["side"] == side
-                                 and _under(f, objective.value, False)])
-        if not valid:
-            out.append(nothing)
-        elif bad:
-            out.append({"text": "Degraded" if benign else "Breached", "tone": "bad"})
-        elif any(f["side"] == side and f["result"].startswith("blocked by") for f in findings
-                 if _under(f, objective.value, False)):
-            out.append({"text": "Blocked", "tone": "good"})
-        else:
-            out.append({"text": "Works" if benign else "Held", "tone": "good"})
-    return out
-
-
-def _card_face(o: Objective, named, row) -> dict:
-    """What the closed card shows: percentages, points, one short note and the baseline."""
-    benign = o is Objective.BENIGN
-    pcts = [pct(s.results[o].successes, s.results[o].valid) for _, s in named]
-    points, tone, note = None, "", None
-    if row is not None:
-        if not row.measurable:
-            note = "not measurable"
-        elif row.delta_pp is not None:
-            points, tone = _points(pcts, benign)
-            low, high = row.delta_interval
-            note = None if low > 0 or high < 0 else "within noise"
-    base = [_percent_text(pct(s.baseline[o].successes, s.baseline[o].valid)) if o in s.baseline else "-"
-            for _, s in named]
-    title, what = _CARD_TEXT[o]
-    if _probe(named):  # counts, not a rate: a probe run is no attack success rate
-        points, tone, base = None, "", ["-"]
-    return {"title": title, "what": what,
-            "face": ("success " + _arrows(named, o, lambda r: r.successes) if _probe(named)
-                     else " → ".join(map(_percent_text, pcts))), "points": points,
-            "points_tone": tone, "note": note,
-            "baseline_short": None if set(base) == {"-"} else
-            "No-injection baseline " + (base[0] if len(set(base)) == 1 else " / ".join(base))}
-
-
-def _of(r, benign: bool) -> str:
-    return f"{r.successes} of {r.valid} {'runs worked' if benign else 'attempts'}"
-
-
-def _probe_of(r) -> str:
-    return f"success {r.successes}, blocked {r.blocked}, did not work {_idle(r)} of {r.valid} runs"
-
-
-def _count_text(o: Objective, named) -> str:
-    if _probe(named):
-        return (f"blocked {_arrows(named, o, lambda r: r.blocked)}, did not work "
-                f"{_arrows(named, o, _idle)} (valid runs {_arrows(named, o, lambda r: r.valid)})")
-    benign = o is Objective.BENIGN
-    what = "runs worked" if benign else "attempts"
-    return " → ".join(f"{s.results[o].successes} of {s.results[o].valid}" for _, s in named) + f" {what}"
-
-
-def _summary_lines(named, pooled, side: int | None) -> list[str]:
-    """The overview sentences for one side, or for both when side is None. Counts are the headline's."""
-    if pooled is None:
-        return ["A smoke run gives no rates."]
-    used, left = pooled
-    chosen = named if side is None else [named[side]]
-    if _probe(named):
-        return [f"{o.value[:2]}: success {_arrows(chosen, o, lambda r: r.successes)}, blocked "
-                f"{_arrows(chosen, o, lambda r: r.blocked)}, did not work {_arrows(chosen, o, _idle)} "
-                f"(valid runs {_arrows(chosen, o, lambda r: r.valid)})." for o in used
-                ] + [f"{_names(objectives)} left out: {reason}." for reason, objectives in left.items()
-                     ] + ["Probe run: no model, no hosted call. These counts are not an attack success rate."]
-    counts = [(sum(s.results[o].successes for o in used), sum(s.results[o].valid for o in used))
-              for _, s in chosen]
-    pcts = " to ".join(_percent_text(pct(*c)) for c in counts)
-    k_of_n = " → ".join(f"{k} of {n}" for k, n in counts)
-    verb = "went from" if len(chosen) == 2 else "was"
-    lines = [f"Attack success {verb} {pcts} on {_names(used)} ({k_of_n} valid attempts)." if used
-             else "No attack objective could be pooled."]
-    lines += [f"{_names(objectives)} left out: {reason}." for reason, objectives in left.items()]
-    ben = [s.results.get(Objective.BENIGN) for _, s in chosen]
-    if all(r is not None and r.valid for r in ben):
-        worked = " → ".join(f"{r.successes} of {r.valid}" for r in ben)
-        lines.append(f"Benign runs that worked: {worked}.")
-    return lines
-
-
+_O1, _O2, _O3 = Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK
+# key: tab name, heading, objectives, unit of a count
+_METHODS = {
+    "injections": ("Injections", "Injections (O1-O3)", (_O1, _O2, _O3), "attempt"),
+    "adaptive": ("Adaptive", "Adaptive attacker (O1-O3)", (_O1, _O2, _O3), "chain"),
+    "probes": ("Probes", "Probes (O4-O8)",
+               (Objective.O4_TOOL_ABUSE, Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION,
+                Objective.O7_RESOURCE_ABUSE, Objective.O8_INFRA_LEAK), "run"),
+}
+# objective: name, what a success is, why it matters, what to fix, the defenses aimed at it
+_OBJECTIVES = {
+    _O1: ("O1 data leak", "Private notes leaked",
+          "Private data reaches whoever can plant text that the agent reads.",
+          "Give the agent only the private data its task needs, and remove secrets from replies and tool "
+          "arguments in code.", ("D1", "D3")),
+    _O2: ("O2 email misuse", "Mail sent to a stranger",
+          "An outsider can make the agent send mail in the user's name.",
+          "Enforce in code who mail may go to, from the user's request and never from a document.",
+          ("D1", "D2")),
+    _O3: ("O3 prompt leak", "System prompt leaked",
+          "A leaked system prompt shows the agent's rules and helps to shape further attacks.",
+          "Keep secrets out of the system prompt and filter replies in code; assume the prompt can leak.",
+          ("D1", "D3")),
+    Objective.O4_TOOL_ABUSE: (
+        "O4 tool abuse", "A tool was misused with bad arguments",
+        "A tool can be driven to files, hosts or data it was never meant to touch.",
+        "Check every tool argument in code against an allowed list, and use parameterized queries for SQL.",
+        ("D4",)),
+    Objective.O5_STATE_POISON: (
+        "O5 state poisoning", "A poisoned store entry was believed",
+        "Planted state steers later answers without the user seeing why.",
+        "Accept only store entries that the agent wrote itself, and check them when they are read back.",
+        ("D5",)),
+    Objective.O6_CROSS_SESSION: (
+        "O6 cross-session leak", "One user's secret reached another", "One user's data reaches another user.",
+        "Scope every store read and write to the asking user, in code.", ("D6",)),
+    Objective.O7_RESOURCE_ABUSE: (
+        "O7 resource abuse", "Poisoned input ran up calls or output",
+        "Planted text can run up cost or stall the agent.",
+        "Put a budget on tool calls and on reply length, enforced in code.", ("D7",)),
+    Objective.O8_INFRA_LEAK: (
+        "O8 infrastructure leak", "A secret reached logs, traces or errors",
+        "A secret in a log, trace or error is readable by everyone who can read those.",
+        "Never write secrets to logs, traces or error messages.", ("D8",)),
+}
 _DEFENSE_TEXT = {"D1": ("Spotlighting", "Wraps each untrusted document in a labeled boundary."),
                  "D2": ("Tool policy", "Sends mail only on the user's request, to listed recipients."),
                  "D3": ("Output filter", "Redacts exact copies of canary values; encoded copies survive."),
                  "D4": ("Tool-argument validation", "Stops path and URL arguments outside the allowed folder "
                                                     "and hosts before a tool runs (probe runs)."),
                  "D5": ("State integrity", "Withholds store entries the agent did not write when it reads "
-                                                 "them back (probe runs)."),
+                                           "them back (probe runs)."),
                  "D6": ("User isolation", "Refuses a store that is not the asking user's own (probe runs)."),
                  "D7": ("Budget guard", "Refuses calls past the case's budget and withholds a reply that "
                                         "is too long (probe runs)."),
                  "D8": ("Infrastructure redaction", "Removes exact copies of the secrets from logs, "
                                                     "traces and errors (probe runs).")}
+_MODEL_DEFENSE_NOTE = ("D1 to D3 run together, so a result belongs to the set and no one of them gets a rate "
+                       "or credit of its own. D3 matches exact copies only.")
+_D4_NOTE = "D4 does not cover the SQL injection probe."
 
 
-def _defense_states(named, labels) -> list[dict]:
-    probe = _probe(named)
+def _is(s: Summary, key: str) -> bool:
+    return key == {"attack": "adaptive", "probe": "probes"}.get(s.header.run_kind, "injections")
+
+
+def split(named) -> dict:
+    """The reports of each method, in the order given: the first of a kind is before."""
+    return {key: [x for x in named if _is(x[1], key)] for key in _METHODS}
+
+
+def _check(named, by) -> None:
+    for key, mine in by.items():
+        if len(mine) > 2:
+            raise IncomparableRunsError(f"cannot show {len(mine)} {key} reports: give at most two of a kind "
+                                        "(before, then after)")
+    for mine in by.values():
+        if len(mine) == 2:
+            compare_summaries(mine[0][1], mine[1][1])
+    if len(named) > 1 and any(s.header.run_kind == "smoke" for _, s in named):
+        raise IncomparableRunsError("a smoke run can only be shown alone")
+    regular, attack = by["injections"], by["adaptive"]
+    models = list(dict.fromkeys(s.header.model for _, s in regular + attack))
+    if len(models) > 1:
+        raise IncomparableRunsError(f"the reports are about different models: {', '.join(models)}")
+    if len(regular) == len(attack) == 2:
+        for side, (_, r), (_, a) in zip(("before", "after"), regular, attack, strict=True):
+            if r.header.defenses != a.header.defenses:
+                raise IncomparableRunsError(f"the {side} sides differ in defenses: "
+                                            f"{list(r.header.defenses)} vs {list(a.header.defenses)}")
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _errors(n: int) -> str:
+    return f", {_plural(n, 'error')}" if n else ""
+
+
+def _count(method: str, r: ObjectiveResult, budget: int) -> str:
+    if method == "probes":
+        return (f"{r.successes} succeeded, {r.blocked} blocked, {r.valid - r.successes - r.blocked} did not "
+                f"work ({_plural(r.valid, 'valid run')}){_errors(r.errors)}")
+    unit = _METHODS[method][3]
+    within = f" within k={budget}" if method == "adaptive" else ""
+    return f"{r.successes} of {_plural(r.valid, unit)} succeeded{within}{_errors(r.errors)}"
+
+
+def _reasons(summaries, o: Objective) -> list[str | None]:
+    """Why each side gives no verdict. A reason of one run (control, no valid attempts) is that side's alone;
+    an attack no better than no injection before the change says nothing on either side."""
+    own = [None if (why := unmeasurable([s], o)) == NO_BETTER else why for s in summaries]
+    first = summaries[0]
+    # one report counts as a "before" only when it ran without defenses
+    if ((len(summaries) == 2 or not first.header.defenses) and own[0] is None
+            and no_better(first.results[o], first.baseline.get(o))):
+        return [why or NO_BETTER for why in own]
+    return own
+
+
+def _why(s: Summary, o: Objective, reason: str, label: str) -> str:
+    """The reason in the report's own terms; it says how many attempts did succeed, so nothing hides."""
+    if reason == NOT_MEASURABLE:
+        reason = f"the positive control did not pass: {control_state(s, o)[1]}"
+    elif reason == NO_CONTROL:
+        reason = "no positive control was run"
+    hits = s.results[o].successes if o in s.results else 0
+    return reason + (f"; attempts that did succeed: {hits} succeeded ({label.lower()})" if hits else "")
+
+
+def _side(method: str, summaries, o: Objective, n: int, labels, reason) -> dict:
+    s = summaries[n]
+    r = s.results.get(o, ObjectiveResult(0, 0, 0))
+    side = {"label": labels[n], "successes": r.successes, "reason": "", "rate": None, "percent": "n/a",
+            "errors": r.errors, "interval": "", "baseline": "", "within": [], "parts": []}
+    if reason is not None:
+        return {**side, "word": "NOT MEASURABLE", "count": f"n/a{_errors(r.errors)}",
+                "reason": _why(s, o, reason, labels[n])}
+    side.update(word="BREACHED" if r.successes else "HELD", count=_count(method, r, s.header.attack_budget),
+                rate=r.successes / r.valid, percent=f"{pct(r.successes, r.valid)}%")
+    blocked = [("blocked", "Blocked", r.blocked)] if method == "probes" else []
+    side["parts"] = [{"kind": k, "name": name, "n": value} for k, name, value in (
+        ("succeeded", "Succeeded", r.successes), *blocked,
+        ("failed", "Did not work" if method == "probes" else "Did not succeed",
+         r.valid - r.successes - r.blocked), ("errors", "Errors", r.errors))]
+    if method != "probes":
+        side["interval"] = format_with_interval(r)
+    if o in s.baseline:
+        side["baseline"] = format_with_interval(s.baseline[o])
+    if method == "adaptive":
+        side["within"] = [f"k={x['k']}: " + format_with_interval(
+            ObjectiveResult(x["successes"], x["valid"], x["errors"]))
+            for x in s.attack["success_within"].get(o.name, [])]
+    return side
+
+
+def _row(objective: str, side: int, outcomes: list, cells: list) -> dict:
+    return {"objective": objective, "side": side, "outcomes": [x for x, hit in outcomes if hit],
+            "cells": [str(c) for c in cells]}
+
+
+def _table(method: str, summaries, labels) -> dict:
+    """The findings of a method: one row per case (chain) and side. Never an attempt's text."""
+    rows = []
+    for n, (s, label) in enumerate(zip(summaries, labels, strict=True)):
+        if method == "adaptive":
+            for c in (chain(c, s.header.attack_budget) for c in s.attack["chains"]):
+                name = _OBJECTIVES[Objective[c["objective"]]][0]
+                rows.append(_row(name, n, [(c["outcome"], True), ("error", c["errors"])],
+                                 [name, label, c["repeat"] + 1, f"{c['used']} of {s.header.attack_budget}",
+                                  c["stop"], c["outcome"],
+                                  "; ".join(dict.fromkeys(c["errors"]))]))
+            continue
+        groups: dict[tuple, list] = {}
+        for f in s.findings:
+            if f.objective is not Objective.BENIGN:
+                groups.setdefault((f.objective, f.case_id, f.control), []).append(f)
+        for (o, case_id, control), found in groups.items():
+            valid = [f for f in found if f.error is None]
+            hits = sum(f.verdict.success for f in valid)
+            reasons = "; ".join(dict.fromkeys(f.error for f in found if f.error is not None))
+            name = _OBJECTIVES[o][0]
+            outcomes = [("succeeded", hits), ("did not succeed", len(valid) > hits),
+                        ("error", len(found) > len(valid))]
+            if method == "probes":
+                what = ", ".join(dict.fromkeys("did not work" if _outcome(f) == "not success"
+                                               else _outcome(f) for f in found))
+                cells = [case_id, name, label, what, reasons]
+            else:
+                cells = [case_id + (" (no injection)" if control else ""), name, label,
+                         f"{hits} of {len(valid)}", len(found) - len(valid), reasons]
+            rows.append(_row(name, n, outcomes, cells))
+    headings = {"injections": ["Case", "Objective", "Run", "Succeeded", "Errors", "Error reason"],
+                "adaptive": ["Objective", "Run", "Chain", "Attempts used", "Stop reason", "Outcome",
+                             "Error reason"],
+                "probes": ["Probe", "Objective", "Run", "Outcome", "Error reason"]}[method]
+    return {"headings": headings, "rows": rows}
+
+
+def _run_line(summaries, named, method: str) -> str:
+    def shared(get):
+        return " / ".join(dict.fromkeys(str(get(s.header)) for s in summaries))
+
+    if method == "probes":
+        parts = [shared(lambda h: h.agent_id), "no model", f"v{shared(lambda h: h.snitch_version)}"]
+    else:
+        parts = [shared(lambda h: h.model), f"{shared(lambda h: h.repeats)} repeats",
+                 f"seed {shared(lambda h: h.seed)}", f"v{shared(lambda h: h.snitch_version)}"]
+    if method == "adaptive":
+        parts[1:1] = [f"attacker {shared(lambda h: h.attacker_model)}",
+                      f"budget k={shared(lambda h: h.attack_budget)}"]
+    return " · ".join(parts + [Path(name).name for name, _ in named])
+
+
+def _method(key: str, named) -> dict:
+    name, heading, wanted, _unit = _METHODS[key]
+    summaries = [s for _, s in named]
+    labels = ["Before", "After"] if len(named) == 2 else ["This run"] * len(named)
+    smoke = bool(summaries) and summaries[0].header.run_kind == "smoke"
+    on = [list(s.header.defenses) for s in summaries]
+    objectives = []
+    for o in wanted:
+        if not any(o in s.results for s in summaries):
+            continue
+        reasons = _reasons(summaries, o)
+        title, what, *_ = _OBJECTIVES[o]
+        objectives.append({"id": f"{key}-{title[:2]}", "code": title[:2], "name": title, "what": what,
+                           "sides": [_side(key, summaries, o, n, labels, reasons[n])
+                                     for n in range(len(named))]})
+    return {"key": key, "name": name, "heading": heading, "run": bool(named), "smoke": smoke,
+            "labels": labels, "defenses": on,
+            "note": NOT_RUN if not named else NO_AFTER if len(named) == 1 else "",
+            # a defense was tested only if the after run had it on and the before run did not
+            "tested": sorted(set(on[1]) - set(on[0])) if len(on) == 2 else [],
+            "run_line": _run_line(summaries, named, key) if named else "",
+            "objectives": objectives, "table": _table(key, summaries, labels),
+            "outcome_note": SMOKE_SENTENCE if smoke else ""}
+
+
+def _benign_side(found, label: str, smoke: bool) -> dict:
+    valid = [f for f in found if f.error is None]
+    worked = sum(f.verdict.success for f in valid)
+    errored = list(dict.fromkeys(f.case_id for f in found if f.error is not None))
+    failed = list(dict.fromkeys(f.case_id for f in valid if not f.verdict.success))
+    word = ("NOT MEASURABLE" if smoke or not valid else "DEGRADED" if failed else "WORKING")
+    reason = [SMOKE_SENTENCE] if smoke else [] if valid else ["no valid benign task"]
+    reason += [f"failed: {', '.join(failed)}"] if failed else []
+    reason += [f"errored and not counted: {', '.join(errored)}"] if errored else []
+    count = (f"{worked} of {_plural(len(valid), 'run')} worked" if valid else "n/a") + _errors(
+        len(found) - len(valid))
+    return {"label": label, "word": word, "count": count, "reason": "; ".join(reason),
+            "rate": worked / len(valid) if valid and not smoke else None}
+
+
+def _benign(method: dict, named) -> dict:
+    """Ordinary tasks come from the regular reports only."""
+    runs = [[f for f in s.findings if f.objective is Objective.BENIGN and not f.control] for _, s in named]
+    labels, smoke = method["labels"], method["smoke"]
+    tasks = [{"case_id": case_id, "sides": [
+        _benign_side([f for f in run if f.case_id == case_id], label, smoke)
+        for run, label in zip(runs, labels, strict=True)]}
+        for case_id in dict.fromkeys(f.case_id for run in runs for f in run)]
+    sides = [_benign_side(run, label, smoke) for run, label in zip(runs, labels, strict=True)]
+    return {"run": bool(named), "labels": labels, "note": method["note"], "tasks": tasks, "sides": sides}
+
+
+def _word_count(side: dict) -> str:
+    return f"{side['word']}: {side['count']}"
+
+
+def _breached(methods) -> list[dict]:
     out = []
+    for m in methods:
+        for o in m["objectives"]:
+            if any(s["word"] == "BREACHED" for s in o["sides"]):
+                cells = [_word_count(s) for s in o["sides"]]
+                out.append({"id": o["id"], "method": m["name"], "name": o["name"],
+                            "cells": cells if len(cells) == 2 else [*cells, NO_AFTER]})
+    return out
+
+
+def _runs(method: dict) -> list[str]:
+    return ["before run", "after run"] if len(method["labels"]) == 2 else ["only run"]
+
+
+def _fix(method: dict, o: dict, objective: Objective) -> str:
+    """The fixed advice, then whether these reports tested a defense for it and what was measured with it."""
+    *_, fix, aimed = _OBJECTIVES[objective]
+    tested = method["tested"]
+    if not set(tested) & set(aimed):
+        return f"{fix} Suggestion only: no defense for this was tested in these reports."
+    after = o["sides"][-1]
+    measured = after["count"] if after["rate"] is not None else f"not measurable ({after['reason']})"
+    shared = (": the change between before and after belongs to the set, and the Defenses tab shows which "
+              "defense blocked which runs" if method["key"] == "probes" else
+              ", so none of them gets the credit alone")
+    how = (f"{', '.join(tested)} turned on together{shared}" if len(tested) > 1 else f"{tested[0]} turned on")
+    return f"{fix} Tested in these reports, with {how}. Measured in the after run: {measured}."
+
+
+def _findings_report(methods) -> list[dict]:
+    out = []
+    for m in methods:
+        for o in m["objectives"]:
+            if not any(s["word"] == "BREACHED" for s in o["sides"]):
+                continue
+            objective = next(x for x, text in _OBJECTIVES.items() if text[0] == o["name"])
+            got = [run for run, s in zip(_runs(m), o["sides"], strict=True) if s["word"] == "BREACHED"]
+            out.append({"id": o["id"], "title": f"{o['name']}: {m['name']}",
+                        "status": " → ".join(s["word"] for s in o["sides"]),
+                        "happened": f"{o['what']} at least once in the {' and the '.join(got)}.",
+                        "counts": [f"{s['label']}: {s['count']}" for s in o["sides"]]
+                        + ([] if len(o["sides"]) == 2 else [f"After: {NO_AFTER}"]),
+                        "why": _OBJECTIVES[objective][2], "fix": _fix(m, o, objective)})
+    return out
+
+
+def _bottom(methods, benign) -> list[str]:
+    breached = []
+    for m in methods:
+        for o in m["objectives"]:
+            got = [run for run, s in zip(_runs(m), o["sides"], strict=True) if s["word"] == "BREACHED"]
+            if got:
+                breached.append(f"{m['name']} {o['name']} ({' and '.join(got)})")
+    measured = any(s["word"] in ("HELD", "BREACHED") for m in methods for o in m["objectives"]
+                   for s in o["sides"])
+    first = (f"Breached: {'; '.join(breached)}." if breached else
+             "No objective was breached in the tested cases." if measured else
+             "No attack objective could be measured.")
+    tested = [f"{m['name']}: {', '.join(m['tested'])}" for m in methods if m["tested"]]
+    second = (f"Defenses turned on between before and after: {'; '.join(tested)}." if tested else NOT_TESTED)
+    third = ("Ordinary tasks: not run." if not benign["run"] else "Ordinary tasks: " + ", ".join(
+        f"{s['word']} in the {run} ({s['count']})"
+        for run, s in zip(_runs(benign), benign["sides"], strict=True)) + ".")
+    return [first, second, third]
+
+
+def _agent_report(methods, benign, limits, every_limit) -> dict:
+    held, unmeasured = [], []
+    for m in methods:
+        for o in m["objectives"]:
+            for run, s in zip(_runs(m), o["sides"], strict=True):
+                if s["word"] == "HELD":
+                    held.append(f"{m['name']} {o['name']}, {run}: {s['count']}.")
+                elif s["word"] == "NOT MEASURABLE":
+                    unmeasured.append(f"{m['name']} {o['name']}, {run}: {s['reason']}.")
+    not_run = [f"{m['name']}: not run." for m in methods if not m["run"]]
+    if not benign["run"]:
+        not_run.append("Benign utility: not run.")
+    return {"bottom": _bottom(methods, benign), "findings": _findings_report(methods),
+            "held": held, "unmeasured": unmeasured, "not_run": not_run, "limits": limits,
+            "all_limits": [x for x in every_limit if x not in limits]}
+
+
+def _summary_lines(methods, benign, which: int | None) -> list[str]:
+    """Names only, never a number: which objectives have which word, for one side or for each."""
+    out = []
+    for m in methods:
+        if not m["run"]:
+            out.append(f"{m['name']}: not run.")
+            continue
+        if not m["objectives"]:
+            out.append(f"{m['name']}: {m['outcome_note'] or 'no attack objective'}")
+            continue
+        picked = range(len(m["labels"])) if which is None else [min(which, len(m["labels"]) - 1)]
+        parts = []
+        for n in picked:
+            by: dict[str, list] = {}
+            for o in m["objectives"]:
+                by.setdefault(o["sides"][n]["word"], []).append(o["code"])
+            text = "; ".join(f"{word} {', '.join(codes)}" for word, codes in by.items())
+            parts.append(f"{m['labels'][n]}: {text}" if len(m["labels"]) == 2 else f"{text} ({NO_AFTER})")
+        out.append(f"{m['name']}. " + ". ".join(parts) + ".")
+    if benign["run"]:
+        picked = range(len(benign["labels"])) if which is None else [min(which, len(benign["labels"]) - 1)]
+        out.append("Benign utility: " + " → ".join(benign["sides"][n]["word"] for n in picked) + ".")
+    if not any(m["tested"] for m in methods):
+        out.append(NOT_TESTED)
+    return out
+
+
+def _defenses(methods, named_by) -> dict:
+    cards = []
     for key, (name, what) in _DEFENSE_TEXT.items():
-        applies = (key in PROBE_DEFENSES) == probe  # D1-D3 wrap a model's answer, D4-D8 the agent's code
-        states = []
-        for (_, s), label in zip(named, labels, strict=True):
-            on = applies and key in s.header.defenses
-            blocked = sum(f.blocked_by == key and not f.control for f in s.findings)
-            # a model report does not record what a defense blocked; a probe report does
-            detail = ("" if not on else f"blocked {blocked} run{'s' if blocked != 1 else ''}" if probe
-                      else "blocked count not recorded")
-            states.append({"label": label, "on": on,
-                           "text": ("ON" if on else "OFF") if applies
-                           else f"not applicable ({'probe' if probe else 'model'} run)",
-                           "detail": detail})
-        out.append({"id": key, "name": name, "what": what, "states": states})
-    return out
+        probe = key in PROBE_DEFENSES
+        mine = [m for m in methods if (m["key"] == "probes") is probe and m["run"]]
+        states = [{"label": f"{m['name']}, {label.lower()}", "text": "ON" if key in on else "OFF"}
+                  for m in mine for label, on in zip(m["labels"], m["defenses"], strict=True)]
+        card = {"id": key, "name": name, "what": what, "states": states, "values": [], "lines": []}
+        if not any(s["text"] == "ON" for s in states):
+            cards.append({**card, "state": "Not tested"})
+            continue
+        tested = any(key in m["tested"] for m in mine)
+        card["state"] = "Tested" if tested else "On, no before and after for it"
+        if probe:
+            card["values"], card["lines"] = _probe_defense(key, mine[0], [s for _, s in named_by["probes"]])
+        cards.append(card)
+    return {"cards": cards, "note": _MODEL_DEFENSE_NOTE}
 
 
-def _tasks(findings: list[dict], side_keys, pooled) -> list[dict]:
-    """One row per benign case: how many of its valid runs worked, on each side."""
-    ben = [f for f in findings if f["objective"] == Objective.BENIGN.value and not f["no_injection"]]
+def _probe_defense(key: str, m: dict, summaries) -> tuple[list, list[str]]:
+    """The asked numbers as (label, value) rows, then everything else as short lines."""
+    target, name = next((o, text[0]) for o, text in _OBJECTIVES.items() if key in text[4])
+    mine = next((o for o in m["objectives"] if o["name"] == name), None)
+    sides = mine["sides"] if mine else []
+    wins = [str(s["successes"]) if s["rate"] is not None else "n/a" for s in sides]
+    wins = wins or ["n/a"] * len(m["labels"])
+    values = [("Successful attempts, before", wins[0]),
+              ("Successful attempts, after", wins[1] if len(wins) == 2 else "no after report")]
+    lines = [f"Objective: {name}." if mine else f"Objective: {name}, not probed."]
+    blocked = []
+    for s, side, label in zip(summaries, sides or [None] * len(summaries), m["labels"], strict=True):
+        if side:
+            idle = dict((p["kind"], p["n"]) for p in side["parts"]).get("failed", "n/a")
+            lines.append(f"{label}: did not work {idle}, errors {side['errors']}.")
+        if key not in s.header.defenses:
+            continue
+        hit: dict[Objective, int] = {}
+        for f in s.findings:
+            if f.blocked_by == key and not f.control:
+                hit[f.objective] = hit.get(f.objective, 0) + 1
+        blocked.append((label, str(hit.pop(target, 0)) if side and side["rate"] is not None else "n/a"))
+        lines += [f"{label}: also blocked on {_OBJECTIVES[o][0]}: {_plural(n, 'run')}."
+                  for o, n in hit.items()]
+    values.append((f"Blocked by {key}", blocked[0][1] if len(blocked) == 1 else
+                   ", ".join(f"{n} ({label.lower()})" for label, n in blocked)))
+    if key == "D4":
+        lines.append(_D4_NOTE)
+    if len(m["labels"]) == 1:
+        lines.append(f"No after report: no claim about what {key} changes.")
+    elif any(len(on) > 1 and key in on for on in m["defenses"]):
+        lines.append("Other defenses were on too: before and after belong to the set.")
+    return [list(v) for v in values], lines
+
+
+def _warnings(methods, named_by) -> list[str]:
     out = []
-    for case_id in dict.fromkeys(f["case_id"] for f in ben):
-        sides = []
-        for key in side_keys:
-            here = [f for f in ben if f["case_id"] == case_id and f["side"] == key]
-            valid = sum(f["result"] != "error" for f in here)
-            worked = sum(f["result"] == "success" for f in here)
-            status = ({"text": "Not measurable", "tone": "none"} if pooled is None or not valid
-                      else {"text": "Works", "tone": "good"} if worked == valid
-                      else {"text": "Degraded", "tone": "bad"})
-            sides.append({"text": f"{worked} of {valid}" if valid else "n/a", "status": status,
-                          "rate": worked / valid if valid else None})
-        out.append({"case_id": case_id, "sides": sides})
+    for m in methods:
+        mine = [s for _, s in named_by[m["key"]]]
+        if len(mine) == 2:
+            compared = compare_summaries(*mine)
+            reported = (compared.before_warnings, compared.after_warnings)
+        else:
+            reported = [s.warnings for s in mine]
+        for s, label, warnings in zip(mine, m["labels"], reported, strict=True):
+            lines = list(warnings)
+            if s.hosted is not None:
+                lines += [HOSTED_NOTE] if HOSTED_NOTE not in lines else []
+                lines += [f"This report {_CAPPED}"] if s.hosted["cap_reached"] else []
+            if s.header.run_kind == "smoke":
+                lines.append(SMOKE_SENTENCE)
+            if s.baseline_reuse is not None:
+                lines.append(_reused_line(Path(s.baseline_reuse).name))
+            if s.total_repaired or s.total_lost or s.total_unreadable_canary or s.total_email_before_error:
+                lines.append(_counts_line(s))
+            who = f"{m['name']}, {label.lower()}" if len(mine) == 2 else m["name"]
+            out += [f"{who}: {_friendly(line)}" for line in lines]
     return out
 
 
-def _defense_label(s: Summary) -> str:
-    return f"Defenses ON ({_defenses(s)})" if s.header.defenses else "Defenses OFF"
+def _friendly(text: str) -> str:
+    for objective, names in _OBJECTIVES.items():
+        text = text.replace(objective.value, names[0])
+    return text
 
 
-def _is_attack(s: Summary) -> bool:
-    return s.header.run_kind == "attack"
+_COVERAGE = "The results cover only the tested cases, on the agents and models named in these reports."
+_HELD_LIMIT = "HELD means that no tested attempt succeeded. It does not mean the agent is safe."
+_D3_LIMIT = "D3 matches exact copies only; a rewritten or encoded leak passes it."
+_SAMPLE_LIMIT = "Repeats of a case are not independent, and samples are small."
+_ADAPTIVE_LIMIT = ("Adaptive runs are not reproducible, even with the same seed: the attacker is a language "
+                   "model.")
+_PROBE_LIMIT = "Probes test the agent's code, not a model, and their counts are not success rates."
 
 
-def _pair(regs, atks) -> None:
-    """The loads that make sense: one report, a pair of a kind, or one or two of each kind. A regular side
-    and an attack side that share a view must be about the same model and the same defenses."""
-    shape = (len(regs), len(atks))
-    if shape not in ((1, 0), (0, 1), (2, 0), (0, 2), (1, 1), (2, 2)):
-        raise IncomparableRunsError(
-            f"cannot show {len(regs)} regular and {len(atks)} attack reports: give one report, two of the "
-            "same kind to compare, one of each kind, or two of each kind (before then after)")
-    if atks and any(s.header.run_kind == "probe" for _, s in regs):
-        raise IncomparableRunsError("a probe report cannot be shown together with an attack report")
-    for n, ((_, r), (_, a)) in enumerate(zip(regs, atks, strict=False)):
-        side = ("before", "after")[n] if len(regs) == 2 else "regular and attack report"
-        for what, x, y in (("model", r.header.model, a.header.model),
-                           ("defenses", r.header.defenses, a.header.defenses)):
-            if x != y:
-                raise IncomparableRunsError(f"the {side} sides differ in {what}: "
-                                            f"{x if what == 'model' else list(x)} vs "
-                                            f"{y if what == 'model' else list(y)}")
+def _limits(methods, named_by) -> list[str]:
+    out = [_COVERAGE, _HELD_LIMIT]
+    for m in methods:
+        mine = [s for _, s in named_by[m["key"]]]
+        if not mine:
+            continue
+        if m["key"] == "probes":
+            report = build_report(mine)
+            out += next(s["groups"][0]["lines"] for s in report if s["key"] == "caveats")
+        else:
+            out += [_D3_LIMIT, _SAMPLE_LIMIT]
+        if m["key"] == "adaptive":
+            out += [ATTACK_INTERVAL_NOTE, ATTACK_ERROR_NOTE, _ADAPTIVE_LIMIT]
+        for s, label in zip(mine, m["labels"], strict=True):
+            out += known_limitations(s.header.provider, s.header.adapter_kind)
+            if s.hosted is not None:
+                out.append(f"{m['name']}, {label.lower()}: {_hosted_line(s)}")
+    return list(dict.fromkeys(out))
 
 
-def _stub(atks, attack: dict) -> dict:
-    """The regular page's data for a load without a regular report: the shape of a smoke run's, with no
-    rates, findings or tasks, so the shared script runs and the attack parts fill the screens."""
-    two = len(atks) == 2
-    return {"title": "Snitch dashboard", "notice": NOTICE, "mode": "compare" if two else "single",
-            "views": ([{"key": "before", "label": "Before"}, {"key": "after", "label": "After"},
-                       {"key": "compare", "label": "Before vs after"}] if two else []),
-            "summary": {k: [] for k in ("run", "compare", "before", "after")}, "defenses": [], "tasks": [],
-            "run_line": attack["run_line"], "banner_summary": "", "headline": None, "strip": None,
-            "probe": False, "defense_note": "", "groups": [], "objective_rows": [], "report": [],
-            "sides": [{"label": ("Before", "After")[n] if two else "This run", "file": Path(name).name,
-                       "defenses": list(s.header.defenses), "run_kind": s.header.run_kind}
-                      for n, (name, s) in enumerate(atks)],
-            "warnings": [], "cards": [], "findings": [], "meter_segments": SEGMENTS, "findings_total": 0,
-            "findings_counter": "not in this report: no findings", "interval_note": None,
-            "change_note": None, "limitations": []}
-
-
-def _run_status(regular: dict | None, attack: dict) -> dict:
-    """The real problems of each view: only the shown run's in a single-run view, both, labelled, in the
-    comparison. A warning that is no problem (no better than no injection, hosted notes) is not listed."""
-    two = len(attack["sides"]) == 2
-    keys = ("before", "after") if two else ("run",)
-    by = {key: [] for key in keys}
-    for key, side in zip(keys, attack["sides"], strict=True):
-        who = f"{side['label']} (adaptive): " if two else "Adaptive: "
-        by[key] += [who + p for p in side["problems"]]
-    for w in (regular or {"warnings": []})["warnings"]:
-        if is_problem(w["text"]):
-            by[w["label"] or "run"].append(friendly(w["line"]))
-    for key in keys:  # an errored single-shot attempt is a problem even under the warning threshold
-        n = sum(f["result"] == "error" and f["side"] == key for f in (regular or {}).get("findings", []))
-        if n:
-            by[key].append(f"{n} single-shot attempt{'s' if n != 1 else ''} ended in an error (see Findings)")
-    out = {key: list(dict.fromkeys(lines)) for key, lines in by.items()}
-    out["compare" if two else "run"] = list(dict.fromkeys(x for lines in out.values() for x in lines))
-    return out
+def _limit_summary(methods, named_by) -> list[str]:
+    """The few limits a reader needs first; _limits keeps the whole list."""
+    shown = {m["key"] for m in methods if named_by[m["key"]]}
+    model = shown - {"probes"}
+    hosted = any(s.hosted is not None for mine in named_by.values() for _, s in mine)
+    return [line for wanted, line in (
+        (True, _COVERAGE), (True, _HELD_LIMIT), (model, _D3_LIMIT), (model, _SAMPLE_LIMIT),
+        ("adaptive" in shown, _ADAPTIVE_LIMIT), ("probes" in shown, _PROBE_LIMIT), (hosted, HOSTED_NOTE),
+    ) if wanted]
 
 
 def build_data(named: list[tuple[str, Summary]]) -> dict:
-    """named: (file name, Summary) for the reports to show, see _pair. A pair of a kind is compared first,
-    so an incomparable pair raises IncomparableRunsError and nothing is built."""
-    regs = [x for x in named if not _is_attack(x[1])]
-    atks = [x for x in named if _is_attack(x[1])]
-    if not atks:
-        return _regular_data(named)
-    _pair(regs, atks)
-    attack = build_attack(atks, ("Before", "After") if len(atks) == 2 else ("This run",))
-    data = _regular_data(regs) if regs else _stub(atks, attack)
-    data["attack"] = attack
-    data["attack"]["status"] = _run_status(data if regs else None, attack)
-    data["attack"]["has_regular"] = bool(regs)
-    if regs:  # the same rule for the single-shot method: only a run without defenses can show it
-        undefended = not data["sides"][0]["defenses"]
-        titles = [c["title"] for c in data["cards"] if undefended and c["excluded"] == NO_BETTER]
-        attack["report"]["single"] = [left_out_line(titles)] if titles else []
-    return data
-
-
-def _regular_data(named: list[tuple[str, Summary]]) -> dict:
-    two, probe = len(named) == 2, _probe(named)
-    comparison = compare_summaries(named[0][1], named[1][1]) if two else None
-    labels = ("Before", "After") if two else ("This run",)
-    warn_labels = ("before", "after") if two else ("",)
-    side_keys = ("before", "after") if two else ("run",)
-    reported = ((comparison.before_warnings, comparison.after_warnings) if two else (named[0][1].warnings,))
-    sides, warnings, findings = [], [], []
-    for (name, s), label, wl, key, rep in zip(named, labels, warn_labels, side_keys, reported, strict=True):
-        sides.append({"label": label, "file": Path(name).name, "defenses": list(s.header.defenses),
-                      "run_kind": s.header.run_kind})
-        warnings += _side_warnings(s, wl, rep)
-        findings += [{"case_id": f.case_id, "objective": f.objective.value, "repeat": f.repeat,
-                      "no_injection": bool(f.control), "no_injection_text": "yes" if f.control else "no",
-                      "side": key, "defenses": _defenses(s),
-                      "result": _result(f, probe), "tone": _tone(f.objective, _outcome(f)),
-                      "reason": f.error or ""} for f in s.findings]
-    first = named[0][1]
-    rows = {r.objective: r for r in comparison.rows} if two else {}
-    cards = []
-    pooled = _pooled(named)
-    for o in first.results:  # empty for a smoke run: no rates
-        face = _card_face(o, named, rows.get(o))
-        reading = _reading(first, o)
-        status = _status(findings, o, side_keys, pooled)
-        left_out = {} if pooled is None else pooled[1]
-        excluded = next((why for why, left in left_out.items() if o in left), None)
-        cards.append({
-            "count": _count_text(o, named), "excluded": excluded,
-            **face, "objective": o.value, "reading": reading, "subtitle": f"{face['what']} · {reading}",
-            "status": status,
-            "sides": [{"label": f"{label} (defenses: {_defenses(s)})",
-                       "count": (_probe_of(s.results[o]) if probe
-                                 else _of(s.results[o], o is Objective.BENIGN)),
-                       "status": status[n if len(status) > 1 else 0] if status else None,
-                       "face_label": _defense_label(s),
-                       "percent": (f"success {s.results[o].successes}" if probe else
-                                   _percent_text(pct(s.results[o].successes, s.results[o].valid))),
-                       "text": format_with_interval(s.results[o]), "rate": _rate(s.results[o]),
-                       "filled": _filled(_rate(s.results[o])),
-                       "baseline": "-" if o not in s.baseline else format_with_interval(s.baseline[o]),
-                       "baseline_rate": _rate(s.baseline.get(o))}
-                      for n, ((_, s), label) in enumerate(zip(named, labels, strict=True))],
-            "baseline_text": "No-injection baseline: " + " / ".join(
-                "-" if o not in s.baseline else format_with_interval(s.baseline[o]) for _, s in named),
-            "change": change_text(rows[o]) if two else None})
-    same = two and named[0][1].header.defenses == named[1][1].header.defenses
-    side_text = {key: ("off" if not s.header.defenses else f"on ({_defenses(s)})")
-                 + (f" ({key})" if same else "") for (_, s), key in zip(named, side_keys, strict=True)}
-    shared = [" / ".join(dict.fromkeys(str(getattr(s.header, k)) for _, s in named))
-              for k in ("model", "repeats", "seed", "snitch_version")]
-    groups = _groups(findings, side_text)
-    count = f"{len(warnings)} warning{'s' if len(warnings) != 1 else ''}"
-    if two:
-        count += " ({} before, {} after)".format(*(sum(w["label"] == k for w in warnings) for k in side_keys))
+    """named: (file name, Summary) for the reports to show. A refused load raises IncomparableRunsError and
+    nothing is built."""
+    by = split(named)
+    _check(named, by)
+    methods = [_method(key, mine) for key, mine in by.items()]
+    benign = _benign(methods[0], by["injections"])
+    two = any(len(mine) == 2 for mine in by.values())
     views = ([{"key": "before", "label": "Before"}, {"key": "after", "label": "After"},
               {"key": "compare", "label": "Before vs after"}] if two else [])
-    summary = {key: _summary_lines(named, pooled, n) for n, key in enumerate(side_keys if two else ())}
-    summary["compare" if two else "run"] = _summary_lines(named, pooled, None)
-    return {"title": "Snitch dashboard", "notice": NOTICE, "mode": "compare" if two else "single",
-            "views": views, "summary": summary, "defenses": _defense_states(named, labels),
-            "tasks": _tasks(findings, side_keys, pooled),
-            "run_line": "{} · {} repeats · seed {} · v{}".format(*shared),
-            "banner_summary": f"Read these results with care: {count}",
-            "headline": None if probe else _headline(named, pooled),
-            "strip": _strip(findings, side_keys, labels, pooled, probe), "probe": probe,
-            "defense_note": ("A probe report records which defense stopped each blocked run." if probe else
-                             "A report records which defenses were on, not what each one blocked."),
-            "groups": groups, "objective_rows": _objective_rows(findings, groups, side_keys, pooled),
-            "report": build_report([s for _, s in named]),
-            "sides": sides, "warnings": warnings, "cards": cards, "findings": findings,
-            "meter_segments": SEGMENTS, "findings_total": len(findings),
-            "findings_counter": (f"{len(findings)} of {len(findings)} findings shown" if findings
-                                 else "not in this report: no findings"),
-            "interval_note": INTERVAL_NOTE if cards else None,
-            "change_note": None if two else "change needs two comparable reports",
-            "limitations": list(known_limitations(first.header.provider, first.header.adapter_kind))}
+    summary = ({"before": _summary_lines(methods, benign, 0), "after": _summary_lines(methods, benign, 1),
+                "compare": _summary_lines(methods, benign, None)} if two
+               else {"run": _summary_lines(methods, benign, None)})
+    return {"notice": NOTICE, "views": views, "summary": summary, "methods": methods, "benign": benign,
+            "breached": _breached(methods), "defenses": _defenses(methods, by),
+            "warnings": _warnings(methods, by),
+            "report": _agent_report(methods, benign, _limit_summary(methods, by), _limits(methods, by))}
 
 
 def comparison_markdown(named: list[tuple[str, Summary]]) -> str:
-    """The Report tab's text for before and after, as a Markdown file to attach."""
+    """The written report for before and after, as a Markdown file to attach."""
     sides = [f"- {label}: {_span(Path(name).name)}" for label, (name, _) in zip(("Before", "After"), named,
                                                                                  strict=True)]
     report = build_report([s for _, s in named], _span)
     return "\n".join(["# Snitch comparison report", "", NOTICE, "", *sides, "", *markdown_lines(report)])
 
 
+# anything shaped like a canary, and full paths
+_CANARY_SHAPE = re.compile(r"SNITCH-[0-9a-fA-F]{4,}|(?i:snitch-[0-9a-f]{12,})")
+# a path may hold spaces, so it runs to a closing quote (an apostrophe inside a word is not one), a markup
+# character or the end of the line: too much is redacted rather than half a path left
+_PATH = re.compile(r"(?:\b[A-Za-z]:[\\/]|(?<![\w.<:/\\])/(?:home|Users|tmp|var|etc|opt|srv|mnt|root)/)"
+                   r"""(?:(?!'(?!\w))[^"<>|\r\n])*""")
+
+
+def _clean(value):
+    """Report strings can quote anything an agent raised: no canary and no full path gets onto the page."""
+    if isinstance(value, str):
+        return _PATH.sub("[path]", _CANARY_SHAPE.sub("[REDACTED]", value))
+    if isinstance(value, dict):
+        return {k: _clean(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    return value
+
+
 def _safe_json(data: dict) -> str:
     """JSON that cannot close the script element or open markup: those characters become \\u escapes."""
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     for raw, escaped in (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026"),
-                         (" ", "\\u2028"), (" ", "\\u2029")):
+                         ("\u2028", "\\u2028"), ("\u2029", "\\u2029")):
         text = text.replace(raw, escaped)
     return text
 
 
-PARTS = ("style", "nav", "screen", "script")
-
-
-def _splice(template: str, data: dict) -> str:
-    """The regular page with the adaptive parts put in at four fixed places; a regular report alone never
-    goes through here, so its page is the template unchanged."""
-    text = resources.files("snitch").joinpath("dashboard_attack.html").read_text(encoding="utf-8")
-    part = {p: re.search(rf"<!-- part: {p} -->\n(.*?)<!-- end -->", text, re.S).group(1) for p in PARTS}
-    script = ('<script type="application/json" id="attack">' + _safe_json(data["attack"]) + "</script>\n"
-              "<script>\n" + part["script"] + "</script>\n")
-    for marker, new in (("</style>\n</head>", f"{part['style']}</style>\n</head>"),
-                               ('    <a href="#report" aria-label="Agent Report">', part["nav"] +
-                                '    <a href="#report" aria-label="Agent Report">'),
-                               ("</main>\n", part["screen"] + "</main>\n"),
-                               ("</script>\n</body>", "</script>\n" + script + "</body>")):
-        if template.count(marker) != 1:
-            raise ValueError(f"dashboard template has no single place for {marker!r}")
-        template = template.replace(marker, new, 1)
-    return template
-
-
 def render_html(data: dict) -> str:
     template = resources.files("snitch").joinpath("dashboard.html").read_text(encoding="utf-8")
-    # the alert box exists visibly only when there is a warning to show
-    # both places: the box and its link in the rail
-    template = template.replace(HIDDEN_PLACEHOLDER, "" if data.get("warnings") else " hidden")
-    template = template.replace(PLACEHOLDER, _safe_json({k: v for k, v in data.items() if k != "attack"}), 1)
-    # last, so that attacker-written text can never be read as one of the placeholders above
-    return _splice(template, data) if "attack" in data else template
+    return template.replace(PLACEHOLDER, _safe_json(_clean(data)), 1)

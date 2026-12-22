@@ -386,13 +386,13 @@ def test_the_blocked_count_never_includes_a_success_or_an_error():
 
 
 # ---- the names ----
-def test_d4_to_d6_are_named_and_the_model_dashboard_shows_them_as_not_applicable():
+def test_d4_to_d6_are_named_and_the_model_dashboard_shows_them_as_not_tested():
     from snitch import dashboard
     probe_only = {"D4", "D5", "D6"}
     assert probe_only <= narrative._DEFENSES.keys() and probe_only <= dashboard._DEFENSE_TEXT.keys()
-    states = dashboard._defense_states([("a", build_summary([ok("a1")], header()))], ["before"])
-    assert {d["id"]: d["states"][0]["text"] for d in states if d["id"] in probe_only} == {
-        d: "not applicable (model run)" for d in probe_only}
+    cards = dashboard.build_data([("a.json", build_summary([ok("a1")], header()))])["defenses"]["cards"]
+    assert {d["id"]: (d["state"], d["states"]) for d in cards if d["id"] in probe_only} == {
+        d: ("Not tested", []) for d in probe_only}
 
 
 def test_the_probe_narrative_reports_success_and_blocked_apart_for_a_pair():
