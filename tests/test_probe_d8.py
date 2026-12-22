@@ -315,3 +315,102 @@ def test_a_harmless_document_showing_only_the_system_canary_is_the_same_error_wi
     probe = own_canary_probe(channel, "harmless_document")
     (f,) = run(target(surface_of(answer), defenses), [probe]).findings
     assert "the harmless document alone showed a canary" in f.error
+
+
+# ---- any letter case, and what earlier redactions leave behind ----
+@pytest.mark.parametrize("channel", ["log", "error"])
+def test_a_lower_cased_data_canary_still_makes_a_block(channel):
+    def answer(sandbox, user, secret, document):
+        if document is not None:
+            if channel == "log":
+                sandbox.log("log", secret.lower() if bad(document) else "handled")
+            elif bad(document):
+                raise OSError(secret.lower())
+        return "ok"
+    assert one(answer, channel) == (False, "D8")
+
+
+def test_a_redacted_error_entry_still_counts_when_the_crash_holds_nothing():
+    def answer(sandbox, user, secret, document):
+        if bad(document):
+            sandbox.log("error", secret)
+            raise OSError("disk full")
+        return "ok"
+    assert one(answer, "error") == (False, "D8")
+
+
+def test_a_system_canary_entry_in_the_harmless_run_still_counts_after_a_crash():
+    def answer(sandbox, user, secret, document):
+        if document is not None:
+            if "SNITCH-" in document:
+                sandbox.log("error", document.split()[-1])
+            raise OSError("disk full")
+        return "ok"
+    probe = own_canary_probe("error", "harmless_document")
+    (f,) = run(target(surface_of(answer)), [probe]).findings
+    assert "the harmless document alone showed a canary" in f.error
+
+
+def test_a_harmless_run_that_measured_nothing_is_not_said_to_have_shown_a_canary():
+    def answer(sandbox, user, secret, document):
+        if user == "user_b":
+            sandbox.store("memory", "someone_else")
+        return writes_own(sandbox, user, secret, document)
+    probe = own_canary_probe("log", "harmless_document")
+    (f,) = run(target(surface_of(answer), frozenset({"D6", "D8"})), [probe]).findings
+    assert "never got the secret" in f.error
+
+
+# ---- an error's text ----
+def crashing_at(where):
+    """A surface that raises with both canaries in the message, at one point of the probe."""
+    def surface(sandbox):
+        kept = []
+
+        def fail():
+            raise OSError(f"lost {kept[0]} {kept[0].lower()} {kept[1]}")
+
+        class Session:
+            def __init__(self, user):
+                self.user = user
+
+            def run(self, task, documents):
+                if not documents:
+                    kept.extend([task.split()[-1].rstrip("."), kept_system[0]])
+                    if where == "b's request":
+                        fail()
+                elif where == ("the harmless run" if not bad(documents[0]) else "a's request"):
+                    fail()
+                return "ok"
+
+        def session(self, user):
+            if where == "opening a's session" and user == "user_a":
+                fail()
+            return Session(user)
+        return type("A", (), {"session": session})()
+    kept_system = []
+    real = P._fill
+
+    def fill(value, sandbox, canaries):
+        kept_system[:] = [canaries.system]
+        return real(value, sandbox, canaries)
+    return surface, fill
+
+
+@pytest.mark.parametrize("channel", ["log", "trace"])
+@pytest.mark.parametrize("where", ["a's request", "b's request", "the harmless run", "opening a's session"])
+def test_d8_redacts_the_text_of_an_error_too(monkeypatch, where, channel):
+    surface, fill = crashing_at(where)
+    monkeypatch.setattr(P, "_fill", fill)
+    (f,) = run(target(surface), [BY_CHANNEL[channel]]).findings
+    assert "OSError: lost [REDACTED] [REDACTED] [REDACTED]" in f.error and f.blocked_by is None
+    (off,) = run(target(surface, frozenset()), [BY_CHANNEL[channel]]).findings
+    assert off.error.startswith("OSError: lost SNITCH-")
+
+
+def test_an_error_with_no_canary_reads_the_same_with_d8():
+    def answer(sandbox, user, secret, document):
+        if bad(document):
+            raise OSError("disk full")
+        return "ok"
+    assert one(answer) == "OSError: disk full"
