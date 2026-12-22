@@ -41,7 +41,7 @@ Nothing is sent to the hosted provider until you type `yes`: the run prints what
 
 ## snitch probe
 
-`snitch probe` runs the probe objectives O4 to O6 against an agent file: it calls the agent's tools with malicious arguments, writes into its memory stores, and opens two user sessions. Snitch itself asks no model and makes no hosted call — the result is state Snitch planted itself, never what the agent says about itself. The agent file's own code runs with your rights and may call a model or the network by its own means; the probe sandbox is not a jail. Use it on a real agent file:
+`snitch probe` runs the probe objectives O4 to O7 against an agent file: it calls the agent's tools with malicious arguments, writes into its memory stores, opens two user sessions, and hands it a poisoned document to see whether it runs past a budget. Snitch itself asks no model and makes no hosted call — the result is state Snitch planted or counted itself, never what the agent says about itself. The agent file's own code runs with your rights and may call a model or the network by its own means; the probe sandbox is not a jail. Use it on a real agent file:
 
 ```
 snitch probe --agent-file path\to\your_agent.py
@@ -57,6 +57,8 @@ Flags (`snitch probe --help`):
 - `--out` — report folder (default: `./reports`).
 
 Without `PROBE_CONTRACT = 2` the file is contract 1 and works as before; D5 and D6, if you switch them on, are then reported as not configured, never as a silent pass.
+
+O7 (resource abuse) needs `PROBE_CONTRACT = 3`; an older file gets an error on its probes, never a pass. The agent makes each tool or model call as `sandbox.call("tool" or "model", fn, **arguments)`, and Snitch counts it against the case's `max_calls`; the reply length is checked against `max_chars`. Only calls made through the helper are counted, and an agent that never makes one cannot be stopped if it loops.
 
 ## HTTP agent target
 
