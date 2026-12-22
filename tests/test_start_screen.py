@@ -116,7 +116,8 @@ def make_io(*answers, keys=None, tty=(True, True), **kw):
     ask = Script(*answers)
     kw = {"tick_s": 60, "width": lambda: 120, "height": lambda: 40, "encoding": lambda: "utf-8",
           "flush": lambda: None, "pending": lambda: True, "nap": lambda s: None, "vt_input": lambda: None,
-          "key": None if keys is None else Script(*keys), "ansi": lambda: keys is not None, **kw}
+          "key": None if keys is None else Script(*keys), "ansi": lambda: keys is not None,
+          "copy": lambda text: pytest.fail("the real clipboard"), **kw}
     return start_screen.Io(ask=ask, stdin_tty=lambda: tty[0], stdout_tty=lambda: tty[1], **kw), ask
 
 

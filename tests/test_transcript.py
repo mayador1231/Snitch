@@ -1,11 +1,13 @@
 """The one continuous screen (spec 2026-12-14-transcript-design). Fake keys and terminal; no model."""
+import itertools
 import re
+import uuid
 
 import pytest
 
 from snitch import cli, start_screen
 from tests.test_cli import GOOD_FETCH, Targets, clean_env  # noqa: F401
-from tests.test_start_screen import dotenv, drive, hosted, hosted_values, make_io  # noqa: F401
+from tests.test_start_screen import Clock, Script, dotenv, drive, hosted, hosted_values, make_io  # noqa: F401
 
 ENTER, LEAVE, CLEAR = start_screen.ENTER_ALT, start_screen.LEAVE_ALT, start_screen.CLEAR
 ON, OFF = start_screen.MOUSE_ON, start_screen.MOUSE_OFF
@@ -164,8 +166,12 @@ def test_a_cancelled_action_adds_nothing(capsys):
 @pytest.mark.parametrize("sent,key", [
     ("\x1b[A", "up"), ("\x1b[B", "down"), ("\x1b[C", "right"), ("\x1b[D", "left"), ("\x1b[H", "home"),
     ("\x1b[F", "end"), ("\x1b[5~", "pageup"), ("\x1b[6~", "pagedown"), ("\x1b[<64;10;5M", "wheelup"),
-    ("\x1b[<65;10;5M", "wheeldown"), ("\x1b[<68;1;1M", "wheelup"), ("\x1b[<0;10;5M", ""),
-    ("\x1b[<0;10;5m", ""), ("\x1b[<66;1;1M", ""), ("\x1b", "q"), ("\x1bx", "")])
+    ("\x1b[<65;10;5M", "wheeldown"), ("\x1b[<68;1;1M", "wheelup"), ("\x1b[<0;10;5M", "press;10;5"),
+    ("\x1b[<0;10;5m", "release;10;5"), ("\x1b[<32;10;5M", "drag;10;5"),
+    ("\x1b[<48;1;2M", "drag;1;2"), ("\x1b[<16;1;2m", "release;1;2"),  # Ctrl pressed midway
+    ("\x1b[<4;1;1M", ""), ("\x1b[<2;1;1M", ""), ("\x1b[<34;1;1M", ""),  # Shift press, right button
+    ("\x1b[<0;10M", ""), ("\x1b[<0;;5M", ""), ("\x1b[<0;1;1;1M", ""),
+    ("\x1b[<66;1;1M", ""), ("\x1b", "esc"), ("\x1bx", "")])
 def test_the_terminal_sequences_are_read_whole(sent, key):
     left = list(sent)
     assert start_screen._read_key(lambda: left.pop(0), lambda: bool(left)) == key and not left
@@ -265,15 +271,16 @@ def test_a_low_window_keeps_the_running_panel_in_view(capsys, height):
         assert "IN PROGRESS" in text and "Progress:" in text and "Active queue:" in text, text
 
 
-def board_on(height, keys):
+def board_on(height, keys, color=False, **kw):
     """A running screen with keys waiting, drawn on a fake terminal."""
     queued = list(keys)
-    io = make_io(keys=[], height=lambda: height, poll=lambda: queued.pop(0) if queued else "")[0]
+    kw = {"height": lambda: height, "poll": lambda: queued.pop(0) if queued else "", **kw}
+    io = make_io(keys=[], **kw)[0]
     screen = start_screen._Screen(io, GOOD_FETCH, None, None)
     screen._say("\n".join(f"line {n}" for n in range(60)))
     screen.blocks.append(lambda width, rows=list(screen.fresh): rows)
     screen.fresh = []
-    board = start_screen.Board(io, screen, (), color=False, fancy=True, chip="c", chips=[], config=[],
+    board = start_screen.Board(io, screen, (), color=color, fancy=True, chip="c", chips=[], config=[],
                                summary="s", hosted=False)
     live = start_screen.LiveRun(board, 3, "RUN 1 OF 1: UNDEFENDED", (), "Full Run")
     live.refresh()
@@ -338,3 +345,279 @@ def test_an_over_wide_row_is_cut_and_a_fitting_row_is_untouched():
 
 def test_control_characters_are_never_copied():
     assert start_screen._marked("a\x07b\x1bc\rd\te", 80, 0, 80)[1] == "abcde"
+
+
+def press(x, y):
+    return f"press;{x};{y}"
+
+
+def drag(x, y):
+    return f"drag;{x};{y}"
+
+
+def release(x, y):
+    return f"release;{x};{y}"
+
+
+def select(a, b):
+    return [press(*a), drag(*b), release(*b)]
+
+
+def calm():
+    """A keyboard that is found empty before every key, so no press counts as queued too long."""
+    return itertools.cycle([False, True]).__next__
+
+
+def into(copied):
+    return lambda text: copied.append(text) or True
+
+
+def selecting(rows, height=10, width=80, **kw):
+    """A screen showing exactly these rows, read once, with what it copies and its clock."""
+    copied, clock = [], Clock()
+    kw = {"height": lambda: height, "width": lambda: width, "copy": into(copied), "clock": clock, **kw}
+    screen = start_screen._Screen(make_io(keys=[], **kw)[0], GOOD_FETCH, None, None)
+    screen.blocks.append(lambda width: [])
+    screen._say("\n".join(rows))
+    screen._draw([], text=screen.fresh)
+    screen._idle()
+    return screen, copied, clock
+
+
+def feed(screen, *keys):
+    for key in keys:
+        assert screen._swallow(key)
+        screen._repaint()
+
+
+NUMBERED = [f"row {n:02d}" for n in range(40)]
+
+
+@pytest.mark.parametrize("a,b", [((1, 1), (4, 3)), ((4, 3), (1, 1))])
+def test_a_drag_over_three_rows_copies_exactly_what_is_shown(capsys, a, b):
+    copied = []
+    r, _ = session(capsys, [*select(a, b), "q"], pending=calm(), copy=into(copied))
+    first, last = screens(r.out)[0], screens(r.out)[-1]
+    text = "\n".join([first[0].rstrip(), first[1].rstrip(), first[2][:4].rstrip()])
+    assert copied == [text] and "\x1b" not in text and LIT in r.out
+    assert last[-1] == f"Copied {len(text) - 2} characters, 3 lines - Esc clears"
+    assert last[:-1] == first  # the note is on the spare row; no other text moved
+    assert f"\x1b[{TALL};1H" in r.out
+
+
+def test_a_click_copies_nothing_and_changes_nothing(capsys):
+    copied = []
+    r, _ = session(capsys, [press(3, 2), release(3, 2), "q"], pending=calm(), copy=into(copied))
+    assert copied == [] and "Copied" not in r.out and LIT not in r.out
+    assert screens(r.out)[-1] == screens(r.out)[0]
+
+
+def test_a_colour_run_screen_row_is_copied_without_codes_or_padding(capsys):
+    copied = []
+    screen, _ = board_on(100, [], color=True, copy=into(copied))
+    shown = screens(capsys.readouterr().out)[-1]
+    at = next(n for n, x in enumerate(shown) if "IN PROGRESS" in x)
+    screen._idle()
+    feed(screen, *select((1, at + 1), (120, at + 1)))
+    assert copied == [shown[at].rstrip()] and "\x1b" not in copied[0]
+
+
+def test_resting_at_the_bottom_edge_scrolls_and_copies_more_than_a_window():
+    screen, copied, clock = selecting(NUMBERED)
+    screen.io.nap = lambda s: setattr(clock, "t", clock.t + s)
+    screen.io.key = Script(press(1, 3), drag(8, 10), release(8, 10), "x")
+    screen.top = 0
+    screen._repaint()
+    waits = iter([True, True, *[False] * 20])  # the timer has its turn before the release
+    screen.io.pending = lambda: next(waits, True)
+    assert screen._key() == "x"
+    lines = copied[0].split("\n")
+    assert len(lines) > 9 and lines == NUMBERED[2:2 + len(lines)]
+
+
+@pytest.mark.parametrize("start,edge,step", [(3, 10, 1), (8, 1, -1)])
+def test_the_timer_scrolls_both_ways(start, edge, step):
+    screen, copied, clock = selecting(NUMBERED)
+    screen.top = 15
+    screen._repaint()
+    feed(screen, press(1, start), drag(2, edge))
+    screen._idle()
+    assert screen.top == 15  # not before the pointer has rested there
+    for _ in range(5):
+        clock.t += 0.3
+        screen._idle()
+    assert screen.top == 15 + 5 * step
+    feed(screen, release(2, edge))
+    assert len(copied[0].split("\n")) > 5
+    clock.t += 1
+    screen._idle()
+    assert screen.top == 15 + 5 * step  # the button is up: no more scrolling
+
+
+def test_the_top_row_scrolls_only_when_the_pointer_arrives_there():
+    screen, _, clock = selecting(NUMBERED)
+    screen.top = 15
+    screen._repaint()
+    feed(screen, press(1, 1), drag(5, 1))
+    clock.t += 1
+    screen._idle()
+    assert screen.top == 15
+    feed(screen, drag(5, 4), drag(5, 1))  # arrives from below, and leaves before 0.3 s
+    clock.t += 0.2
+    screen._idle()
+    feed(screen, drag(5, 2))
+    clock.t += 1
+    screen._idle()
+    assert screen.top == 15
+    feed(screen, drag(5, 1))
+    clock.t += 0.3
+    screen._idle()
+    assert screen.top == 14
+
+
+def test_new_output_from_a_run_does_not_move_the_text_under_a_selection(capsys):
+    copied = []
+    screen, live = board_on(100, [], copy=into(copied))
+    before = screens(capsys.readouterr().out)[-1]
+    at = next(n for n, x in enumerate(before) if "Active queue" in x)
+    screen._idle()
+    feed(screen, press(1, at + 1))
+    live.objective, live.case = "O1", "a-new-case"
+    live.refresh()
+    feed(screen, drag(120, at + 1), release(120, at + 1))
+    live.refresh()
+    frozen = screens(capsys.readouterr().out)[-1]
+    assert copied == [before[at].rstrip()] and frozen[:-1] == before
+    assert screen._swallow("esc")
+    live.refresh()
+    after = screens(capsys.readouterr().out)[-1]
+    assert "a-new-case" in "\n".join(after) and screen.top is None
+    screen.live = []
+    live.case = "another-case"  # control: with nothing selected the refresh changes the frame
+    live.refresh()
+    assert "another-case" in "\n".join(screens(capsys.readouterr().out)[-1])
+
+
+def test_esc_clears_the_highlight_and_stays_in_the_menu(capsys):
+    r, _ = session(capsys, [*select((1, 1), (5, 1)), "esc", "down", "esc"], pending=calm(), copy=into([]))
+    assert r.code == 0 and "› 2" in "\n".join(screens(r.out)[-1])
+    assert LIT not in r.out.split(CLEAR)[-1]
+
+
+def test_enter_only_clears_the_highlight(capsys):
+    r, _ = session(capsys, [*select((1, 1), (5, 1)), "enter", "q"], pending=calm(), copy=into([]))
+    last = "\n".join(screens(r.out)[-1])
+    assert MENU_TITLE in last and "Which run?" not in r.out and "Copied" not in last
+
+
+def test_any_other_key_clears_and_does_its_work(capsys):
+    r, _ = session(capsys, [*select((1, 1), (5, 1)), "4", "q"], pending=calm(), copy=into([]))
+    last = "\n".join(screens(r.out)[-1])
+    assert "› 4" in last and "Copied" not in last
+
+
+def finished_board(keys, **kw):
+    screen, live = board_on(100, [], **kw)
+    screen.io.key = Script(*keys)
+    return screen, live.board
+
+
+def test_on_a_finished_run_enter_clears_first_and_then_leaves(capsys):
+    copied = []
+    screen, board = finished_board([*select((1, 3), (9, 3)), "enter", "enter"],
+                                   pending=calm(), copy=into(copied))
+    board.wait()
+    assert len(copied) == 1 and screen.io.key.left == []
+
+
+def test_a_drag_begun_before_the_run_ended_still_copies(capsys):
+    copied, flushed = [], []
+    screen, board = finished_board([drag(9, 3), release(9, 3), "enter", "enter"],
+                                   copy=into(copied), flush=lambda: flushed.append(1))
+    screen._idle()
+    feed(screen, press(1, 3))
+    board.wait()
+    assert len(copied) == 1 and flushed == []
+
+
+def test_the_wheel_keeps_the_highlight_on_its_text_and_paging_clears_it(capsys):
+    screen, _, _ = selecting(NUMBERED)
+    feed(screen, *select((1, 5), (6, 5)))
+    before = screens(capsys.readouterr().out)[-1]
+    feed(screen, "wheelup")
+    out = capsys.readouterr().out
+    assert screen.mark and f"{LIT}row 35{UNLIT}" in out
+    assert screens(out)[-1] != before
+    feed(screen, "pageup")
+    out = capsys.readouterr().out
+    assert screen.mark is None and LIT not in out and screens(out)[-1][0] < before[0]
+
+
+def test_a_resize_and_a_question_clear_the_highlight():
+    size = [10]
+    screen, _, _ = selecting(NUMBERED, height=10)
+    screen.io.height = lambda: size[0]
+    feed(screen, *select((1, 2), (5, 2)))
+    size[0] = 12
+    screen._draw([], text=screen.fresh)
+    assert screen.mark is None
+    feed_after_idle(screen, *select((1, 2), (5, 2)))
+    screen.status = start_screen.Status(["a"] * 7, "", True, True)
+    screen.io.ask = lambda prompt: ""
+    screen._ask("? ")
+    assert screen.mark is None
+
+
+def feed_after_idle(screen, *keys):
+    screen._idle()
+    feed(screen, *keys)
+
+
+def test_a_question_on_the_run_screen_and_ctrl_c_clear_the_highlight():
+    screen, live = board_on(100, [], copy=into([]))
+    feed_after_idle(screen, *select((1, 3), (9, 3)))
+    live.board.io.key = Script("y")
+    assert live.board.ask("save?") and screen.mark is None
+    feed_after_idle(screen, *select((1, 3), (9, 3)))
+    live.control.stop.set()
+    ticks = iter([False, True])
+    live._halt.wait = lambda s: next(ticks)
+    live._ticker()
+    assert screen.mark is None
+
+
+def test_a_press_queued_before_the_frame_was_read_is_ignored():
+    screen, copied, _ = selecting(NUMBERED)
+    screen._draw([], text=screen.fresh)  # nobody has looked for input since
+    feed(screen, *select((1, 2), (5, 2)))
+    assert screen.mark is None and copied == []
+    feed_after_idle(screen, *select((1, 2), (5, 2)))
+    assert screen.mark and len(copied) == 1
+
+
+def test_a_clipboard_that_cannot_be_written_is_said_in_one_line(capsys):
+    r, _ = session(capsys, [*select((1, 1), (5, 1)), "down", "q"], pending=calm(), copy=lambda text: False)
+    assert "Could not copy: the clipboard is not available" in r.out and r.code == 0
+    assert "Traceback" not in r.out + r.err and "› 2" in "\n".join(screens(r.out)[-1])
+
+
+def everything(screen):
+    feed_after_idle(screen, *select((1, 1), (120, 100)))
+
+
+@pytest.mark.parametrize("hidden", [True, False])  # False: the control, so this test can fail
+def test_a_masked_key_never_reaches_the_clipboard(hidden):
+    key = "key-" + uuid.uuid4().hex
+    keys = [key] if hidden else []
+    screen, copied, _ = selecting([], height=100, width=120)
+    screen._say(f"said {key}", keys)
+    screen._draw([], text=screen.fresh)
+    everything(screen)
+    run, live = board_on(100, [], copy=into(copied))
+    live.board.keys = keys
+    live.board.note(f"noted {key}")
+    live.refresh()
+    everything(run)
+    assert len(copied) == 2
+    for text, word in zip(copied, ("said", "noted"), strict=True):
+        assert f"{word} {'(hidden)' if hidden else key}" in text and (key in text) is not hidden
