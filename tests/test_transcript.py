@@ -1,7 +1,11 @@
 """The one continuous screen (spec 2026-12-14-transcript-design). Fake keys and terminal; no model."""
 import itertools
+import os
 import re
+import subprocess
+import sys
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -621,3 +625,38 @@ def test_a_masked_key_never_reaches_the_clipboard(hidden):
     assert len(copied) == 2
     for text, word in zip(copied, ("said", "noted"), strict=True):
         assert f"{word} {'(hidden)' if hidden else key}" in text and (key in text) is not hidden
+
+
+# Run in its own process: it moves to a new, private window station, which has a clipboard of its own.
+# The user's clipboard is never opened; without a station of its own the script stops first.
+PRIVATE_CLIPBOARD = r"""
+import ctypes, sys
+from ctypes import wintypes as w
+from snitch import start_screen
+u, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+u.CreateWindowStationW.restype = w.HANDLE
+u.CreateWindowStationW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID]
+u.SetProcessWindowStation.argtypes = [w.HANDLE]
+station = u.CreateWindowStationW(None, 0, 0x37F, None)
+if not station or not u.SetProcessWindowStation(station):
+    sys.exit(3)
+text = "\u05e9\u05b8\u05dc \u2502 \u6f22 \U0001f600\nx"
+assert start_screen._to_clipboard("first") and start_screen._to_clipboard(text)
+u.OpenClipboard.argtypes = [w.HWND]
+u.GetClipboardData.argtypes, u.GetClipboardData.restype = [w.UINT], w.HANDLE
+k.GlobalLock.argtypes, k.GlobalLock.restype = [w.HGLOBAL], w.LPVOID
+assert u.OpenClipboard(None)
+got = ctypes.wstring_at(k.GlobalLock(u.GetClipboardData(13)))
+u.CloseClipboard()
+assert got == text.replace("\n", "\r\n"), ascii(got)
+"""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the Windows clipboard")
+def test_the_windows_clipboard_gets_the_text_whole():
+    env = {**os.environ, "PYTHONPATH": str(Path(start_screen.__file__).parents[1])}
+    r = subprocess.run([sys.executable, "-c", PRIVATE_CLIPBOARD], env=env, capture_output=True, text=True,
+                       timeout=60)
+    if r.returncode == 3:
+        pytest.skip("no private window station: the user's clipboard is not a test")
+    assert r.returncode == 0, r.stderr

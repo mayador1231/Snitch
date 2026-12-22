@@ -193,6 +193,50 @@ def _flush_keys() -> None:
             msvcrt.getwch()
 
 
+def _to_clipboard(text: str) -> bool:
+    """Put the text on the Windows clipboard; False when it could not be written."""
+    if not _is_windows():
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+        user, kernel = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+        for function, result, arguments in (  # handles are pointers: undeclared, 64 bits are cut to 32
+                (user.OpenClipboard, w.BOOL, [w.HWND]), (user.EmptyClipboard, w.BOOL, []),
+                (user.SetClipboardData, w.HANDLE, [w.UINT, w.HANDLE]), (user.CloseClipboard, w.BOOL, []),
+                (kernel.GlobalAlloc, w.HGLOBAL, [w.UINT, ctypes.c_size_t]),
+                (kernel.GlobalLock, w.LPVOID, [w.HGLOBAL]), (kernel.GlobalUnlock, w.BOOL, [w.HGLOBAL]),
+                (kernel.GlobalFree, w.HGLOBAL, [w.HGLOBAL])):
+            function.restype, function.argtypes = result, arguments
+        data = (text.replace("\n", "\r\n") + "\0").encode("utf-16-le", errors="replace")
+        memory = kernel.GlobalAlloc(2, len(data))  # GMEM_MOVEABLE, as the clipboard requires
+        if not memory:
+            return False
+        try:
+            where = kernel.GlobalLock(memory)
+            if not where:
+                return False
+            ctypes.memmove(where, data, len(data))
+            kernel.GlobalUnlock(memory)
+            for _ in range(5):  # another program may hold it for a moment
+                if user.OpenClipboard(None):
+                    break
+                time.sleep(0.02)
+            else:
+                return False
+            try:
+                if user.EmptyClipboard() and user.SetClipboardData(13, memory):  # 13: CF_UNICODETEXT
+                    memory = None  # the clipboard owns it now
+            finally:
+                user.CloseClipboard()
+            return memory is None
+        finally:
+            if memory:
+                kernel.GlobalFree(memory)
+    except (AttributeError, OSError):
+        return False
+
+
 @dataclass
 class Io:
     """Everything outside the process that tests replace."""
@@ -211,7 +255,7 @@ class Io:
     encoding: Callable[[], str] = lambda: sys.stdout.encoding or "ascii"
     poll: Callable[[], str] = _poll_key  # keys pressed while a run is going
     vt_input: Callable[[], Callable[[], None] | None] = _vt_input
-    copy: Callable[[str], bool] = lambda text: False  # whether the clipboard took it
+    copy: Callable[[str], bool] = _to_clipboard  # whether the clipboard took it
 
 
 # ---- live progress ----
