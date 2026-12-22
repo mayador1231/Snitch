@@ -4,7 +4,7 @@ from snitch.models import Finding
 from tests.dashboard_helpers import O4, O5, O6, probe, run_of
 from tests.rep_helpers import BEN, O1, O2, O3, err, verdict
 from tests.test_compare_output import many
-from tests.test_dashboard import data_of, method, obj, summary
+from tests.test_dashboard import data_of, method, obj, probes_pair, summary
 
 ON = ("D1", "D2", "D3")
 
@@ -191,3 +191,33 @@ def test_ordinary_tasks_carry_the_runs_that_worked_and_the_runs_that_count():
     assert [(s["worked"], s["valid"]) for s in side] == [(2, 2), (1, 2)]
     errored = data_of(summary([*many("t", BEN, 1, 2), err("t", BEN)]))["benign"]["sides"][0]
     assert (errored["worked"], errored["valid"]) == (1, 2)  # an error is not a failed run
+
+
+# ---- found by the review ----
+def test_a_smoke_run_gives_no_case_a_status():
+    control = Finding("a", O1, verdict(O1, False, "x"), control=True)
+    d = data_of(summary([*many("a", O1, 1, 1), *many("b", O3, 0, 1), control], run_kind="smoke"))
+    rows = method(d, "injections")["table"]["rows"]
+    assert [r["views"]["run"]["words"] for r in rows if r["track"] == "attack"] == [["NOT MEASURABLE"]] * 2
+    real = method(data_of(summary(many("a", O1, 1, 1))), "injections")["table"]["rows"]
+    assert real[0]["views"]["run"]["words"] == ["BREACHED"]
+
+
+def test_a_defense_on_only_before_is_not_said_to_be_off_in_both_runs():
+    def said(before, after):
+        pair = [summary(many("a", O1, 1, 2), defenses=d) for d in (before, after)]
+        return data_of(*pair)["defenses"]["views"]["compare"]["summary"][0]
+    assert said(("D1",), ()) == "Model defenses on before: D1; after: none."
+    assert said((), ()) == "No model defense was on in either run."
+
+
+def test_a_probe_defense_counts_only_the_blocks_on_its_own_objective():
+    cards = {c["id"]: c for c in data_of(*probes_pair())["defenses"]["cards"]}
+    assert cards["D6"]["views"]["after"]["blocked"] == "1 run"  # D6 also blocked an O5 run
+
+
+def test_a_task_in_one_report_only_says_so():
+    a = summary([*many("a", O1, 0, 1), *many("t", BEN, 1, 1), *many("u", BEN, 1, 1)])
+    b = summary([*many("a", O1, 0, 1), *many("t", BEN, 1, 1)])
+    tasks = {t["case_id"]: t["sides"] for t in data_of(a, b)["benign"]["tasks"]}
+    assert tasks["u"][1]["reason"] == "not in this report" and tasks["u"][0]["reason"] == ""

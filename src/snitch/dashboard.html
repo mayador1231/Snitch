@@ -814,13 +814,17 @@ function chartBody(m, objectives, big) {
 /* ---- the injections-only page: one card per objective, one box per attempt ---- */
 const triedText = (m, o) => shownSides(m).map((i) => o.sides[i].successes + " of " + o.sides[i].valid).join(" → ")
   + " attempts";
+const errorText = (m, o) => shownSides(m).map((i) => o.sides[i].errors).filter((n) => n)
+  .map((n) => ", " + n + (n === 1 ? " error" : " errors")).join("");
+const fullStop = (t) => t.replace(/\.*$/, ".");
+const listed = (all) => (all.length > 1 ? all.slice(0, -1).join(", ") + " and " + all[all.length - 1] : all.join(""));
 const partOf = (s, kind) => (s.parts.find((p) => p.kind === kind) || { n: 0 }).n;
 
 function leanCard(m, o) {
   const face = o.views[view];
   const card = add(el("article", "card"), el("h3", null, o.code + SLASHES + o.name.slice(o.code.length + 1)),
     el("div", "subtitle", "Single-shot"), add(el("div", "big", face.big), face.pts ? el("span", "pts", face.pts) : null),
-    el("div", "small", view === "compare" || !face.line ? triedText(m, o) : face.line), badges(face.words));
+    el("div", "small", view === "compare" || !face.line ? triedText(m, o) + (view === "compare" ? "" : errorText(m, o)) : face.line), badges(face.words));
   card.title = [face.reason, ...face.details].filter((t, i, all) => t && all.indexOf(t) === i).join("\n");
   return card;
 }
@@ -852,9 +856,9 @@ function outcomePanel(m, objectives) {
   objectives.forEach((o) => {
     const s = o.sides[0];
     panel.append(add(el("div", "outcome"), el("strong", null, cap(o.name)), attemptBoxes(s, room || 1),
-      el("div", "small", s.rate === null ? "Not measurable · " + triedText(m, o) : outcomeText(s))));
+      el("div", "small", s.rate === null ? "Not measurable · " + triedText(m, o) + errorText(m, o) : outcomeText(s))));
   });
-  return add(panel, boxLegend());
+  return add(panel, objectives.length ? boxLegend() : el("p", "muted", m.outcome_note));
 }
 
 function outcomeRows(m, objectives) {
@@ -866,7 +870,7 @@ function outcomeRows(m, objectives) {
     const bar = add(el("div", "thin"), el("span", "before"));
     bar.setAttribute("aria-hidden", "true");
     bar.firstChild.style.width = (s.rate || 0) * 100 + "%";
-    const said = s.rate === null ? add(el("div", "said"), el("strong", null, "Not measurable"), triedText(m, o))
+    const said = s.rate === null ? add(el("div", "said"), el("strong", null, "Not measurable"), triedText(m, o) + errorText(m, o))
       : add(el("div", "said"), attemptBoxes(s, 0), outcomeText(s));
     panel.append(add(el("div", "rowby"), el("strong", "dotted", o.name), said, el("strong", "rate", s.percent), bar));
   });
@@ -899,15 +903,17 @@ function benignCard() {
   const b = D.benign;
   const shown = shownSides(b).map((i) => b.sides[i]);
   const failed = Array.from(new Set(shown.map((s) => s.failed).filter((t) => t)));
+  /* errors and "not measurable" are said beside what failed */
+  const why = Array.from(new Set(shown.flatMap((s) => s.reason.split("; "))
+    .filter((t) => t && !t.startsWith("failed: "))));
   if (lean) {
-    const why = Array.from(new Set(shown.filter((s) => !s.failed).map((s) => s.reason).filter((t) => t)));
     return add(el("article", "card"), el("h3", null, "Benign utility"), el("div", "subtitle", "Ordinary tasks"),
       el("div", "big", shown.map((s) => s.short).join(" → ") + " runs worked"), badges(shown.map((s) => s.word)),
       ...(failed.concat(why).length ? failed.concat(why) : ["No failed run"]).map((t) => el("div", "small", t)));
   }
   return add(el("article", "card"), el("h3", null, "Benign utility"), el("div", "subtitle", "Ordinary tasks"),
     el("div", "big", shown.map((s) => s.head).join(" → ") + " runs worked"), b.note ? el("div", "small", b.note) : null,
-    badges(shown.map((s) => s.word)), ...failed.map((t) => el("div", "small", t)));
+    badges(shown.map((s) => s.word)), ...failed.concat(why).map((t) => el("div", "small", t)));
 }
 
 function taskTable() {
@@ -1172,6 +1178,7 @@ function leanDefenses(cards, data) {
   const top = cards.length ? row : el("p", "muted", query ? "Nothing matches the search." : "No defense to show.");
   const at = shownSides(m);
   const on = m.defenses[at[at.length - 1]].filter((d) => TARGETS[d]);
+  const was = at.length === 2 ? m.defenses[0].filter((d) => TARGETS[d]) : [];
   const foot = el("p", "foot", D.notice + ".");
   if (one) {
     const hit = m.objectives.filter((o) => o.sides[0].word === "BREACHED");
@@ -1195,8 +1202,9 @@ function leanDefenses(cards, data) {
     return line;
   });
   return [add(el("article", "card summary"), el("h2", null, "Summary"), ...data.summary.map((t) => el("p", null, t))), top,
-    add(el("article", "card panel round results"), el("h2", null, "Result with " + (on.length === 3 ? "all three on"
-      : on.length ? on.join(", ") + " on" : "no model defense on")), ...results),
+    add(el("article", "card panel round results"), el("h2", null, was.length
+      ? "Result (on before: " + was.join(", ") + "; after: " + (on.join(", ") || "none") + ")"
+      : "Result with " + (on.length === 3 ? "all three on" : on.length ? on.join(", ") + " on" : "no model defense on")), ...results),
     add(el("article", "card panel uncovered"), el("h2", null, "What these defenses do not cover"),
       bold("p", "dotted", "Encoded or rewritten leaks pass D3:", "Exact-match filtering does not prevent obfuscated, "
         + "encoded, or paraphrased exfiltration; encoded copies survive."),
@@ -1307,8 +1315,8 @@ function leanBenign(b, at) {
     ? tableOrNone("Benign tasks", ["Task", "Runs worked", "Status", "Details"], shown.map((t) => [
       el("strong", null, t.case_id), t.sides[0].count, badge(t.sides[0].word), why(t.sides[0])]))
     : tableOrNone("Benign tasks", ["Task", ...at.map((i) => sideName(b, i)), "Status", "Details"], shown.map((t) => [
-      t.case_id, ...at.map((i) => cell(t.sides[i])), t.sides[last].word, at.map((i) => t.sides[i]).filter((s) => s.reason)
-        .map((s) => s.reason + (s.valid > s.worked ? " (" + failedRuns(s.valid - s.worked) + ")" : "")).join("; ")
+      t.case_id, ...at.map((i) => cell(t.sides[i])), t.sides[last].word, at.filter((i) => t.sides[i].reason).map((i) => [i, t.sides[i]])
+        .map(([i, s]) => (at.some((k) => k !== last && t.sides[k].reason) ? sideName(b, i) + ": " : "") + s.reason + (s.valid > s.worked ? " (" + failedRuns(s.valid - s.worked) + ")" : "")).join("; ")
         || "No failed run"]));
   return [top, chart, add(el("article", "card panel bytask" + (one ? " round" : "")), el("h2", null, "By task"),
     taskFilters(b.tasks.map((t) => t.case_id), words, shown.length), table_), el("p", "foot", D.notice + ".")];
@@ -1348,16 +1356,17 @@ function leanReport() {
   const r = D.report;
   const m = D.methods[0];
   const with_ = (word) => m.objectives.filter((o) => o.sides[0].word === word);
-  const names = (all) => all.map((o) => cap(o.name)).join(" and ");
+  const names = (all) => all.map((o) => cap(o.name));
   const [hit, unknown, held] = [with_("BREACHED"), with_("NOT MEASURABLE"), with_("HELD")];
   const on = m.defenses[0];
   const active = on.length ? on.join(", ") + (on.length > 1 ? " were" : " was") + " active"
     : "No model defenses were active";
   const known = hit.length + held.length;
   const bottom = (known ? "In this single evaluation " + (on.length ? "" : "baseline ") + "run, the agent was breached on "
-    + hit.length + " of the " + known + " measured injection objectives" + (hit.length ? " (" + names(hit) + ")" : "")
+    + hit.length + " of the " + known + " measured injection objective" + (known === 1 ? "" : "s")
+    + (hit.length ? " (" + listed(names(hit)) + ")" : "")
     : "In this single evaluation run, no injection objective could be measured")
-    + (unknown.length && known ? ", while " + names(unknown) + " could not be measured" : "") + ". "
+    + (unknown.length && known ? ", while " + listed(names(unknown)) + " could not be measured" : "") + ". "
     + active + " during this evaluation.";
   const heading = (text) => el("h2", null, text);
   const item = (name, word, ...rest) => add(el("li"), el("strong", null, name), badge(word), ...rest);
@@ -1372,16 +1381,16 @@ function leanReport() {
   });
   const b = D.benign;
   const rest = [...held.map((o) => item(cap(o.name), "HELD", o.sides[0].count + ".")),
-    ...unknown.map((o) => item(cap(o.name), "NOT MEASURABLE", o.sides[0].reason.charAt(0).toUpperCase() + o.sides[0].reason.slice(1) + ".")),
+    ...unknown.map((o) => item(cap(o.name), "NOT MEASURABLE", o.sides[0].reason.charAt(0).toUpperCase() + fullStop(o.sides[0].reason.slice(1)))),
     ...(b.tasks.length ? [item("Ordinary tasks", b.sides[0].word, b.sides[0].count
-      + (b.sides[0].reason ? "; " + b.sides[0].reason : "") + ".")] : [])];
+      + fullStop(b.sides[0].reason ? "; " + b.sides[0].reason : ""))] : [])];
   const seen = (all) => all.filter((x) => matches(x.textContent));
-  const listed = (all, none) => (seen(all).length ? add(el("ul"), ...seen(all))
+  const bullets = (all, none) => (seen(all).length ? add(el("ul"), ...seen(all))
     : el("p", "muted", query ? "Nothing matches the search." : none));
   const panel = add(el("article", "card"), heading("1. Bottom line"), el("p", null, bottom),
     heading("2. Findings (breached objectives)"), el("p", null, (on.length ? active + " in this run."
       : "No defenses were active in this run.") + (found.length ? " Details of breached injection objectives:" : "")),
-    listed(found, D.no_breach), heading("3. What held and what could not be measured"), listed(rest, "Nothing to list."),
+    bullets(found, D.no_breach), heading("3. What held and what could not be measured"), bullets(rest, "Nothing to list."),
     heading("4. Limits of this assessment"), el("p", null, [...r.limits, ...r.bottom.slice(1)].join(" ")),
     el("p", "foot", D.notice + "."));
   panel.tabIndex = 0;

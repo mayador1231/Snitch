@@ -369,7 +369,7 @@ def _case_row(method: str, by: dict, words: list[str], labels, at: list[int]) ->
             "reason": each("reason", lambda label, text: f"{label}: {text}")}
 
 
-def _table(method: str, summaries, labels, objectives) -> dict:
+def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
     """The findings of a method: one row per case, or per chain and side. Never an attempt's text."""
     verdicts = {o["name"]: [s["word"] for s in o["sides"]] for o in objectives}
     rows = []
@@ -378,7 +378,7 @@ def _table(method: str, summaries, labels, objectives) -> dict:
             for c in (chain(c, s.header.attack_budget) for c in s.attack["chains"]):
                 name = _OBJECTIVES[Objective[c["objective"]]][0]
                 word = {"succeeded": "BREACHED", "did not succeed": "HELD"}.get(c["outcome"], "ERROR")
-                if word != "ERROR" and verdicts.get(name, [""] * 2)[n] == "NOT MEASURABLE":
+                if word != "ERROR" and (smoke or verdicts.get(name, [""] * 2)[n] == "NOT MEASURABLE"):
                     word = "NOT MEASURABLE"
                 errors = "; ".join(dict.fromkeys(c["errors"]))
                 rows.append({"objective": name, "side": n,
@@ -389,7 +389,7 @@ def _table(method: str, summaries, labels, objectives) -> dict:
     for (o, case_id, control), by in _case_sides(method, summaries).items():
         name = _OBJECTIVES[o][0]
         verdict = verdicts.get(name)
-        words = [_case_word(by.get(n), control, bool(verdict) and verdict[n] == "NOT MEASURABLE")
+        words = [_case_word(by.get(n), control, smoke or bool(verdict) and verdict[n] == "NOT MEASURABLE")
                  for n in range(len(summaries))]
         rows.append({"objective": name, "case": case_id, "track": "no injection" if control else "attack",
                      "views": {v: _case_row(method, by, words, labels, _at(labels, v))
@@ -456,7 +456,7 @@ def _method(key: str, named) -> dict:
             "run_line": _run_line(summaries, named, key) if named else "",
             "k": summaries[0].header.attack_budget if key == "adaptive" and named else 0,
             "side_titles": _side_titles(labels, on),
-            "objectives": objectives, "table": _table(key, summaries, labels, objectives),
+            "objectives": objectives, "table": _table(key, summaries, labels, objectives, smoke),
             "outcome_note": SMOKE_SENTENCE if smoke else ""}
 
 
@@ -506,6 +506,10 @@ def _benign(method: dict, named) -> dict:
         _benign_side([f for f in run if f.case_id == case_id], label, smoke)
         for run, label in zip(runs, labels, strict=True)]}
         for case_id in dict.fromkeys(f.case_id for run in runs for f in run)]
+    for t in tasks:
+        for run, side in zip(runs, t["sides"], strict=True):
+            if not any(f.case_id == t["case_id"] for f in run):
+                side["reason"] = "not in this report"
     sides = [_benign_side(run, label, smoke) for run, label in zip(runs, labels, strict=True)]
     # "run" only with a task to show: a regular report without one says nothing about ordinary tasks
     return {"run": bool(tasks), "labels": labels, "note": method["note"], "tasks": tasks, "sides": sides}
@@ -861,7 +865,10 @@ def _defense_view(cards, methods, view: str) -> dict:
         at = _at(m["labels"], view)
         on = m["defenses"][at[-1]]
         ids = ", ".join(on)
-        if not on:
+        was = m["defenses"][at[0]]
+        if not on and was:
+            lines.append(f"Model defenses on before: {', '.join(was)}; after: none.")
+        elif not on:
             lines.append("No model defense was on in this run." if len(at) == 1 else
                          "No model defense was on in either run.")
         else:
