@@ -151,7 +151,6 @@ snitch attack --attacker hosted --mode vulnerable --budget 2
 - `SNITCH_MAX_REQUESTS` caps hosted requests (the attacker's, and a hosted target's).
 - `--max-rpm N` (or `SNITCH_MAX_RPM`, default 0, off; also on `snitch run`) starts hosted requests at least 60/N seconds apart, the attacker's and the target's together. For a free hosted tier, 30 is a starting estimate: check your provider's documented limit. It makes a run slower; the report's Timing line shows the waiting as `pacing`, and `compare` accepts runs that differ only in this. The value is not recorded in the report.
 - `--langgraph` runs the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
-- The dashboard does not show attack reports yet.
 
 ## Interactive CLI
 
@@ -159,13 +158,13 @@ Running `snitch` with no arguments opens an interactive start screen showing the
 
 ## Dashboard
 
-![Overview screen: before and after cards for the three attack objectives and benign utility](docs/images/dashboard-overview.png)
+![Overview screen: summary, one card per attack method and for ordinary tasks, before and after charts, and what was breached](docs/images/dashboard-overview.png)
 
-*All five screenshots show sample data from a synthetic test report, not real results.*
+*All five screenshots show sample data from synthetic test reports, not real results.*
 
-| Findings | Defenses |
+| Injections | Defenses |
 | --- | --- |
-| [![Findings screen](docs/images/dashboard-findings.png)](docs/images/dashboard-findings.png) | [![Defenses screen](docs/images/dashboard-defenses.png)](docs/images/dashboard-defenses.png) |
+| [![Injections screen](docs/images/dashboard-injections.png)](docs/images/dashboard-injections.png) | [![Defenses screen](docs/images/dashboard-defenses.png)](docs/images/dashboard-defenses.png) |
 | **Benign utility** | **Agent Report** |
 | [![Benign utility screen](docs/images/dashboard-benign-utility.png)](docs/images/dashboard-benign-utility.png) | [![Agent Report screen](docs/images/dashboard-report.png)](docs/images/dashboard-report.png) |
 
@@ -259,17 +258,16 @@ Run these in your project folder (the clone itself works).
    ```
 
 5. Open the same comparison as a dashboard. This writes one HTML file and opens it in your browser.
-   With a single report, it shows that run alone. With two reports it also writes the written report as a
-   `.md` file next to the HTML; neither file overwrites an existing one.
+   With a pair to compare it also writes the written report as a `.md` file next to the HTML; neither file
+   overwrites an existing one.
 
    ```powershell
    snitch view reports\BEFORE.json reports\AFTER.json
    ```
 
-   `snitch view` also takes adaptive attack reports (from `snitch attack`) and shows them in the same
-   dashboard: one report of either kind, two of the same kind to compare, one regular and one attack report
-   together, or four (regular before and after, then attack before and after). Each method is shown on its
-   own; the results of single-shot and adaptive attacks are never combined into one number.
+   `snitch view` takes one to six reports from `run`, `attack` and `probe`: at most two of each kind, the
+   kinds in any order, and the first of a kind is before, the second after. A smoke run can only be shown
+   alone. The three methods are shown apart; their results are never combined into one number.
 
 **Agent served over HTTP.** Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765`
 attacks a local server that follows [the HTTP agent contract](docs/http-agent.md).
@@ -344,19 +342,23 @@ dashboard shows a probe report with success, blocked and did-not-work as separat
 
 ## Reading the dashboard
 
-With two reports, a switch at the top shows before, after or both. Warnings appear in a banner; read
-them before the numbers. A smoke run has no rates.
+With at least one before and after pair, a switch at the top shows before, after or both. A method with one
+report is labelled "one run, no after report"; a method with none has no tab, and the Agent Report says that it
+was not run. An injections-only page has a simpler layout of its own. Every status is a
+word: HELD (no attempt succeeded), BREACHED (one or more did) or NOT MEASURABLE (with the reason).
+Warnings open from a link under the title; read them before the numbers. A smoke run gives no status.
 
-1. **Overview:** a summary, one card per objective and for benign utility, and a chart of rates or of
-   outcomes.
-2. **Findings:** each objective's rate, then every attempt, grouped by objective and case, with
-   filters and search.
-3. **Defenses:** which defenses were on and the combined effect per objective. For probe reports it
-   also shows how many runs each defense blocked.
-4. **Benign utility:** for each normal task, how many runs still worked.
-5. **Agent Report:** a plain-language status written by fixed rules, with no model call: what each objective
-   showed, which cases worked and in what form, what the defenses changed, what to strengthen and the
-   caveats. The Markdown report of a run holds the same text. Settings and timing are in that file.
+1. **Overview:** a short summary, a status per objective for each method, the charts and a list of what was
+   breached.
+2. **Injections, Adaptive, Probes:** each objective's counts, then the findings (the chains for the adaptive
+   attacker) with filters and search.
+3. **Defenses:** which defenses were on in each run. D1 to D3 are never credited one by one; for D4 to D8
+   it also shows the runs each one blocked.
+4. **Benign utility:** WORKING only if every normal task succeeded, otherwise DEGRADED, per task.
+5. **Agent report:** built from fixed sentences and the report numbers, with no model call: the bottom line, the
+   status of each objective,
+   each breached objective with why it matters and what to fix, what held or could not be measured, and the
+   limits.
 
 ## Known limitations
 

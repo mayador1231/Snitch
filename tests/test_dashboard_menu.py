@@ -42,7 +42,7 @@ def test_two_runs_latest_pair_opens_the_before_after_dashboard(tmp_path, capsys,
     r = drive(capsys, *TWO_LATEST, "q")
     assert viewed(r.out) == (before.name, after.name)
     (page,) = views(tmp_path)
-    assert '"mode":"compare"' in page.read_text(encoding="utf-8")
+    assert '"label":"Before vs after"' in page.read_text(encoding="utf-8")
 
 
 def test_two_runs_pick_two_takes_before_then_after(tmp_path, capsys, monkeypatch):

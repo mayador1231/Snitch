@@ -261,12 +261,11 @@ def test_a_report_with_d8_round_trips_compares_and_lists_d8_on_the_dashboard(tmp
     row = {r.objective: r for r in compare_summaries(off, back).rows}[O8]
     assert (row.before.successes, row.after.successes, row.after.blocked, row.measurable) == (3, 0, 3, True)
     data = dashboard.build_data([("a.json", off), ("b.json", back)])
-    (d8,) = [d for d in data["defenses"] if d["id"] == "D8"]
-    assert d8["name"] == "Infrastructure redaction"
-    assert [(x["text"], x["detail"]) for x in d8["states"]] == [("OFF", ""), ("ON", "blocked 3 runs")]
-    said = " ".join(x for section in data["report"] for g in section["groups"] for x in g["lines"])
-    assert "D8 infrastructure redaction blocked 3 runs" in said and "exact copies" in said
-    assert "no defense covers" not in said
+    (d8,) = [d for d in data["defenses"]["cards"] if d["id"] == "D8"]
+    assert (d8["name"], d8["state"]) == ("Infrastructure redaction", "Tested")
+    assert [x["text"] for x in d8["states"]] == ["OFF", "ON"]
+    assert dict(d8["values"])["Blocked by D8"] == "3"
+    assert "exact copies" in " ".join(data["report"]["limits"] + data["report"]["all_limits"]).lower()
 
 
 def test_snitch_run_refuses_d8(capsys):

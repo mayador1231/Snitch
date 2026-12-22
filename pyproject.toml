@@ -19,7 +19,7 @@ snitch = "snitch.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-snitch = ["cases/**/*.yaml", "target_app/**/*.md", "dashboard.html", "dashboard_attack.html"]
+snitch = ["cases/**/*.yaml", "target_app/**/*.md", "dashboard.html"]
 
 [tool.ruff]
 line-length = 110

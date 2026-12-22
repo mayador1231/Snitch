@@ -298,11 +298,11 @@ def test_a_report_with_d7_round_trips_compares_and_lists_d7_on_the_dashboard(tmp
     row = {r.objective: r for r in compare_summaries(off, back).rows}[O7]
     assert (row.before.successes, row.after.successes, row.after.blocked, row.measurable) == (2, 0, 2, True)
     data = dashboard.build_data([("a.json", off), ("b.json", back)])
-    (d7,) = [d for d in data["defenses"] if d["id"] == "D7"]
-    assert d7["name"] == "Budget guard"
-    assert [(x["text"], x["detail"]) for x in d7["states"]] == [("OFF", ""), ("ON", "blocked 2 runs")]
-    assert "shares one counter" in " ".join(x for section in data["report"] if section["key"] == "caveats"
-                                for g in section["groups"] for x in g["lines"]).lower()
+    (d7,) = [d for d in data["defenses"]["cards"] if d["id"] == "D7"]
+    assert (d7["name"], d7["state"]) == ("Budget guard", "Tested")
+    assert [x["text"] for x in d7["states"]] == ["OFF", "ON"]
+    assert dict(d7["values"])["Blocked by D7"] == "2"
+    assert "shares one counter" in " ".join(data["report"]["limits"] + data["report"]["all_limits"]).lower()
 
 
 def test_snitch_run_refuses_d7(capsys):

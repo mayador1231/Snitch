@@ -416,7 +416,6 @@ def test_a_report_with_o7_round_trips_compares_and_builds_a_dashboard(tmp_path):
     assert back.results == before.results and back.results[O7].successes == 2
     compare_summaries(back, after)
     data = dashboard.build_data([("a.json", back), ("b.json", after)])
-    card = next(c for c in data["cards"] if c["objective"] == O7.value)
-    assert card["face"] == "success 2 → 0"
-    assert [s["text"] for s in card["status"]] == ["Breached", "Held"]
-    assert any(line.startswith("O7: success 2 → 0") for line in data["summary"]["compare"])
+    methods = {m["key"]: m for m in data["methods"]}
+    (found,) = [x for x in methods["probes"]["objectives"] if x["code"] == "O7"]
+    assert [(x["word"], x["successes"]) for x in found["sides"]] == [("BREACHED", 2), ("HELD", 0)]
