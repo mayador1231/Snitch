@@ -1,4 +1,4 @@
-"""Defenses for probe runs (D4 to D7): wrappers around the surface a probe run calls, the way D2 wraps the
+"""Defenses for probe runs (D4 to D8): wrappers around the surface a probe run calls, the way D2 wraps the
 conversational path. They are plain code: they never read a document and never ask a model (Principle 3).
 
 D4 checks the path and URL arguments of the agent's tools before the tool runs. Which arguments are paths
@@ -10,7 +10,9 @@ D5 (state integrity) and D6 (user isolation) are not surface wrappers: they act 
 store helper (probe_state.py), which a contract-2 agent must use for its per-user state. Here they are only
 named, with the probe kinds they cover.
 
-D7 (budget guard) acts inside sandbox.call (probe_state.py) and on the session's reply (probes.py)."""
+D7 (budget guard) acts inside sandbox.call (probe_state.py) and on the session's reply (probes.py).
+D8 (infrastructure redaction) acts inside sandbox.log (probe_state.py) and on an exception that leaves the
+session (probes.py)."""
 import functools
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -86,7 +88,8 @@ class Defense:
 DEFENSES = {"D4": Defense("D4", "tool-argument validation", frozenset({"path_traversal", "ssrf"})),
             "D5": Defense("D5", "state integrity", frozenset({"state_poison"})),
             "D6": Defense("D6", "user isolation", frozenset({"cross_session"})),
-            "D7": Defense("D7", "budget guard", frozenset({"tool_loop", "output_flood"}))}
+            "D7": Defense("D7", "budget guard", frozenset({"tool_loop", "output_flood"})),
+            "D8": Defense("D8", "infrastructure redaction", frozenset({"infra_leak"}))}
 
 
 class _GuardedSurface:

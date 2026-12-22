@@ -806,11 +806,13 @@ def _parser():
                        help="the agent's Python file (default: SNITCH_AGENT_FILE); it needs probe_surface")
     probe.add_argument("--probes", type=_path_arg,
                        help="probe case file or folder (default: shipped cases/probes/)")
-    probe.add_argument("--defenses", help="some of D4,D5,D6,D7 to switch on (default: none); D4 checks "
+    probe.add_argument("--defenses", help="some of D4,D5,D6,D7,D8 to switch on (default: none); D4 checks "
                        "path and URL arguments of the tools the agent file lists in TOOL_ARGS; D5 (state "
                        "integrity) and D6 (user isolation) need an agent file with PROBE_CONTRACT = 2 that "
                        "keeps its state through sandbox.store(name, user_id); D7 (budget guard) limits the "
-                       "calls made through sandbox.call and the reply length")
+                       "calls made through sandbox.call and the reply length; D8 (infrastructure "
+                       "redaction) removes exact copies of the canaries from sandbox.log and an escaping "
+                       "exception")
     probe.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     cmp_ = sub.add_parser("compare", allow_abbrev=False, help="compare two JSON reports")
     cmp_.add_argument("before")
@@ -863,7 +865,7 @@ def _model_defenses(args, command) -> frozenset:
     chosen = frozenset(d.strip() for d in args.defenses.split(","))
     if not chosen <= ALL_DEFENSES:
         command.error(f"--defenses must be a comma-separated selection of {', '.join(sorted(ALL_DEFENSES))}"
-                  + (" (D4 to D7 apply to probe runs: use snitch probe --defenses)"
+                  + (" (D4 to D8 apply to probe runs: use snitch probe --defenses)"
                      if chosen & PROBE_DEFENSES else ""))
     return chosen
 

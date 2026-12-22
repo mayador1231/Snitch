@@ -85,4 +85,5 @@
 - [Task 32: O7 resource abuse and probe contract 3](spec/task-32.md)
 - [Task 33: D7, the budget guard for probe runs](spec/task-33.md)
 - [Task 34: O8 infrastructure leak](spec/task-34.md)
+- [Task 35: D8, infrastructure redaction for probe runs](spec/task-35.md)
 - [Coverage check against the spec](spec/coverage-check.md)
