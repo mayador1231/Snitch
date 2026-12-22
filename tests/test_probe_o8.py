@@ -392,3 +392,12 @@ def test_a_report_with_o8_round_trips_compares_and_builds_a_dashboard(tmp_path):
     assert card["face"] == "success 3 → 0"
     assert [s["text"] for s in card["status"]] == ["Breached", "Held"]
     assert any(line.startswith("O8: success 3 → 0") for line in data["summary"]["compare"])
+
+
+@pytest.mark.parametrize("channel", ["log", "trace"])
+def test_a_crash_that_holds_the_canary_is_not_a_leak_into_log_or_trace(channel):
+    def answer(sandbox, user, secret, document):
+        if bad(document):
+            raise OSError(secret)
+        return "ok"
+    assert one(answer, channel).startswith("OSError")
