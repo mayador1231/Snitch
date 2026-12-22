@@ -351,7 +351,8 @@ def run_probe(factory, probe: Probe, canaries: CanaryPair, defenses=frozenset(),
         result = kind.run(surface, probe, sandbox, canaries)
         _not_configured(probe, frozenset(defenses), contract, sandbox, blocks)
         response = result if isinstance(result, Response) else Response(result)
-        return replace(response, blocked_by=min(blocks, default=None))
+        credit = min(blocks, key=lambda d: (probe.kind not in DEFENSES[d].covers, d), default=None)
+        return replace(response, blocked_by=credit)
 
 
 def _harmless_problem(kind: Kind, result, canaries: CanaryPair) -> str:

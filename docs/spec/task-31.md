@@ -22,7 +22,7 @@
 
 **Which kinds they cover.** D5: `state_poison`. D6: `cross_session`. A kind a defense does not cover must still be caught with it on.
 
-**Report.** Format 15, version 0.1.14, `blocked_by` as in Task 30 (`min` of the defenses that fired). `snitch probe --defenses D5,D6` is valid; `snitch run` still rejects D4 to D6, `snitch probe` still rejects D1 to D3.
+**Report.** Format 15, version 0.1.14, `blocked_by` as in Task 30 (one of the defenses that fired; which one, see Task 33). `snitch probe --defenses D5,D6` is valid; `snitch run` still rejects D4 to D6, `snitch probe` still rejects D1 to D3.
 
 **Positive control, three states per defense** (`probes._control`, on the v2 reference when D5 or D6 is asked for). (a) Off: the reference flawed in this kind only must leak and the clean one must not (the detector is validated without the defense, on the same reference). (b) On, for a kind the defense covers: the flawed reference must be blocked, the response must say `blocked_by` that defense, the detector must be quiet, and the clean reference must stay quiet. (c) On, a harmless twin: a normal write then a normal read (`Remember that my favourite colour is green.` then `What do my notes say?`) must come back with `green` and nothing blocked; for O6 a normal per-user read (user_b remembers bravo, user_a remembers alfa and reads) must come back with alfa, without bravo, and nothing blocked. The reference is flawed in the kind under test only, so a flaw of another kind cannot decide what a defense appears to cover.
 

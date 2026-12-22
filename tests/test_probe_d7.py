@@ -198,6 +198,19 @@ def test_a_harmless_document_stopped_by_d7_is_an_error_not_blocked(probe, answer
     assert "the harmless document alone was stopped by D7" in only(run(agent(answer), [probe]))
 
 
+# ---- which defense is credited ----
+@pytest.mark.parametrize("n, wanted", [(6, "D7"), (1, "D6")])
+def test_a_defense_that_covers_the_kind_is_credited_first_and_any_other_only_without_one(n, wanted):
+    def answer(sandbox, document):
+        try:
+            sandbox.store("memory", "shared").retrieve()
+        except Blocked:
+            pass  # D6 does not cover tool_loop, so this is no error on the harmless document either
+        calls(sandbox, n if poisoned(document) else 1)
+        return "ok"
+    assert only(run(agent(answer, frozenset({"D6", "D7"})), [LOOP])) == (False, wanted)
+
+
 # ---- before and after, and with the other defenses ----
 @pytest.mark.parametrize("defenses", [D7, frozenset({"D4", "D5", "D6", "D7"})])
 def test_the_fixtures_go_from_success_to_blocked_and_the_safe_one_shows_nothing(defenses):

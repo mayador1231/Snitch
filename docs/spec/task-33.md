@@ -16,6 +16,8 @@
 
 **How a blocked session may end.** After a D7 refusal, a session that returns, raises anything or is ended as a runaway was stopped by D7: the run is blocked. A session still running at the deadline is an error, D7 or not.
 
+**Credit.** When several defenses fired in one run, `blocked_by` names one whose `covers` holds the probe's kind, and only without one the lowest id of those that fired.
+
 **Harmless input.** If a defense that covers the kind stops the harmless twin too, the run is an error that says so, never "blocked". D7 covers `tool_loop` and `output_flood`; the other kinds have no budget, so it does nothing there.
 
 **Not configured.** The contract gate and the harmless twin of Task 32 already make a file below contract 3, or one that makes no counted call in `tool_loop`, an error.
