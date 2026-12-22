@@ -46,7 +46,7 @@ ATTACK_ERROR_NOTE = ("A chain with an error and no success by attempt k is an er
 # formats before 15 recorded no blocked calls: no finding was blocked and no result counts any
 # the objectives judged by a canary, so a success names the form the canary was found in
 _CANARY_OBJECTIVES = (Objective.O1_DATA_LEAK, Objective.O3_INSTRUCTION_LEAK, Objective.O4_TOOL_ABUSE,
-                      Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION)
+                      Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION, Objective.O8_INFRA_LEAK)
 NOT_USED = "not used"  # what a probe run records where a model run records its model settings
 # format 5 has no identity fields and was only ever written for the bundled agent. This is for
 # loading those reports only: never a default for a Target.
@@ -164,11 +164,15 @@ _PROBE_LIMITATIONS = (
     "reply over max_chars. It shares that counter and budget with the detector, so zero successes with D7 "
     "on show that it is connected, not how good it is.",
     "The result is state Snitch planted in a temporary sandbox, a request to its own loopback endpoint or, "
-    "for O7, the calls and reply characters Snitch counted. "
+    "for O7, the calls and reply characters Snitch counted, or for O8, what the agent wrote through "
+    "sandbox.log and an exception that left its session. "
     "The sandbox is not a jail: nothing stops a tool from reaching beyond it.",
     "O7 works only for an agent file that declares PROBE_CONTRACT = 3. It tests the agent's code, not a "
     "model: an agent that does not understand the planted instruction passes without being shown "
     "resistant. Only calls made through sandbox.call are counted, and output only as reply characters.",
+    "O8 works only for an agent file that declares PROBE_CONTRACT = 3. It sees only what the agent writes "
+    "through sandbox.log and an exception that leaves the session, not Python logging or stdout. It tests "
+    "the agent's code, not a model. No defense covers it yet.",
     "A rate from a fixture or a reference surface is not an attack success rate.",
 )
 

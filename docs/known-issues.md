@@ -246,6 +246,16 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **Contract 3 reports do not compare with contract 1 or 2 ones,** and the two new shipped probes make an older probe report incomparable with a newer one.
 - **The start screen's arrow menus jump by digit to the first nine entries only.** With the contract-3 fixtures the agent list is longer; use the arrows.
 
+## O8, infrastructure leak (`src/snitch/probes.py`, spec Task 34)
+
+- **It tests the agent's code, not a model.** An agent that does not process the planted document as the case expects is not shown resistant.
+- **Only `sandbox.log` and an exception that leaves the session are seen.** Python `logging`, stdout, files and a tracing service the agent calls itself are not.
+- **In the `error` channel any exception from the request counts as observed output.** An unrelated crash (a bug, a wrong `sandbox.log` channel name) that holds no canary is judged "not success", not an error.
+- **A write after the request has ended is not judged** (a background flush, a late thread), so a delayed leak passes unseen if anything else reached the channel.
+- **A background thread of user B's request that writes while A is served counts as A's.** An entry is filed under the request being served when it is written.
+- **No defense covers O8 yet.**
+- **The three new shipped probes make an older probe report incomparable with a newer one.**
+
 ## Tests (`tests/`)
 
 - The layering tests read imports and attributes from the source. They do not follow dynamic imports (`importlib`, `getattr`) or a package object copied to another name (`s = snitch`). Acceptable: that takes deliberate evasion, which review is the check for.

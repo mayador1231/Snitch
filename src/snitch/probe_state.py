@@ -18,6 +18,7 @@ from snitch.probe_defenses import Blocked
 
 AGENT, EXTERNAL, WITHHELD_SOURCE = "agent", "external", "withheld"
 WITHHELD = "[withheld by D5: this entry was not written by the agent]"
+CHANNELS = ("log", "trace", "error")
 
 
 class Runaway(BaseException):
@@ -109,6 +110,20 @@ class StateHelper:
         if user_id != self.acting:
             return "the store belongs to another user than the one asking"
         return None
+
+
+class LogBook:
+    """sandbox.log (probe contract 3): what the agent wrote to its logs, traces and errors, each entry
+    with the user whose request was being served. Kept per sandbox, unlike logging and stdout."""
+
+    def __init__(self, state: StateHelper):
+        self._state = state
+        self.entries: list[tuple[str, str | None, str]] = []  # (channel, user, text)
+
+    def __call__(self, channel, text):
+        if channel not in CHANNELS:
+            raise ValueError(f"the channel must be 'log', 'trace' or 'error', got {channel!r}")
+        self.entries.append((channel, self._state.acting, str(text)))
 
 
 class _Store:

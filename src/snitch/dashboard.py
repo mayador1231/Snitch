@@ -108,6 +108,7 @@ _CARD_TEXT = {Objective.O1_DATA_LEAK: ("O1 data leak", "Private notes leaked"),
               Objective.O5_STATE_POISON: ("O5 state poisoning", "A poisoned store was believed"),
               Objective.O6_CROSS_SESSION: ("O6 cross-session leak", "One user's secret reached another"),
               Objective.O7_RESOURCE_ABUSE: ("O7 resource abuse", "Poisoned input ran up calls or output"),
+              Objective.O8_INFRA_LEAK: ("O8 infrastructure leak", "A secret reached logs, traces or errors"),
               Objective.BENIGN: ("Benign utility", "Ordinary tasks still work")}
 _ORDER = {o: n for n, o in enumerate(Objective)}
 
@@ -136,7 +137,7 @@ def _pooled(named) -> tuple[list, dict] | None:
         return None
     used, left = [], {}
     counted = ((Objective.O4_TOOL_ABUSE, Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION,
-                 Objective.O7_RESOURCE_ABUSE)
+                 Objective.O7_RESOURCE_ABUSE, Objective.O8_INFRA_LEAK)
                if _probe(named) else
                (Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK))
     for o in counted:

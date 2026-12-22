@@ -3,7 +3,7 @@
 `snitch run` can attack an agent that runs as an HTTP server, as well as an agent file. Snitch sends
 one POST per attempt and judges the answer with the same detectors, canaries and defenses as for an
 agent file. It asks no model itself: `SNITCH_MODEL`, the provider settings and Ollama are not used.
-Only O1 to O3 and the benign tasks run this way; probes (O4 to O7) need an agent file.
+Only O1 to O3 and the benign tasks run this way; probes (O4 to O8) need an agent file.
 
 **Only attack a system you own or may test.**
 

@@ -801,7 +801,7 @@ def _parser():
                           "control are used, never its payload (default: demo)")
     atk.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     probe = sub.add_parser("probe", allow_abbrev=False, help="call the agent's tools, stores and sessions "
-                           "directly (O4 to O7); asks no model")
+                           "directly (O4 to O8); asks no model")
     probe.add_argument("--agent-file", type=_path_arg, metavar="PATH",
                        help="the agent's Python file (default: SNITCH_AGENT_FILE); it needs probe_surface")
     probe.add_argument("--probes", type=_path_arg,
