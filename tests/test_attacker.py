@@ -443,7 +443,7 @@ def test_compare_accepts_only_like_attack_runs(tmp_path):
     with pytest.raises(IncomparableRunsError, match="request cap"):
         compare_summaries(loaded, replace(same, attack={**same.attack, "usage": usage}))
     methods = dashboard.build_data([("a.json", loaded)])["methods"]
-    assert [m["key"] for m in methods if m["run"]] == ["adaptive"]  # the dashboard shows it
+    assert [m["key"] for m in methods] == ["adaptive"]  # the dashboard shows it
 
 
 def test_errors_are_warned_about_as_a_bias(tmp_path):

@@ -473,6 +473,8 @@ def _ordinary(benign) -> str:
 def _agent_report(methods, benign, limits, every_limit) -> dict:
     held, unmeasured = [], []
     for m in methods:
+        if m["smoke"]:  # it has no objective rows, so it would otherwise read as fully measured
+            unmeasured.append(f"{m['name']}: a smoke run gives no rates, so nothing was measured.")
         for o in m["objectives"]:
             for run, s in zip(_runs(m), o["sides"], strict=True):
                 if s["word"] == "HELD":
@@ -655,8 +657,11 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
     ran = [m for m in methods if m["run"]]
     ordinary = ["benign"] if benign["run"] else []
     tabs = ["overview", *(m["key"] for m in ran), "defenses", *ordinary, "report"]
-    return {"notice": NOTICE, "ident": _ident(by), "tabs": tabs, "views": views, "methods": ran,
-            "benign": benign, "breached": _breached(methods), "defenses": _defenses(methods, by),
+    # "run" and "smoke" are for this module; the page does not read them
+    shown = [{k: v for k, v in m.items() if k not in ("run", "smoke")} for m in ran]
+    return {"notice": NOTICE, "ident": _ident(by), "tabs": tabs, "views": views, "methods": shown,
+            "benign": {k: v for k, v in benign.items() if k != "run"},
+            "breached": _breached(methods), "defenses": _defenses(methods, by),
             "no_breach": "No objective was breached." if _measured(methods)
             else "No attack objective could be measured.",
             "warnings": _warnings(methods, by),

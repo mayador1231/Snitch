@@ -136,6 +136,20 @@ def test_a_smoke_run_alone_has_no_status_words():
     assert d["benign"]["sides"][0]["word"] == "NOT MEASURABLE"
 
 
+def test_a_smoke_run_is_never_said_to_be_measured():
+    report = data_of(summary(many("a", O1, 1, 1), run_kind="smoke"))["report"]
+    assert report["held"] == []
+    assert report["unmeasured"] == ["Injections: a smoke run gives no rates, so nothing was measured."]
+    assert "Nothing held" not in TEMPLATE  # reads as a result where nothing was measured
+    # negative control: a measured run says no such thing
+    assert not any("smoke" in x for x in data_of(summary())["report"]["unmeasured"])
+
+
+def test_the_page_is_sent_only_what_it_reads():
+    d = data_of(summary())
+    assert not {"run", "smoke"} & set(method(d, "injections")) and "run" not in d["benign"]
+
+
 @pytest.mark.parametrize("bad", [0, 1])
 def test_a_run_reason_applies_to_its_own_side_only(bad):
     runs = [many("a", O1, 5, 8), many("a", O1, 5, 8)]

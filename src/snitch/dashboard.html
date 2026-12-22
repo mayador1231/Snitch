@@ -15,7 +15,6 @@
   --attack-bg: #262626; --attack-line: #f2f2f2; --held-bg: #1a1a1a; --held-line: #6a6a6a;
   --warn-bg: #1f1f1f; --warn-line: #b0b0b0; --none-bg: #151515; --none-line: #777777;
   --banner-bg: #171717; --banner-line: #8a8a8a;
-  --spark-dim: #7c7c7c; --spark-lit: #f2f2f2; --spark-flat: #5e5e5e;
   --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
   --sans: Inter, Manrope, "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, Arial, sans-serif;
 }
@@ -165,14 +164,18 @@ td .chip { margin-top: 0; }
 .column .bar span { position: absolute; bottom: 100%; left: 0; right: 0; text-align: center;
   font-size: max(10.5px, 0.85rem); }
 #charts .strip { flex: 1 1 0; min-height: 0; overflow: auto; }
+/* one line for each objective and side: label, bar, count */
+.line { display: grid; grid-template-columns: 5.5em minmax(0, 1fr) auto; gap: 0.5rem; align-items: center; }
+.line .base { margin: 0; white-space: nowrap; }
+#legend .swatch { display: inline-flex; width: 1.2rem; margin: 0 0.3rem 0 0.9rem; }
+.swatch span { flex: 1; }
 
 /* outcome bars */
-.stack { display: flex; height: 1rem; border-radius: 999px; overflow: hidden; margin: 0.3rem 0 0.15rem; }
+.stack { display: flex; height: 0.55rem; border-radius: 999px; overflow: hidden; background: #ffffff10; }
 .stack .breached { background: var(--attack); }
 .stack .held { background: var(--fill); }
 .stack .blocked { background: repeating-linear-gradient(135deg, var(--defended) 0 4px, transparent 4px 8px); }
 .stack .errors { background: repeating-linear-gradient(45deg, var(--warn) 0 3px, transparent 3px 6px); }
-.stack .unmeasured { background: repeating-linear-gradient(90deg, var(--none) 0 2px, transparent 2px 5px); }
 
 /* bars */
 .compare { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); }
@@ -305,6 +308,7 @@ noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--warn); 
   .method > .tree, #overview > .tree, #overview > #charts, #report > .card { flex: none; height: auto; }
   .split { grid-template-columns: minmax(0, 1fr); flex: none; }
   .chart { flex: none; height: 12rem; }
+  #charts .strip { flex: none; overflow: visible; }
   .ident { margin-top: 0; }
   .ident .over > ul { right: auto; left: 0; }
   #kpis .row { flex-wrap: wrap; white-space: normal; }
@@ -345,7 +349,7 @@ noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--warn); 
 
 <section class="screen" id="overview">
   <div class="grid" id="kpis"></div>
-  <div class="head-row"><h2 id="chart-title"></h2><div class="pills" id="chart-tabs" style="margin:0"></div></div>
+  <div class="head-row"><h2 id="chart-title"></h2><div class="base" id="legend"></div><div class="pills" id="chart-tabs" style="margin:0"></div></div>
   <div class="grid three" id="charts"></div>
   <article class="card tree" id="breached"></article>
 </section>
@@ -643,28 +647,37 @@ function chartColumn(m, o, top) {
   return col;
 }
 
-/* Attempts by outcome: one bar per objective and side, with the counts in words under it. */
+/* the bar's class for each kind of attempt */
+const KINDS = { succeeded: "breached", blocked: "blocked", failed: "held", errors: "errors" };
+
+/* Attempts by outcome: one line per objective and side. */
 function renderStrip(m) {
   const box = el("div", "strip");
-  const kinds = { succeeded: "breached", blocked: "blocked", failed: "held", errors: "errors" };
   m.objectives.forEach((o) => shownSides(m).forEach((i) => {
     const s = o.sides[i];
-    const text = o.name + ", " + sideName(m, i).toLowerCase() + ": " + s.count;
     const stack = el("div", "stack");
     stack.setAttribute("role", "img");
-    stack.setAttribute("aria-label", text);
+    stack.setAttribute("aria-label", o.name + ", " + sideName(m, i).toLowerCase() + ": " + s.count);
     s.parts.forEach((p) => {
       if (!p.n) return;
-      const part = el("span", kinds[p.kind]);
+      const part = el("span", KINDS[p.kind]);
       part.style.flexGrow = p.n;
       part.title = p.name + ": " + p.n;
       stack.append(part);
     });
-    add(box, s.parts.length ? stack : null,
-      el("div", "base", text + s.parts.filter((p) => p.n).map((p, n) => (n ? ", " : " (") + p.name + " " + p.n)
-        .join("") + (s.parts.some((p) => p.n) ? ")" : "")));
+    const who = o.code + (m.labels.length === 2 ? " " + m.labels[i].toLowerCase() : "");
+    box.append(add(el("div", "line"), el("span", "base", who), stack, el("span", "base num", s.short)));
   }));
   return box;
+}
+
+/* Said once, beside the title, for the panels that show outcomes. */
+function renderLegend() {
+  const parts = chartTab !== "outcome" ? [] : D.methods.filter((m) => m.key !== "probes")
+    .flatMap((m) => m.objectives.flatMap((o) => o.sides.flatMap((s) => s.parts.filter((p) => p.n))));
+  const names = new Map(parts.map((p) => [p.kind, p.name]));
+  $("legend").replaceChildren(...Array.from(names, ([kind, name]) =>
+    add(el("span"), add(el("span", "stack swatch"), el("span", KINDS[kind])), name)));
 }
 
 function chartBody(m) {
@@ -688,6 +701,7 @@ function renderChart() {
     chartBody(m), m.key === "probes" && m.objectives.length ? el("div", "base",
       (m.labels.length === 2 ? "Striped: before. Solid: after. " : "") + "Counts of successful runs, not rates.")
       : null)));
+  renderLegend();
   pills("chart-tabs", [["rate", "Attack success"], ["outcome", "Attempts by outcome"]], chartTab,
     (k) => { chartTab = k; renderChart(); $("chart-tabs").querySelector('[aria-pressed="true"]').focus(); });
 }
@@ -695,7 +709,8 @@ function renderChart() {
 function renderBreached() {
   const box = $("breached");
   const head = add(el("h2", null, "What was breached"),
-    D.breached.length ? el("span", "pts muted", D.breached.length + " breached") : null);
+    D.breached.length ? el("span", "pts muted",
+      D.breached.length + (D.breached.length === 1 ? " row" : " rows")) : null);
   box.replaceChildren(head);
   if (!D.breached.length) { box.append(el("p", "muted", D.no_breach)); return; }
   const cell = (c) => add(el("span"), c.word ? chip(c.word) : null, " ", el("span", "fact", c.count));
@@ -974,7 +989,7 @@ function renderReport() {
     el("h2", null, "2. Findings"), r.note ? el("p", "base", r.note) : null,
     ...(found.length ? found : [el("p", "muted", D.no_breach)]),
     el("h2", null, "3. What held and what could not be measured"),
-    ...part("Held", r.held, "Nothing held."),
+    ...part("Held", r.held, "No objective is reported as held."),
     ...part("Could not be measured", r.unmeasured, "Everything that was run could be measured."),
     r.ordinary ? el("p", null, r.ordinary) : null,
     el("h2", null, "4. Limits"), list(r.limits),
