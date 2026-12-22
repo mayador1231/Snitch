@@ -307,3 +307,34 @@ def test_wheeling_down_past_the_live_end_stops_on_it():
     screen = start_screen._Screen(make_io(keys=[])[0], GOOD_FETCH, None, None)
     screen.total, screen.room, screen.follow, screen.top = 200, 30, 100, 99
     assert screen._swallow("wheeldown") and screen.top is None  # not three rows below the panel
+
+
+# ---- selecting and copying ----
+LIT, UNLIT = "\x1b[7m", "\x1b[27m"
+
+
+def test_wide_and_combining_characters_take_the_cells_the_terminal_draws():
+    row = "אָ│漢Ａz"  # alef with a vowel mark, box line, CJK, fullwidth A
+    assert [start_screen.views.cells(c) for c in row] == [1, 0, 1, 2, 2, 1]
+    for first, end, text in [(0, 1, "אָ"), (1, 2, "│"), (2, 3, "漢"), (3, 4, "漢"), (4, 5, "Ａ"),
+                             (5, 6, "Ａ"), (6, 7, "z"), (0, 80, row)]:
+        painted, copied = start_screen._marked(row, 80, first, end)
+        assert copied == text and painted == row.replace(text, f"{LIT}{text}{UNLIT}")
+
+
+def test_a_colour_reset_does_not_end_the_highlight_and_codes_are_never_copied():
+    row = "\x1b[1mab\x1b[0mcd" + " " * 6
+    painted, text = start_screen._marked(row, 80, 1, 3)
+    assert painted == f"\x1b[1ma{LIT}b\x1b[0m{LIT}c{UNLIT}d" + " " * 6 and text == "bc"
+    assert start_screen._marked(row, 80, 0, 80)[1].rstrip() == "abcd"
+
+
+def test_an_over_wide_row_is_cut_and_a_fitting_row_is_untouched():
+    assert start_screen._marked("ab漢cd", 3) == ("ab", "")
+    assert start_screen._marked("\x1b[1mabc\x1b[0m", 2) == ("\x1b[1mab\x1b[0m", "")
+    fitting = "\x1b[38;2;1;2;3mאָ漢\x1b[0m  "
+    assert start_screen._marked(fitting, 5) == (fitting, "")
+
+
+def test_control_characters_are_never_copied():
+    assert start_screen._marked("a\x07b\x1bc\rd\te", 80, 0, 80)[1] == "abcde"

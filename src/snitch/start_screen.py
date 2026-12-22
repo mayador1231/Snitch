@@ -634,6 +634,32 @@ def _wrapped(line: str, width: int) -> list[str]:
     return [*out, row]
 
 
+_PIECE = re.compile(r"\x1b\[[0-9;]*m|.")  # a colour code, or one character
+
+
+def _marked(row: str, width: int, first: int = 0, end: int = 0) -> tuple[str, str]:
+    """A screen row cut to `width` cells, with cells first..end (end excluded) in reverse video, and the
+    printable text of those cells. Painting and copying share it, so what is lit is what is copied."""
+    painted, text, used, lit, full = [], [], 0, False, False
+    for piece in _PIECE.findall(row):
+        if len(piece) > 1:
+            painted += [piece, "\x1b[7m"] if lit else [piece]  # a reset in the row must not end the highlight
+            continue
+        size = views.cells(piece)
+        full = full or used + size > width
+        if full:
+            continue
+        on = first < end and used < end and used + size > first if size else lit  # a mark goes with its base
+        if on != lit:
+            painted.append("\x1b[7m" if on else "\x1b[27m")
+            lit = on
+        painted.append(piece)
+        if on and piece.isprintable():
+            text.append(piece)
+        used += size
+    return "".join(painted) + ("\x1b[27m" if lit else ""), "".join(text)
+
+
 def _cut_name(item: str, excess: int, dots: str) -> str:
     """"Label: name WORD" with the name shorter by `excess`, as far as one character of it."""
     head, _, word = item.rpartition(" ")

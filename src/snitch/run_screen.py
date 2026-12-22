@@ -104,7 +104,10 @@ def rows(summary, *, defended: bool, baseline=None) -> list[Row]:
 
 # ---- drawing: a line is a list of parts (text, colour, background) ----
 def cells(text: str) -> int:
-    return sum(2 if unicodedata.east_asian_width(c) == "W" else 1 for c in text)
+    """How many terminal columns the text takes: a combining mark none, a wide or fullwidth character two."""
+    # shortcut: emoji built from several code points may count wider than drawn; segment them if it matters
+    return sum(0 if unicodedata.category(c) in ("Mn", "Me") else
+               2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
 
 
 def _part(text, fg=None, bg=None):
