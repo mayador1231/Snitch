@@ -43,6 +43,7 @@ def test_every_exit_turns_the_mouse_off_and_never_clears_history(capsys, last):
     r, modes = session(capsys, [*SMOKE_RUN, "enter", last])
     assert r.out.startswith(ENTER) and r.out.endswith(OFF + LEAVE) and r.out.count(ON) == 1
     assert modes == ["on", "off"]
+    assert "\x1b[?1002h" in ON and "\x1b[?1002l" in OFF  # movement is reported only with a button held
     assert "\x1b[3J" not in r.out and "\x1bc" not in r.out
 
 
