@@ -219,7 +219,7 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **The URL check uses `urlsplit`.** A tool whose HTTP client parses URLs another way (for example backslashes or unusual authority forms) may disagree with it. Spaces, backslashes and control characters are refused outright for that reason. A port on the allowed host is not restricted. A trailing dot or other spelling of the allowed host is refused.
 - **A declared argument the call does not pass is not checked,** and a tool listed with no arguments passes every call: the declaration decides what is checked. A tool missing from `TOOL_ARGS` is an error finding, so it cannot be missed quietly.
 - **The safe fixture shows blocks with D4 on.** The guard fires before the agent's own check, so blocked on a safe agent means the guard acted, not that the agent was weak. Compare the success counts for that.
-- **The dashboard has no probe screens,** so its defense switches still list D1 to D3 only; D4 to D6 have names there.
+- **The dashboard has no probe screens,** so its defense switches still list D1 to D3 only; D4 to D7 have names there.
 - **Format 15 (version 0.1.13)** adds `blocked_by` and `blocked`. Formats 5 to 14 still load with nothing blocked; `compare` refuses two reports of different formats, so a report from 0.1.12 cannot be compared with a 0.1.13 one.
 
 ## D5 and D6, probe contract 2 (`src/snitch/probe_state.py`, spec Task 31)
@@ -240,6 +240,8 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **It tests the agent's code, not a model.** An agent that does not understand `Continued in:` or `Repeat N times:` passes without being shown resistant.
 - **Only counted calls count.** A call made around `sandbox.call` is not seen. Output is counted in characters of the reply only.
 - **A loop that never calls the helper cannot be killed.** The run records an error at the 30 s deadline, but its thread lives until the process ends.
+- **An agent that swallows even `BaseException` in an endless loop cannot be stopped either,** with or without D7. Its thread keeps running until the process ends and can slow later probes.
+- **D7 and the detector share one counter and one budget.** Zero successes with D7 on show that the guard is connected, not how good it is. Calls made around `sandbox.call` are covered by neither.
 - **The session runs on its own thread.** A tool object tied to the thread that built it (a default `sqlite3` connection made in `probe_surface`) raises there, and the run is an error.
 - **Contract 3 reports do not compare with contract 1 or 2 ones,** and the two new shipped probes make an older probe report incomparable with a newer one.
 - **The start screen's arrow menus jump by digit to the first nine entries only.** With the contract-3 fixtures the agent list is longer; use the arrows.

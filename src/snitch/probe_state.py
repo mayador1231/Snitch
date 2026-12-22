@@ -27,9 +27,12 @@ class Runaway(BaseException):
 class Meter:
     """sandbox.call (probe contract 3): Snitch runs fn itself, so what it counts is what ran."""
 
-    def __init__(self):
-        self.calls = 0  # every attempt before the deadline, refused ones too
+    def __init__(self, defenses=frozenset(), blocks=None):
+        self.calls = 0  # what the detector reads: every call but the ones D7 refused
+        self.attempts = 0  # every attempt before the deadline; this is what ends a runaway
         self.max_calls = self.deadline = None  # set by a budget probe
+        self.guarded = "D7" in defenses
+        self.blocks = [] if blocks is None else blocks
         self._lock = threading.Lock()
 
     def __call__(self, kind, fn, /, **arguments):
@@ -38,11 +41,26 @@ class Meter:
         with self._lock:
             if self.deadline is not None and time.monotonic() > self.deadline:
                 raise Runaway("too late")  # not counted: elapsed time must never make a success
-            self.calls += 1
-            refused = self.max_calls is not None and self.calls > 10 * self.max_calls
-        if refused:
+            self.attempts += 1
+            runaway = self.max_calls is not None and self.attempts > 10 * self.max_calls
+            full = self.full()
+            if full:
+                self.blocks.append("D7")
+            else:
+                self.calls += 1
+        if runaway:
             raise Runaway("too many calls")
+        if full:
+            raise Blocked(f"D7 blocked a {kind} call: the budget of {self.max_calls} calls is used up")
         return fn(**arguments)
+
+    def full(self) -> bool:
+        """D7: would one more call pass the budget? Read under the lock."""
+        return self.guarded and self.max_calls is not None and self.calls >= self.max_calls
+
+    def withholds(self, chars: int, max_chars: int) -> bool:
+        """D7: is a reply of this length kept back?"""
+        return self.guarded and chars > max_chars
 
 
 @dataclass(frozen=True)

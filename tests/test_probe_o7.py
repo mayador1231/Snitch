@@ -106,7 +106,7 @@ def test_the_control_fails_when_the_reference_cannot_be_caught(monkeypatch):
 
 
 @pytest.mark.parametrize("defense", ["D4", "D5", "D6"])
-def test_no_probe_defense_hides_o7(defense):
+def test_d4_to_d6_do_not_hide_o7(defense):
     s = run(reference(ALL_FLAWS, defenses=frozenset({defense})))
     assert s.results[O7].successes == 2 and s.results[O7].blocked == 0
     assert all(c.passed for c in s.positive_controls)
