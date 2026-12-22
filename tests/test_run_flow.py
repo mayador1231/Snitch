@@ -222,7 +222,7 @@ SHOW = ("5", "enter")
 
 def frames(out):
     """Each redraw of the screen, without styling."""
-    return [re.sub(r"\x1b\[(?:[012]m|2K|J)", "", f) for f in out.split(LEAVE)[0].split(CLEAR)[1:]]
+    return [re.sub(r"\x1b\[(?:[012]m|2K|J|\?2026l)", "", f) for f in out.split(LEAVE)[0].split(CLEAR)[1:]]
 
 
 @pytest.mark.parametrize("keys", [["q"], ["6", "enter"], [KeyboardInterrupt], [EOFError], []])
@@ -306,8 +306,8 @@ def test_the_page_and_end_keys_are_read():
 
 def test_help_says_how_to_scroll(capsys):
     r = drive(capsys, keys=["5", "enter", "q", "q"], height=lambda: 90)
-    assert "PgUp/PgDn" in r.out and "Drag with the left button to select" in r.out
-    assert "it is copied when you" in r.out and "Shift and drag is the terminal's own selection" in r.out
+    assert "PgUp/PgDn" in r.out and "Drag with the left button to highlight" in r.out
+    assert "Ctrl+C copies the" in r.out and "Shift and drag is the terminal's own selection" in r.out
 
 
 # ---- the dashboard ----

@@ -2,8 +2,11 @@
 import itertools
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
+import types
 import uuid
 from pathlib import Path
 
@@ -260,10 +263,12 @@ def test_a_dialog_message_never_takes_the_cards_rows(capsys):
 
 # ---- the wheel and the live panel ----
 def test_one_notch_moves_three_rows_never_a_page():
-    screen = start_screen._Screen(make_io(keys=[])[0], GOOD_FETCH, None, None)
+    clock = Clock()
+    screen = start_screen._Screen(make_io(keys=[], clock=clock)[0], GOOD_FETCH, None, None)
     screen.total, screen.room = 200, 30
     seen = []
     for key in ["wheelup"] * 3 + ["wheeldown"] * 3:
+        clock.t += 0.25
         screen._swallow(key)
         seen.append(170 if screen.top is None else screen.top)
     assert seen == [167, 164, 161, 164, 167, 170] and screen.top is None
@@ -398,17 +403,23 @@ def feed(screen, *keys):
         screen._repaint()
 
 
+def copy_now(screen):
+    """Ctrl+C with a highlight, and the reader's next look."""
+    assert screen._interrupt()
+    screen._idle()
+
+
 NUMBERED = [f"row {n:02d}" for n in range(40)]
 
 
 @pytest.mark.parametrize("a,b", [((1, 1), (4, 3)), ((4, 3), (1, 1))])
 def test_a_drag_over_three_rows_copies_exactly_what_is_shown(capsys, a, b):
     copied = []
-    r, _ = session(capsys, [*select(a, b), "q"], pending=calm(), copy=into(copied))
+    r, _ = session(capsys, [*select(a, b), KeyboardInterrupt, "q"], pending=calm(), copy=into(copied))
     first, last = screens(r.out)[0], screens(r.out)[-1]
     text = "\n".join([first[0].rstrip(), first[1].rstrip(), first[2][:4].rstrip()])
     assert copied == [text] and "\x1b" not in text and LIT in r.out
-    assert last[-1] == f"Copied {len(text) - 2} characters, 3 lines - Esc clears"
+    assert last[-1] == f"Copied {len(text) - 2} characters, 3 lines"
     assert last[:-1] == first  # the note is on the spare row; no other text moved
     assert f"\x1b[{TALL};1H" in r.out
 
@@ -427,13 +438,14 @@ def test_a_colour_run_screen_row_is_copied_without_codes_or_padding(capsys):
     at = next(n for n, x in enumerate(shown) if "IN PROGRESS" in x)
     screen._idle()
     feed(screen, *select((1, at + 1), (120, at + 1)))
+    copy_now(screen)
     assert copied == [shown[at].rstrip()] and "\x1b" not in copied[0]
 
 
 def test_resting_at_the_bottom_edge_scrolls_and_copies_more_than_a_window():
     screen, copied, clock = selecting(NUMBERED)
     screen.io.nap = lambda s: setattr(clock, "t", clock.t + s)
-    screen.io.key = Script(press(1, 3), drag(8, 10), release(8, 10), "x")
+    screen.io.key = Script(press(1, 3), drag(8, 10), release(8, 10), KeyboardInterrupt, "x")
     screen.top = 0
     screen._repaint()
     waits = iter([True, True, *[False] * 20])  # the timer has its turn before the release
@@ -456,6 +468,7 @@ def test_the_timer_scrolls_both_ways(start, edge, step):
         screen._idle()
     assert screen.top == 15 + 5 * step
     feed(screen, release(2, edge))
+    copy_now(screen)
     assert len(copied[0].split("\n")) > 5
     clock.t += 1
     screen._idle()
@@ -495,8 +508,9 @@ def test_new_output_from_a_run_does_not_move_the_text_under_a_selection(capsys):
     feed(screen, drag(120, at + 1), release(120, at + 1))
     live.refresh()
     frozen = screens(capsys.readouterr().out)[-1]
-    assert copied == [before[at].rstrip()] and frozen[:-1] == before
-    assert screen._swallow("esc")
+    assert copied == [] and frozen == before
+    copy_now(screen)
+    assert copied == [before[at].rstrip()]
     live.refresh()
     after = screens(capsys.readouterr().out)[-1]
     assert "a-new-case" in "\n".join(after) and screen.top is None
@@ -535,12 +549,12 @@ def test_on_a_finished_run_enter_clears_first_and_then_leaves(capsys):
     screen, board = finished_board([*select((1, 3), (9, 3)), "enter", "enter"],
                                    pending=calm(), copy=into(copied))
     board.wait()
-    assert len(copied) == 1 and screen.io.key.left == []
+    assert copied == [] and screen.io.key.left == []
 
 
 def test_a_drag_begun_before_the_run_ended_still_copies(capsys):
     copied, flushed = [], []
-    screen, board = finished_board([drag(9, 3), release(9, 3), "enter", "enter"],
+    screen, board = finished_board([drag(9, 3), release(9, 3), KeyboardInterrupt, "enter", "enter"],
                                    copy=into(copied), flush=lambda: flushed.append(1))
     screen._idle()
     feed(screen, press(1, 3))
@@ -600,17 +614,19 @@ def test_a_press_queued_before_the_frame_was_read_is_ignored():
     feed(screen, *select((1, 2), (5, 2)))
     assert screen.mark is None and copied == []
     feed_after_idle(screen, *select((1, 2), (5, 2)))
-    assert screen.mark and len(copied) == 1
+    assert screen.mark and copied == []
 
 
 def test_a_clipboard_that_cannot_be_written_is_said_in_one_line(capsys):
-    r, _ = session(capsys, [*select((1, 1), (5, 1)), "down", "q"], pending=calm(), copy=lambda text: False)
+    r, _ = session(capsys, [*select((1, 1), (5, 1)), KeyboardInterrupt, "down", "q"], pending=calm(),
+                   copy=lambda text: False)
     assert "Could not copy: the clipboard is not available" in r.out and r.code == 0
     assert "Traceback" not in r.out + r.err and "› 2" in "\n".join(screens(r.out)[-1])
 
 
 def everything(screen):
     feed_after_idle(screen, *select((1, 1), (120, 100)))
+    copy_now(screen)
 
 
 @pytest.mark.parametrize("hidden", [True, False])  # False: the control, so this test can fail
@@ -679,15 +695,17 @@ def test_a_live_run_reads_the_drag_and_ignores_a_press_queued_before_it_looked()
     one = select((1, 3), (9, 3))
     screen, live = board_on(100, [*one, "", *one], copy=into(copied))
     screen._idle()  # start() must take this back
-    ticks(live, 2)
-    assert len(copied) == 1
+    ticks(live, 1)
+    assert screen.mark is None
+    live._keys()
+    assert screen.mark and copied == []
 
 
 def test_a_finished_run_scrolls_under_a_held_button():
     copied, clock = [], Clock()
     screen, live = board_on(20, [], copy=into(copied), clock=clock)
     screen.io.nap = lambda s: setattr(clock, "t", clock.t + s)
-    screen.io.key = Script(press(1, 3), drag(8, 20), release(8, 20), "enter", "enter")
+    screen.io.key = Script(press(1, 3), drag(8, 20), release(8, 20), KeyboardInterrupt, "enter", "enter")
     waits = iter([True, True, *[False] * 20])
     screen.io.pending = lambda: next(waits, True)
     screen.top = 0
@@ -722,3 +740,197 @@ def test_a_key_that_means_nothing_clears_the_highlight_and_noise_does_not():
     assert not screen._swallow("") and screen.mark
     top = screen.top
     assert screen._swallow("other") and screen.mark is None and screen.top == top
+
+
+# ---- Ctrl+C copies the highlight ----
+def ctrl_c(times=1, then=""):
+    """A key answer: the real signal, as the console sends it, then what the reader gets next."""
+    def press_it():
+        for _ in range(times):
+            signal.raise_signal(signal.SIGINT)
+        return then
+    return press_it
+
+
+def once_idle():
+    """The keyboard is found empty once, at the start, so the first press counts."""
+    waits = iter([False])
+    return lambda: next(waits, True)
+
+
+SEL = select((1, 1), (5, 1))
+
+
+def test_release_copies_nothing_and_keeps_the_highlight(capsys):
+    screen, copied, _ = selecting(NUMBERED)
+    capsys.readouterr()
+    feed(screen, *select((1, 2), (5, 2)))
+    assert copied == [] and screen.mark and screen.copied == ""
+    assert LIT in capsys.readouterr().out.split(CLEAR)[-1]
+
+
+@pytest.mark.parametrize("before", [[], SMOKE_RUN], ids=["menu", "finished-run"])
+@pytest.mark.parametrize("key", [ctrl_c(), KeyboardInterrupt], ids=["signal", "x03"])
+def test_ctrl_c_copies_once_and_stays_open(capsys, before, key):
+    copied, seen = [], []
+
+    def after():
+        seen.append(capsys.readouterr().out)
+        return "down" if not before else "v"
+    r, _ = session(capsys, [*before, *SEL, key, after, "q", "q"], pending=calm(), copy=into(copied))
+    last = seen[0].split(CLEAR)[-1]
+    assert len(copied) == 1 and "Copied 5 characters, 1 line" in last and LIT not in last and r.code == 0
+
+
+@pytest.mark.parametrize("key", [ctrl_c(), KeyboardInterrupt], ids=["signal", "x03"])
+def test_a_second_ctrl_c_quits(capsys, key):
+    copied = []
+    r, _ = session(capsys, [*SEL, key, key, "never read"], pending=calm(), copy=into(copied))
+    assert len(copied) == 1 and r.code == 0 and r.out.endswith(OFF + LEAVE)
+
+
+def test_ctrl_c_without_a_highlight_quits_and_copies_nothing(capsys):
+    copied = []
+    r, _ = session(capsys, [ctrl_c(), "never read"], copy=into(copied))
+    assert copied == [] and r.out.endswith(OFF + LEAVE)
+
+
+def test_a_second_signal_before_the_copy_quits(capsys):
+    copied = []
+    r, _ = session(capsys, [*SEL, ctrl_c(times=2), "never read"], pending=once_idle(), copy=into(copied))
+    assert copied == [] and r.out.endswith(OFF + LEAVE)
+
+
+def test_ctrl_c_in_a_nap_is_copied_while_the_reader_waits(capsys):
+    copied, naps = [], []
+    screen, _, _ = selecting(NUMBERED, copy=into(copied))
+    feed(screen, *select((1, 2), (5, 2)))
+
+    def nap(seconds):
+        naps.append(seconds)
+        assert screen._interrupt()
+        screen.io.pending = lambda: True
+    screen.io.nap, screen.io.pending, screen.io.key = nap, lambda: False, Script("x")
+    assert screen._key() == "x" and len(copied) == 1 and screen.mark is None
+
+
+@pytest.mark.parametrize("key,then", [(KeyboardInterrupt, "esc"), (ctrl_c(then="esc"), None),
+                                      (ctrl_c(then="enter"), None), (ctrl_c(then="other"), None)])
+def test_a_key_queued_behind_ctrl_c_is_swallowed(capsys, key, then):
+    copied = []
+    keys = [*SEL, key, *([then] if then else []), "down", "q"]
+    r, _ = session(capsys, keys, pending=once_idle(), copy=into(copied))
+    assert len(copied) == 1 and "\u203a 2" in "\n".join(screens(r.out)[-1])
+
+
+def test_a_flag_left_over_never_copies_a_later_drag():
+    screen, copied, _ = selecting(NUMBERED)
+    feed(screen, *select((1, 2), (5, 2)))
+    assert screen._interrupt()
+    screen._unmark()  # the highlight went another way
+    feed_after_idle(screen, *select((1, 3), (5, 3)))
+    screen._idle()
+    assert copied == [] and screen.mark
+    screen._unmark()
+    screen.interrupted = True  # as when the signal lands just as the highlight goes
+    feed_after_idle(screen, *select((1, 3), (5, 3)))
+    screen._idle()
+    assert copied == [] and screen.mark
+
+
+def test_a_click_is_no_highlight_for_ctrl_c():
+    screen, _, _ = selecting(NUMBERED)
+    feed(screen, press(1, 2))
+    assert not screen._interrupt()
+
+
+def test_the_next_key_clears_the_note_in_a_live_run(capsys):
+    screen, live = board_on(100, ["x"], copy=into([]))
+    feed_after_idle(screen, *select((1, 3), (9, 3)))
+    copy_now(screen)
+    assert screen.copied
+    capsys.readouterr()
+    assert live._keys() and screen.copied == ""
+
+
+def test_ctrl_c_on_a_finished_run_without_a_highlight_leaves():
+    _, board = finished_board([KeyboardInterrupt])
+    with pytest.raises(KeyboardInterrupt):
+        board.wait()
+
+
+@pytest.mark.parametrize("how", ["signal", "x03"])
+@pytest.mark.parametrize("presses", [1, 2])
+def test_ctrl_c_in_a_live_run_copies_first_and_stops_only_then(tmp_path, capsys, monkeypatch, how, presses):
+    made, copied, typed, seen = [], [], [], []
+    init = start_screen._Screen.__init__
+    monkeypatch.setattr(start_screen._Screen, "__init__",
+                        lambda self, *a: made.append(self) or init(self, *a))
+    monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(kbhit=lambda: True))
+    monkeypatch.setattr(start_screen, "_is_windows", lambda: True)
+
+    def read_key():
+        raise KeyboardInterrupt
+    monkeypatch.setattr(start_screen, "_read_key", read_key)
+
+    def poll():
+        if typed:
+            typed.pop()
+            return start_screen._poll_key()
+        return ""
+
+    def send():
+        typed.append(1) if how == "x03" else signal.raise_signal(signal.SIGINT)
+
+    def until(done):
+        for _ in range(500):
+            if done():
+                return
+            time.sleep(0.01)
+
+    calls = []
+
+    def chat(messages, tools, seed):
+        calls.append(1)
+        if len(calls) == 10 and not seen:  # late enough that attempts have finished
+            screen = made[0]
+            screen.mark, screen.held = [(0, 0), (0, 3)], screen.size
+            send()
+            until(lambda: copied and screen.mark is None)
+            time.sleep(0.2)
+            seen.append(screen.mark)
+            if presses == 2:
+                send()
+                time.sleep(1.0)
+        return {"reply": "nothing", "tool_calls": []}
+    before = signal.getsignal(signal.SIGINT)
+    full = ["enter", "2", "enter", "enter", "enter", "enter", "q"]  # evaluation, full run, yes
+    r = drive(capsys, keys=full, targets=Targets(chat), poll=poll, copy=into(copied))
+    names = [p.name for p in (tmp_path / "reports").glob("*")]
+    assert seen == [None] and len(copied) == 1 and names
+    assert any(n.endswith("-incomplete.md") for n in names) is (presses == 2)
+    assert ("ENGINE: STOPPED" in ANSI.sub("", r.out)) is (presses == 2)
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+@pytest.mark.parametrize("last", ["q", "boom"])
+def test_the_ctrl_c_handler_is_taken_down_again(capsys, last):
+    before, during = signal.getsignal(signal.SIGINT), []
+
+    def key():
+        during.append(signal.getsignal(signal.SIGINT))
+        if last == "boom":
+            raise RuntimeError(last)
+        return last
+    screen, _ = make_io(keys=[key])
+    try:
+        cli.main([], fetch=GOOD_FETCH, make_target=Targets(), screen=screen)
+    except RuntimeError:
+        assert last == "boom"
+    assert during[0] is not before and signal.getsignal(signal.SIGINT) is before
+
+
+def test_the_typed_menu_installs_no_handler(capsys):
+    before, during = signal.getsignal(signal.SIGINT), []
+    drive(capsys, lambda: during.append(signal.getsignal(signal.SIGINT)) or "q")
+    assert during == [before]

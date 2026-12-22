@@ -72,8 +72,8 @@ CHECK_S = 1.5  # how long each status check may take before its item reads UNKNO
 NO_REPORTS = "No reports yet. Run an evaluation first."
 SCROLL_HELP = ("Start screen: everything since the start stays on one screen. Scroll it with the\n"
                "mouse wheel, PgUp/PgDn, Home and End; Up and Down only move in menus. While scrolled up,\n"
-               "Enter only returns to the end. Drag with the left button to select; it is copied when you\n"
-               "release. Esc clears it. Shift and drag is the terminal's own selection.")
+               "Enter only returns to the end. Drag with the left button to highlight; Ctrl+C copies the\n"
+               "highlighted text and Esc clears it. Shift and drag is the terminal's own selection.")
 # the alternate screen: nothing from before shows, and leaving it brings the terminal back untouched
 ENTER_ALT, LEAVE_ALT = "\x1b[?1049h", "\x1b[0m\x1b[?25h\x1b[?1049l"
 # buttons, wheel and movement with a button held, SGR form
@@ -185,7 +185,10 @@ def _poll_key() -> str:
     import msvcrt
     try:
         return _read_key() if msvcrt.kbhit() else ""
-    except (EOFError, KeyboardInterrupt):  # Ctrl+Z is no key of the run screen, and must not end its thread
+    except EOFError:  # Ctrl+Z is no key of the run screen, and must not end its thread
+        return ""
+    except KeyboardInterrupt:  # Ctrl+C read as a key: handled as the signal is
+        signal.raise_signal(signal.SIGINT)
         return ""
 
 
@@ -450,7 +453,12 @@ class Board:
                 if size != (self.io.width(), self.io.height()):
                     break
             else:
-                key = self.io.key()
+                try:
+                    key = self.io.key()
+                except KeyboardInterrupt:
+                    if not self.screen._interrupt():
+                        raise
+                    continue
                 # Enter leaves even when scrolled up, but with a highlight it only clears
                 if (key == "enter" and not self.screen.mark) or (not self.key(key) and key in ("q", "esc")):
                     return
@@ -593,11 +601,13 @@ class LiveRun(Progress):
             if not (key := self.board.io.poll()):
                 self.board.screen._idle()
                 break
+            note = self.board.screen.copied
             if self.board.screen._swallow(key):
                 self.board.screen._repaint()
                 changed = True
             else:
                 changed = self.board.key(key) or changed
+            changed = changed or note != self.board.screen.copied
         return changed
 
     def stop(self) -> None:
@@ -1288,6 +1298,7 @@ class _Screen:
         self.pointer = None  # (x, y) while the button is down
         self.due = None  # when the next edge scroll happens
         self.copied = ""  # said on the spare row
+        self.interrupted = False  # Ctrl+C asked for the highlight and no reader has taken it yet
         self.stale = True  # no look for input yet: a waiting press was aimed at another frame
         self.live: list[str] = []
         self.anchor = None  # a row of `live` that following the end must not scroll above
@@ -1334,13 +1345,18 @@ class _Screen:
     def _swallow(self, key: str) -> bool:
         """Whether the key only moved the view. Scrolled up, Enter returns to the end: nothing is chosen
         unseen. The mouse selects, and any key but the wheel clears the selection."""
+        copied = self._copy_asked()
         if key.startswith(("press;", "drag;", "release;")):
             self._drag(key)
             return True
-        if self.mark and key and key not in ("wheelup", "wheeldown"):
-            self._unmark()
-            if key in ("esc", "enter", "other"):
-                return True
+        if copied and key in ("esc", "enter", "other"):
+            return True  # typed behind the Ctrl+C, so still meant for the highlight
+        if key and key not in ("wheelup", "wheeldown"):
+            if self.mark:
+                self._unmark()
+                if key in ("esc", "enter", "other"):
+                    return True
+            self.copied = ""
         if key in SCROLL_KEYS:
             last = max(self.total - self.room, 0)
             follow = last if self.follow is None else min(self.follow, last)
@@ -1358,7 +1374,28 @@ class _Screen:
 
     def _unmark(self) -> None:
         self.mark = self.pointer = self.due = None
-        self.copied = ""
+        self.copied, self.interrupted = "", False
+
+    def _interrupt(self) -> bool:
+        """Ctrl+C: with a highlight it asks for a copy and is used up. It only sets a flag, since a signal
+        may land in the middle of a paint."""
+        mark = self.mark
+        if not mark or mark[1] is None or self.interrupted:
+            return False
+        self.interrupted = True
+        return True
+
+    def _copy_asked(self) -> bool:
+        """Copy and clear the highlight if Ctrl+C asked for it."""
+        if not self.interrupted:
+            return False
+        if self.mark and self.mark[1] is not None:
+            self._copy()
+            note = self.copied
+            self._unmark()
+            self.copied = note
+        self.interrupted = False
+        return True
 
     def _point(self, x: int, y: int) -> tuple[int, int]:
         """The (row, cell) of `rows` under a terminal cell; the spare row counts as the last one shown."""
@@ -1393,8 +1430,6 @@ class _Screen:
             self.pointer = self.due = None
             if self.mark[1] is None:
                 self._unmark()  # a click
-            else:
-                self._copy()
 
     def _copy(self) -> None:
         (a, _), (b, _) = sorted(self.mark)
@@ -1405,8 +1440,7 @@ class _Screen:
             self.copied = "Nothing to copy"
         elif self.io.copy(text):
             count, n = sum(map(len, lines)), len(lines)
-            self.copied = (f"Copied {count} character{'s' * (count != 1)}, {n} line{'s' * (n != 1)}"
-                           " - Esc clears")
+            self.copied = f"Copied {count} character{'s' * (count != 1)}, {n} line{'s' * (n != 1)}"
         else:
             self.copied = "Could not copy: the clipboard is not available"
 
@@ -1414,6 +1448,8 @@ class _Screen:
         """A reader found no input waiting: a press from now on is aimed at this frame, and a pointer
         resting at an edge scrolls."""
         self.stale = False
+        if self._copy_asked():
+            self._repaint()
         if self.due is None or self.io.clock() < self.due:
             return
         new = self.at - 1 if self.pointer[1] == 1 else self.at + 1
@@ -1605,7 +1641,12 @@ class _Screen:
                     return "resize"
                 self._idle()
                 self.io.nap(0.05 if self.due else 0.1)
-            key = self.io.key()
+            try:
+                key = self.io.key()
+            except KeyboardInterrupt:
+                if not self._interrupt():
+                    raise
+                continue
             if self.too_small or not self._swallow(key):
                 return "q" if key == "esc" else key
             self._repaint()
@@ -2182,6 +2223,8 @@ class _Screen:
         handler = []
 
         def on_interrupt(*_):  # once: stop; twice: stop waiting; then as usual
+            if self._interrupt():
+                return
             control = live.control
             if not control.stop.is_set():
                 control.stop.set()
@@ -2491,13 +2534,25 @@ class _Screen:
 
 def run_screen(io: Io, *, fetch, make_target, sleep) -> int:
     screen = _Screen(io, fetch, make_target, sleep)
+    previous = signal.getsignal(signal.SIGINT)
+    handled = screen.arrows and callable(previous)
+
+    def on_interrupt(signum, frame):  # with a highlight, Ctrl+C copies it
+        if not screen._interrupt():
+            previous(signum, frame)
+    if handled:
+        signal.signal(signal.SIGINT, on_interrupt)
     try:
         screen.show()
     except (EOFError, KeyboardInterrupt):  # Ctrl+Z Enter / Ctrl+C: leave, never loop
         if not screen.arrows:
             print()
     finally:
-        screen.close()  # on every way out, errors included
+        try:
+            screen.close()  # on every way out, errors included
+        finally:
+            if handled:
+                signal.signal(signal.SIGINT, previous)
     if not screen.arrows:  # leaving the alternate screen prints nothing else
         print("Bye.")
     return 0

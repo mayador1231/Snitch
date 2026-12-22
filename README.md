@@ -296,7 +296,7 @@ A run started from the menu shows a live run screen: the settings, one panel per
 A pair shows both runs from the start, the second one `QUEUED / WAITING`; a finished run's panel becomes
 its results table. The active panel shows the progress, the latest attack and the queue.
 `V` shows a log with one line per attempt under the panels, Enter continues to the menu. It is in
-color unless `NO_COLOR` is set. `Ctrl+C` stops the run: nothing new starts, and what finished is saved
+color unless `NO_COLOR` is set. `Ctrl+C` (with nothing highlighted) stops the run: nothing new starts, and what finished is saved
 only as `snitch-<time>-incomplete.md`, which `compare` and the dashboard never load. Pressed a second
 time, it stops waiting for requests already sent and asks whether to save. `snitch run` is unchanged.
 
@@ -311,7 +311,7 @@ prompt takes the menu's place, and `q` or `Back` brings the menu back; only a fl
 
 - Scroll with the mouse wheel, PgUp/PgDn, Home and End. Up/Down only move in menus.
 - While you are scrolled up, new output does not move the view, and Enter only returns to the end.
-- **Drag with the left button to select text**; it is copied when you release, and Esc clears it. Shift and drag is the terminal's own selection. See [Scroll and copy](docs/cli.md#scroll-and-copy).
+- **Drag with the left button to highlight text**; Ctrl+C copies it, and Esc clears it. Shift and drag is the terminal's own selection. See [Scroll and copy](docs/cli.md#scroll-and-copy).
 
 The transcript is held in memory and gone after you quit; the report files stay. Where single keys
 cannot be read, or output is not a terminal, the menu is typed and everything is printed as usual.

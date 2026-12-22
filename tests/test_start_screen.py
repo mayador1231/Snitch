@@ -451,7 +451,7 @@ def shown(out):
     """What the terminal ends up showing after the cursor moves and clears."""
     screen, row = [], 0
     out = out.split(start_screen.LEAVE_ALT)[0].split(start_screen.CLEAR)[-1]  # the last frame
-    for piece in re.split(r"(\x1b\[\d+A|\x1b\[J|\r|\n)", re.sub(r"\x1b\[(?:[012]m|2K)", "", out)):
+    for piece in re.split(r"(\x1b\[\d+A|\x1b\[J|\r|\n)", re.sub(r"\x1b\[(?:[012]m|2K|\?2026l)", "", out)):
         if piece == "\n":
             row += 1
         elif piece == "\x1b[J":
@@ -491,7 +491,7 @@ def test_enter_selects_and_a_number_only_moves(capsys):
 def test_only_screen_control_bold_and_dim_are_used(capsys):
     r = drive(capsys, keys=["down", "up", "up", "enter", "q", "q"])
     codes = re.findall(r"\x1b\[\??[0-9;]*[A-Za-z]", r.out)
-    allowed = r"\x1b\[(0m|1m|2m|H|J|2K|\?1049[hl]|\?25h)"
+    allowed = r"\x1b\[(0m|1m|2m|H|J|2K|\?1049[hl]|\?2026[hl]|\?25h)"
     assert codes and all(re.fullmatch(allowed, c) for c in codes), set(codes)
 
 
