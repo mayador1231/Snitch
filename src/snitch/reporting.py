@@ -12,7 +12,7 @@ from pathlib import Path
 
 import snitch
 from snitch.attacks import PLACEMENTS
-from snitch.config import MAX_ANSWER_TOKENS, MAX_REQUEST_CAP, MAX_RPM, PROVIDERS, endpoint_host
+from snitch.config import MAX_ANSWER_TOKENS, MAX_REQUEST_CAP, MAX_RPM, PROVIDERS, endpoint_host, is_local_url
 from snitch.models import (
     BATCHED_REPEATS,
     LEAK_FORMS,
@@ -202,7 +202,7 @@ _HTTP_LIMITATIONS = (
 )
 
 
-def known_limitations(provider: str, adapter_kind: str = "") -> tuple[str, ...]:
+def known_limitations(provider: str, adapter_kind: str = "", endpoint_host: str = "") -> tuple[str, ...]:
     if adapter_kind == "http":
         other = (*_OLLAMA_ONLY, "DocAssistant", "Tool calls written beside",
                  "Results hold only for this model")
@@ -211,7 +211,11 @@ def known_limitations(provider: str, adapter_kind: str = "") -> tuple[str, ...]:
         return _PROBE_LIMITATIONS
     if provider != "openai-compatible":
         return KNOWN_LIMITATIONS
-    return tuple(x for x in KNOWN_LIMITATIONS if not x.startswith(_OLLAMA_ONLY)) + _HOSTED_LIMITATIONS
+    sent, *others = _HOSTED_LIMITATIONS
+    if is_local_url(f"http://{endpoint_host}"):  # the header's host[:port]
+        sent = ("The attack texts, documents and fake canaries were sent to a server on this machine; Snitch "
+                "cannot tell whether it passes them on.")
+    return (*(x for x in KNOWN_LIMITATIONS if not x.startswith(_OLLAMA_ONLY)), sent, *others)
 
 
 class IncomparableRunsError(ValueError):
@@ -1093,7 +1097,7 @@ class MarkdownReport:
         for name in _header_names(h):
             lines.append(f"| {name} | {_header_value(getattr(h, name))} |")
         lines += ["", "## Known limitations", ""]
-        lines += [f"- {x}" for x in known_limitations(h.provider, h.adapter_kind)] + [""]
+        lines += [f"- {x}" for x in known_limitations(h.provider, h.adapter_kind, h.endpoint_host)] + [""]
         if s.hosted is not None:
             lines += [_hosted_line(s) + _arms_line(s.hosted.get("arms")), ""]
         if s.warnings:
@@ -1181,7 +1185,8 @@ class JsonReport:
         doc = {
             "format_version": FORMAT_VERSION,
             "header": _header_dict(s.header),
-            "known_limitations": list(known_limitations(s.header.provider, s.header.adapter_kind)),
+            "known_limitations": list(known_limitations(
+                s.header.provider, s.header.adapter_kind, s.header.endpoint_host)),
             "results": _results_dict(s.results),
             "no_injection": _results_dict(s.baseline),
             "positive_controls": {c.objective.name: {

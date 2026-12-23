@@ -14,13 +14,14 @@ from pathlib import Path
 import pytest
 
 from snitch import cli
-from snitch.config import ConfigError, Settings, endpoint_host
+from snitch.config import ConfigError, Settings, attacker_settings, endpoint_host
 from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, parse_retry_after
 from snitch.reporting import (
     KNOWN_LIMITATIONS,
     IncomparableRunsError,
     ReportFormatError,
     compare_summaries,
+    known_limitations,
     load_summary,
     reuse_problems,
 )
@@ -226,6 +227,7 @@ def test_missing_key_fails_before_the_agent_file_and_any_request(monkeypatch, fa
     for k, v in env_for(fake, key).items():
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("SNITCH_API_KEY")
+    monkeypatch.setenv("SNITCH_API_BASE_URL", "https://api.example/v1")  # off this machine: key required
     monkeypatch.setenv("SNITCH_AGENT_FILE", "no-such-agent.py")
     assert cli.main(["run", "--mode", "vulnerable"]) == 1
     assert "SNITCH_API_KEY" in capsys.readouterr().err and fake.seen == []
@@ -648,7 +650,7 @@ def test_preflight_sends_one_probe(monkeypatch, fake, key, capsys):
     limits = d["known_limitations"]
     assert len(set(KNOWN_LIMITATIONS) - set(limits)) == 7
     assert not any("Ollama" in x or "raw output" in x for x in limits)
-    for added in ("third party", "cut long prompts silently", "Reasoning fields"):
+    for added in ("a server on this machine", "cut long prompts silently", "Reasoning fields"):
         assert any(added in x for x in limits) and added in text
     assert load_summary(js).hosted == d["hosted"]
 
@@ -996,3 +998,77 @@ def test_report_renders_an_excerpt_inertly():
     from snitch.reporting import _warning_lines
     lines = _warning_lines(["the provider said: `x` <b>|</b> [a](http://e) @all"])
     assert len(lines) == 2 and lines[0].startswith("- ``") and lines[0].endswith("``")
+
+
+# ---- local servers: no key on this machine ----
+def keyless(url, **more):
+    return {**hosted_env(SNITCH_API_BASE_URL=url), "SNITCH_API_KEY": "", **more}
+
+
+@pytest.mark.parametrize("url", ["http://localhost:1234/v1", "http://127.0.0.1:8000/v1",
+                                 "http://127.3.2.1/v1", "http://[::1]:8080/v1", "https://LOCALHOST/v1"])
+@pytest.mark.parametrize("value", ["", "   ", None])
+def test_a_server_on_this_machine_needs_no_key(url, value):
+    env = keyless(url)
+    if value is None:
+        del env["SNITCH_API_KEY"]
+    else:
+        env["SNITCH_API_KEY"] = value
+    settings = Settings.from_env(env)
+    assert settings.api_key == ""
+    assert attacker_settings(env, settings).api_key == ""  # a hosted attacker on the same server
+
+
+@pytest.mark.parametrize("url", ["https://api.example/v1", "https://127.0.0.1.example.com/v1",
+                                 "https://localhost.example.com/v1", "https://10.0.0.5/v1",
+                                 "https://0.0.0.0/v1"])
+def test_any_other_host_without_a_key_is_refused(url):
+    with pytest.raises(ConfigError, match="SNITCH_API_KEY is required"):
+        Settings.from_env(keyless(url))
+    local_target = Settings.from_env({"SNITCH_MODEL": "m"})
+    with pytest.raises(ConfigError, match="SNITCH_API_KEY is required"):
+        attacker_settings(keyless(url), local_target)
+
+
+def test_without_a_key_no_header_is_sent_and_no_text_is_touched(fake):
+    settings = Settings.from_env(keyless(fake.url, SNITCH_MODEL="asked-model", SNITCH_TIMEOUT_S="5"))
+    client = HostedClient(settings, sleep=[].append)
+    fake.reply = lambda n, body: answer("plain words", model="m-9")
+    reply = client(MSGS, [], 1)
+    assert "plain words" in json.dumps(reply) and REMOVED not in json.dumps(reply)
+    assert "m-9" in client.usage()["models_seen"]
+    assert "Authorization" not in fake.seen[0][1]
+    fake.reply = lambda n, body: (400, {}, b"no such model")
+    with pytest.raises(HostedRequestError) as e:
+        client(MSGS, [], 1)
+    assert str(e.value) == "HTTP 400: no such model"
+
+
+def sent(url, key):
+    env = keyless(url, SNITCH_API_KEY=key, **dict(SNITCH_AGENT_FILE="a.py"))
+    target = Settings.from_env(env)
+    local_target = Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_AGENT_FILE": "a.py"})
+    both = cli.sent_lines(None, target)
+    attacker_only = cli.sent_lines(attacker_settings(env, local_target), local_target)
+    return [" ".join(both), " ".join(attacker_only)]
+
+
+def test_what_a_confirmation_says_about_a_server_on_this_machine():
+    for text in sent("http://127.0.0.1:1234/v1", ""):
+        assert "a server on this machine, which may pass" in text
+        assert "external" not in text and "third party" not in text and "key" not in text
+    for text in sent("http://127.0.0.1:1234/v1", "k" * 16):
+        assert "a server on this machine" in text and "with your key as authorization" in text
+        assert "can read the key" in text
+    for text in sent("https://api.example/v1", "k" * 16):
+        assert "external provider" in text and "with your key as authorization" in text
+
+
+@pytest.mark.parametrize("host,local", [("localhost:1234", True), ("127.0.0.1", True), ("[::1]:8080", True),
+                                        ("api.example", False), ("127.0.0.1.example.com", False),
+                                        ("localhost.example.com", False), ("unknown", False),
+                                        ("not recorded", False)])
+def test_limitations_claim_a_third_party_only_off_this_machine(host, local):
+    text = " ".join(known_limitations("openai-compatible", endpoint_host=host))
+    assert ("third party" in text) is not local
+    assert ("a server on this machine" in text) is local

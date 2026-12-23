@@ -1040,7 +1040,8 @@ def _limits(methods, named_by) -> list[str]:
         if m["key"] == "adaptive":
             out += [ATTACK_INTERVAL_NOTE, ATTACK_ERROR_NOTE, _ADAPTIVE_LIMIT]
         for s, label in zip(mine, m["labels"], strict=True):
-            out += known_limitations(s.header.provider, s.header.adapter_kind)
+            out += known_limitations(s.header.provider, s.header.adapter_kind,
+                                     s.header.endpoint_host)
             if s.hosted is not None:
                 out.append(f"{m['name']}, {label.lower()}: {_hosted_line(s)}")
     return list(dict.fromkeys(out))

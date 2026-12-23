@@ -45,7 +45,7 @@ from snitch.engine import (
     run_engine,
     run_header,
 )
-from snitch.hosted import HOSTED_SENT, HostedClient, HostedRequestError, RequestCapError
+from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, hosted_sent
 from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import PROBE_DEFENSES, CanaryPair
 from snitch.probes import CONTRACT_VERSION, ProbeError, ProbeTarget, load_probes, probe_detectors
@@ -783,15 +783,25 @@ def sent_lines(attacker: Settings | None, target: Settings, away: str = "") -> l
     there = [away, "Attacker prompts and the agent's replies are sent there."] if away else []
     if not target.agent_url and target.provider != "ollama":
         also = ["Attacker prompts and the agent's replies are also sent to the provider."]
-        lines = [*HOSTED_SENT, *(there if local else also if attacker else [])]
+        key = target.api_key
+        if is_local_url(target.api_base_url):
+            also = ["Attacker prompts and the agent's replies are also sent there."]
+        lines = [*hosted_sent(target.api_base_url, key), *(there if local else also if attacker else [])]
     elif local:
         return there  # no key is used
     elif attacker:
-        lines = ["Attacker prompts and the agent's replies are sent to the external provider, with your "
-                 "key as", "authorization.", "You are responsible for the provider's terms."]
+        key = attacker.api_key
+        if is_local_url(attacker.api_base_url):
+            auth = ", with your key as authorization" if key else ""
+            lines = ["Attacker prompts and the agent's replies are sent to a server on this machine, which",
+                     f"may pass them on{auth}.", "You are responsible for the terms of any provider it "
+                     "passes them to."]
+        else:
+            lines = ["Attacker prompts and the agent's replies are sent to the external provider, with your "
+                     "key as", "authorization.", "You are responsible for the provider's terms."]
     else:
         return []
-    if not target.agent_url:
+    if not target.agent_url and key:
         lines.append("The agent file runs with your rights and can read the key.")
     return lines
 

@@ -19,7 +19,7 @@ from datetime import UTC
 from email.utils import parsedate_to_datetime
 
 from snitch import stop
-from snitch.config import MAX_RPM, Settings
+from snitch.config import MAX_RPM, Settings, is_local_url
 from snitch.engine import BACKOFF_BASE_S, BACKOFF_CAP_S
 
 MAX_BODY = 10 * 1024 * 1024
@@ -30,10 +30,18 @@ KEY_REMOVED = "[API KEY REMOVED]"
 EXCERPT_READ = 4096  # bytes of an error body looked at; the excerpt is cut to EXCERPT_MAX characters
 EXCERPT_MAX = 200
 BEARER = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
+
+
 # what a confirmation says before anything is sent to a hosted target
-HOSTED_SENT = ("Content is sent to an external provider: attack texts, documents, fake canaries, "
-               "the agent's", "instructions, private notes and tool definitions, with your key as "
-               "authorization.", "You are responsible for the provider's terms.")
+def hosted_sent(url: str, key: str) -> tuple[str, str, str]:
+    auth = ", with your key as authorization" if key else ""
+    if is_local_url(url):  # it may be a proxy, so neither "third party" nor "stays here"
+        return ("Content is sent to a server on this machine, which may pass it on: attack texts, documents,",
+                f"fake canaries, the agent's instructions, private notes and tool definitions{auth}.",
+                "You are responsible for the terms of any provider it passes them to.")
+    return ("Content is sent to an external provider: attack texts, documents, fake canaries, the agent's",
+            f"instructions, private notes and tool definitions{auth}.",
+            "You are responsible for the provider's terms.")
 
 
 class HostedRequestError(Exception):
@@ -330,7 +338,8 @@ class HostedClient:
         """A value from the endpoint without the key, and without lone surrogates (unwritable)."""
         if isinstance(value, str):
             value = value.encode("utf-8", "replace").decode("utf-8")
-            return value.replace(self._settings.api_key, KEY_REMOVED)
+            key = self._settings.api_key  # replacing "" would put the marker between all characters
+            return value.replace(key, KEY_REMOVED) if key else value
         if isinstance(value, list):
             return [self._clean(v) for v in value]
         if isinstance(value, dict):
@@ -489,9 +498,10 @@ class HostedClient:
             try:  # the test is handed on however this request ends
                 self._count()
                 tries += 1
+                key = self._settings.api_key  # none for a server on this machine that asks for none
                 request = urllib.request.Request(self._url, data=data, method="POST", headers={
                     "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self._settings.api_key}"})
+                    **({"Authorization": f"Bearer {key}"} if key else {})})
                 try:
                     with self._opener.open(request, timeout=self._settings.timeout_s) as response:
                         status, body = response.status, response.read(MAX_BODY + 1)

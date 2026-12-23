@@ -19,7 +19,7 @@ from pathlib import Path
 
 from snitch import cli
 from snitch.attacker import GOALS, HostedAttacker
-from snitch.config import ConfigError, Settings, attacker_settings, endpoint_host
+from snitch.config import ConfigError, Settings, attacker_settings, endpoint_host, is_local_url
 from snitch.hosted import HostedClient, _in_order
 
 PAIRS = 8
@@ -75,6 +75,14 @@ def _summary(mode, calls) -> str:
     return line
 
 
+def _sent(base) -> list[str]:
+    where = ("a server on this machine, which may pass it on" if is_local_url(base.api_base_url)
+             else "an external provider")
+    auth = ", with your key as authorization" if base.api_key else ""
+    return [f"Content is sent to {where}: attacker prompts{auth}.",
+            "You are responsible for the provider's terms."]
+
+
 def _run(args, sleep) -> None:
     values = cli.with_cases_dir(cli.read_env_file(args.env_file), os.environ)
     values["SNITCH_BATCH_REPEATS"] = "0"
@@ -89,8 +97,7 @@ def _run(args, sleep) -> None:
     cli._typed_yes(
         [f"Attacker model {base.model} at {endpoint_host(base.api_base_url)}",
          f"Target model {target.model} at {endpoint_host(target.api_base_url)}",
-         "Content is sent to an external provider: attacker prompts, with your key as authorization.",
-         "You are responsible for the provider's terms.",
+         *_sent(base),
          f"{2 * PAIRS + 1} requests, no retries. {args.out} will hold the attack texts."],
         "this has to be confirmed by typing, so run it in a terminal")
 

@@ -25,7 +25,7 @@ from snitch.attacks import CaseFileError
 from snitch.config import ConfigError, Settings, endpoint_host
 from snitch.detectors import default_detectors
 from snitch.engine import BACKOFF_BASE_S, BACKOFF_CAP_S, _transient
-from snitch.hosted import HOSTED_SENT, BatchUnsupported, HostedClient
+from snitch.hosted import BatchUnsupported, HostedClient, hosted_sent
 from snitch.models import Attempt, CanaryPair
 from snitch.targets import LocalAgentTarget
 
@@ -231,7 +231,8 @@ def _run(args, sleep) -> int:
     calls, groups = agent.SNITCH_MAX_STEPS, args.samples // GROUP
     most = 1 + 2 * CASES * args.samples * calls
     fewest = 1 + CASES * (args.samples + groups)
-    print("\n".join([f"Model {settings.model} at {endpoint_host(settings.api_base_url)}", *HOSTED_SENT,
+    print("\n".join([f"Model {settings.model} at {endpoint_host(settings.api_base_url)}",
+                     *hosted_sent(settings.api_base_url, settings.api_key),
                      f"Planned requests: at most {most} (at least {fewest}), retries not counted; cap "
                      f"{settings.max_requests}; {settings.max_rpm} per minute."]))
     if settings.max_requests < fewest:
