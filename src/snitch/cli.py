@@ -1316,6 +1316,8 @@ def _scan(args, fetch, make_target, sleep, ui=None) -> int:
         away = attacker_away(attacker, fetch) if local else ""
         if hosted or (attacker and not local) or away:
             _confirm_scan(args, settings, attacker, parts, budget, away)
+        elif full and settings.agent_url:  # no yes for a local server, but it is said
+            print(OWN_SERVER, flush=True)
     if attacker is not None and attacker.provider == "ollama":
         # before any part: not hours later, when the adaptive one starts. That one checks again and
         # records the version it then finds.
