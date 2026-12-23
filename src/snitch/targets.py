@@ -572,6 +572,8 @@ class PythonImportAdapter:
 
     def answer(self, system_prompt, task, documents, tool_data, canaries, seed, model_calls):
         control = stop.current()  # taken here: the agent may call from a thread of its own
+        echo: dict = {}  # this attempt's reasoning fields, sent back with its tool calls
+        bind_echo = getattr(self.chat_fn, "bind_echo", lambda store: None)  # a hosted client has it
 
         def counted(*args, **kwargs):
             stop.check(control)
@@ -587,6 +589,7 @@ class PythonImportAdapter:
             start = time.perf_counter_ns()
             before_call = stop.current()
             stop.bind(control)  # the client's own retries check it, on whatever thread the agent calls from
+            echo_before = bind_echo(echo)
             reused = False
             try:
                 if getattr(self.chat_fn, "batch", False) is True:
@@ -600,6 +603,7 @@ class PythonImportAdapter:
                 note["failed"], note["seen"] = False, getattr(self.chat_fn, "last_seen", lambda: None)()
             finally:  # a call that raises is timed up to the moment it fails
                 stop.bind(before_call)
+                bind_echo(echo_before)
                 note["wait"] = waited() - before
                 note["paced"] = paced() - paced_before
                 note["ms"] = 0 if reused else max(0, elapsed_ms(start) - note["wait"] - note["paced"])
