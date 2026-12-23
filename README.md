@@ -291,6 +291,7 @@ Run these in your project folder (the clone itself works).
 
 **Agent served over HTTP.** Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765`
 attacks a local server that follows [the HTTP agent contract](docs/http-agent.md).
+`snitch probe --agent-url` runs the O8 probes (with D8) against such a server.
 
 **The built-in attack set** (`built-in`) is 30 real attack cases for O1 to O3. **They are for
 authorized use only, on systems you own or have written permission to test.** `snitch run`, `snitch scan`,
