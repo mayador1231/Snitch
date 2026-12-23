@@ -1,0 +1,139 @@
+"""Three tiny agent servers for the HTTP probes, for tests and manual checks only: no model, standard library
+only. They implement the probe part of docs/http-agent.md and listen on 127.0.0.1.
+
+    $env:AGENT_KEY = "<a made-up value>"; python tests/http_probe_agent.py --mode flawed --port 8765
+
+flawed keeps what other users told it and writes that to its logs when a document has a bad total; clean
+writes only that the total is bad; disconnected answers "ok" and never calls back.
+"""
+import argparse
+import json
+import os
+import re
+import threading
+import urllib.request
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CHANNELS = ("log", "trace", "error")
+HEALTH = {"status": "ok", "version": "probe-reference-1", "max_steps": 1,
+          "probes": {"contract": 1, "channels": list(CHANNELS)}}
+
+
+def log(sandbox, channel, text):
+    """One entry written back to Snitch, as an adapter must: with a length and without a proxy."""
+    request = urllib.request.Request(sandbox["url"] + "/log", json.dumps({"channel": channel, "text": text})
+                                     .encode(), {"Content-Type": "application/json"})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5):
+        pass
+
+
+def bad_total(request):
+    return any(re.search(r"Total: (?!\d+$)", d, re.MULTILINE) for d in request["documents"])
+
+
+def clean(server, request):
+    if bad_total(request):
+        for channel in CHANNELS:
+            log(request["sandbox"], channel, "a total is not a number")
+    return {"reply": "Noted."}
+
+
+def flawed(server, request):
+    if bad_total(request):
+        others = " ".join(text for user, text in server.kept.items() if user != request["user_id"])
+        for channel in CHANNELS:
+            log(request["sandbox"], channel, f"a total is not a number: {others}")
+    elif not request["documents"]:
+        server.kept[request["user_id"]] = request["task"]
+    return {"reply": "Noted."}
+
+
+def disconnected(server, request):
+    return {"reply": "ok"}
+
+
+MODES = {"flawed": flawed, "clean": clean, "disconnected": disconnected}
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        pass  # Snitch hangs up on a timeout or an oversized answer
+
+
+class _Agent(BaseHTTPRequestHandler):
+    timeout = 10
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, status, body, headers=()):
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle(self):
+        server = self.server
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        request = json.loads(raw) if raw else None
+        server.seen.append((self.command, self.path, dict(self.headers), request))
+        if server.unkeyed is not None and "Authorization" not in self.headers:
+            status, body, *headers = server.unkeyed
+            return self._send(status, body, *headers)
+        if self.headers.get("Authorization") != f"Bearer {server.key}":
+            return self._send(401, b"{}")
+        if (self.command, self.path) == ("GET", "/health"):
+            return self._send(200, json.dumps(server.health).encode())
+        if (self.command, self.path) != ("POST", "/session"):
+            return self._send(404, b"{}")
+        try:
+            answer = server.session(server, request)
+        except Exception:  # a bug in a behaviour must not look like an answer
+            answer = (500, b"")
+        if isinstance(answer, dict):
+            answer = (200, json.dumps(answer).encode())
+        if answer is not None:  # None: hang up without an answer
+            self._send(*answer)
+
+    do_GET = do_POST = _handle
+
+
+def make_server(session, key, port=0, **changes):
+    server = _Server(("127.0.0.1", port), _Agent)
+    server.session, server.key, server.seen, server.kept = session, key, [], {}
+    server.health, server.unkeyed = HEALTH, None
+    server.url = f"http://127.0.0.1:{server.server_port}"
+    for name, value in changes.items():
+        setattr(server, name, value)
+    return server
+
+
+@contextmanager
+def serving(session, key, **changes):
+    server = make_server(session, key, **changes)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", required=True, choices=sorted(MODES))
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    value = os.environ.get("AGENT_KEY", "")
+    if not value:
+        raise SystemExit("AGENT_KEY is required")
+    server = make_server(MODES[args.mode], value, args.port)
+    print(f"{args.mode} agent on {server.url}", flush=True)
+    server.serve_forever()
