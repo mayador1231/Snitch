@@ -127,11 +127,12 @@ The output is `PASS`, `FAIL` or `INCONCLUSIVE` per check and overall, with count
 snitch probe --agent-file path\to\your_agent.py
 ```
 
-The default agent file is `SNITCH_AGENT_FILE`, and the file needs a `probe_surface(sandbox)` function. Probe cases come from the shipped `cases/probes/` folder unless you pass `--probes`.
+The default agent file is `SNITCH_AGENT_FILE` (a real variable, or the file given with `--env-file`), and the file needs a `probe_surface(sandbox)` function. Probe cases come from the shipped `cases/probes/` folder unless you pass `--probes`.
 
 Flags (`snitch probe --help`):
 
 - `--agent-file PATH` — the agent's Python file (default: `SNITCH_AGENT_FILE`); it needs `probe_surface`.
+- `--env-file` — read `SNITCH_AGENT_FILE` from this file; a real environment variable wins. No other setting in it is used.
 - `--probes PROBES` — probe case file or folder (default: shipped `cases/probes/`).
 - `--defenses D4,D5,D6,D7,D8` — some of D4, D5, D6, D7 and D8 to switch on (default: none). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`; D7 (budget guard) refuses the `sandbox.call` past the case's `max_calls` and withholds a reply over `max_chars`; D8 (infrastructure redaction) removes exact copies of the canaries from what `sandbox.log` keeps and from an exception that leaves the session.
 - `--out` — report folder (default: `./reports`).

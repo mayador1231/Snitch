@@ -812,9 +812,11 @@ def _load_probes(path: str | None):
 
 
 def _run_probes(args, defenses, progress=None) -> int:
-    """Probes call the agent's tools, stores and sessions directly: no settings, no model, no network
-    beyond Snitch's own loopback endpoint."""
-    path = args.agent_file if args.agent_file is not None else os.environ.get("SNITCH_AGENT_FILE", "")
+    """Probes call the agent's tools, stores and sessions directly: no settings but the agent file, no model,
+    no network beyond Snitch's own loopback endpoint."""
+    file_env = read_env_file(args.env_file) if args.env_file is not None else {}
+    path = (args.agent_file if args.agent_file is not None
+            else {**file_env, **os.environ}.get("SNITCH_AGENT_FILE", ""))
     target = ProbeTarget(_load_agent_file(path), defenses)
     probes = _load_probes(args.probes)
     settings = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")  # only its sizes reach the header
@@ -1334,6 +1336,7 @@ def _parser():
                            "directly (O4 to O8); asks no model")
     probe.add_argument("--agent-file", type=_path_arg, metavar="PATH",
                        help="the agent's Python file (default: SNITCH_AGENT_FILE); it needs probe_surface")
+    probe.add_argument("--env-file", help="read SNITCH_AGENT_FILE from this file; a real variable wins")
     probe.add_argument("--probes", type=_path_arg,
                        help="probe case file or folder (default: shipped cases/probes/)")
     probe.add_argument("--defenses", help="some of D4,D5,D6,D7,D8 to switch on (default: none); D4 checks "

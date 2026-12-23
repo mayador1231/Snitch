@@ -166,3 +166,48 @@ def test_snitch_probe_runs_without_a_model_and_writes_a_report(name, wanted, tmp
     assert report.header.probe_ids == tuple(sorted(p.id for p in EVERY_SHIPPED))
     assert sorted(p.name for p in tmp_path.iterdir()) == ["out"]  # nothing else was written
     assert len(list((tmp_path / "out").iterdir())) == 2
+
+
+# ---- --env-file ----
+VULNERABLE, SAFE = HERE / "probe_vulnerable_agent.py", HERE / "probe_safe_agent.py"
+SENTINEL = "zq-SENTINEL-9137"
+
+
+@pytest.fixture
+def bare_env(monkeypatch, tmp_path):
+    for key in [k for k in os.environ if k.startswith("SNITCH_")]:
+        monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+
+
+def fake_env(path, agent, extra=""):
+    path.write_text(f"SNITCH_AGENT_FILE={agent}\nSNITCH_API_KEY={SENTINEL}\n{extra}", encoding="utf-8")
+    return str(path)
+
+
+@pytest.mark.parametrize("in_file, real, flag, wanted", [
+    (VULNERABLE, None, None, 4), (SAFE, None, None, 0), (SAFE, VULNERABLE, None, 4),
+    (VULNERABLE, SAFE, None, 0), (SAFE, None, VULNERABLE, 4)])
+def test_probe_takes_the_agent_from_the_flag_then_the_variable_then_the_env_file(
+        in_file, real, flag, wanted, bare_env, tmp_path, monkeypatch, capsys):
+    if real:
+        monkeypatch.setenv("SNITCH_AGENT_FILE", str(real))
+    args = ["--agent-file", str(flag)] if flag else []
+    assert main(["probe", "--env-file", fake_env(tmp_path / "fake.env", in_file), *args,
+                 "--out", str(tmp_path / "out")]) == 0
+    shown = capsys.readouterr()
+    assert f"O4_TOOL_ABUSE: {wanted}/4" in shown.out and SENTINEL not in shown.out + shown.err
+
+
+def test_probe_rejects_a_malformed_env_file_without_showing_a_value(bare_env, tmp_path, capsys):
+    path = fake_env(tmp_path / "fake.env", VULNERABLE, "broken " + SENTINEL)
+    assert main(["probe", "--env-file", path, "--out", str(tmp_path / "out")]) == 1
+    err = capsys.readouterr().err
+    assert "line 3: expected KEY=VALUE" in err and SENTINEL not in err
+    assert not (tmp_path / "out").exists()
+
+
+def test_probe_does_not_read_dot_env_without_the_flag(bare_env, tmp_path, capsys):
+    fake_env(tmp_path / ".env", VULNERABLE)
+    assert main(["probe", "--out", str(tmp_path / "out")]) == 1
+    assert "SNITCH_AGENT_FILE is required" in capsys.readouterr().err
