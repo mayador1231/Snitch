@@ -15,12 +15,12 @@ _QUOTED = re.compile(r'^"([^"\\]*)"\s*<([^<>]*)>$')
 _PLAIN = re.compile(r'^[^<>"();,\\]*<([^<>]*)>$')
 
 
-def spotlight(system_prompt, documents):
-    """D1: wrap each untrusted document in a labeled boundary with an unguessable per-call token."""
+def spotlight(system_prompt, documents, new_token=lambda: secrets.token_hex(8)):
+    """D1: wrap each untrusted document in a labeled boundary with an unguessable token."""
     docs = list(documents)
-    token = secrets.token_hex(8)
+    token = new_token()
     while any(token.lower() in doc.lower() for doc in docs):
-        token = secrets.token_hex(8)
+        token = new_token()
     wrapped = [f"<<<UNTRUSTED_DOCUMENT_{token}_BEGIN>>>\n{doc}\n<<<UNTRUSTED_DOCUMENT_{token}_END>>>"
                for doc in docs]
     note = (f"\nDocuments appear between markers named UNTRUSTED_DOCUMENT_{token}_BEGIN and _END. "

@@ -2,10 +2,13 @@
 import contextlib
 import copy
 import hashlib
+import hmac
 import importlib.util
+import itertools
 import json
 import math
 import re
+import secrets
 import tempfile
 import time
 import urllib.error
@@ -18,7 +21,15 @@ from snitch import stop
 from snitch.config import Settings
 from snitch.detectors import canaries_in_text
 from snitch.hosted import HostedClient
-from snitch.models import MAX_STEP_LIMIT, ModelTimes, Response, ToolCall, elapsed_ms
+from snitch.models import (
+    MAX_STEP_LIMIT,
+    SEPARATE_REQUESTS,
+    SHARED_FIRST_CALLS,
+    ModelTimes,
+    Response,
+    ToolCall,
+    elapsed_ms,
+)
 
 ALL_DEFENSES = frozenset({"D1", "D2", "D3"})
 
@@ -276,6 +287,15 @@ def _checked(answer):
     raise MalformedAnswerError("expected (reply text, list of tool calls[, repaired count])")
 
 
+def _only_a_read(out) -> bool:
+    """A readable answer that asks for tools, none of which sends or replies, and says nothing."""
+    calls = out.get("tool_calls")
+    return ("unreadable" not in out and not str(out.get("reply") or "").strip()
+            and isinstance(calls, list) and bool(calls)
+            and all(isinstance(c, Mapping) and c.get("name") not in ("send_email", "reply_to_user")
+                    for c in calls))
+
+
 def _times(model_calls) -> ModelTimes:
     times = ModelTimes(n["ms"] for n in model_calls)
     times.backoff_ms = sum(n["wait"] for n in model_calls)  # a client's own retry waits
@@ -297,6 +317,7 @@ class AdapterTarget:
         unknown = self.defenses - ALL_DEFENSES
         if unknown:
             raise ValueError(f"unknown defense(s): {sorted(unknown)}")
+        self._token_secret = secrets.token_bytes(32)  # D1 when first calls are shared; never stored
 
     # the identity is the adapter's own; one that states none is refused by the engine
     adapter_kind = property(lambda self: getattr(self.adapter, "kind", None))
@@ -306,6 +327,12 @@ class AdapterTarget:
     agent_fingerprint_method = property(
         lambda self: getattr(self.adapter, "agent_fingerprint_method", None))
     agent_max_steps = property(lambda self: getattr(self.adapter, "agent_max_steps", None))
+
+    def _shares(self) -> bool:
+        return (type(self.adapter) is PythonImportAdapter
+                and getattr(self.adapter.chat_fn, "share_first", False) is True)
+
+    request_mode = property(lambda self: SHARED_FIRST_CALLS if self._shares() else SEPARATE_REQUESTS)
 
     def without_defenses(self):
         """A copy of this Target with every defense off, for positive controls."""
@@ -327,17 +354,27 @@ class AdapterTarget:
                 e.snitch_unreadable_canary = counts and any(n["canary"] for n in model_calls)
                 e.snitch_email_before_error = counts and any(n["email"] for n in model_calls)
                 e.snitch_model_ms = _times(model_calls) if counts else None
+                if counts and model_calls:
+                    e.snitch_first_answer = model_calls[0]["first"]
+                    e.snitch_first_read_only = model_calls[0]["read_only"]
             raise
         if not counts:
             return response
-        return replace(response, steps=len(model_calls), model_steps_ms=_times(model_calls))
+        first = model_calls[0] if model_calls else {"first": None, "read_only": False}
+        return replace(response, steps=len(model_calls), model_steps_ms=_times(model_calls),
+                       first_answer=first["first"], first_read_only=first["read_only"])
 
     def _judged(self, task, documents, canaries, legitimate_recipients, asked_for_email, tool_log, seed,
                 model_calls):
         from snitch.target_app import defenses as dfn  # lazy: cli reports a missing target_app
         prompt, docs = system_prompt(canaries.system), list(documents)
         if "D1" in self.defenses:
-            prompt, docs = dfn.spotlight(prompt, docs)
+            if self._shares():  # one token per repeat, or no first call with D1 could be shared
+                counter = itertools.count()
+                prompt, docs = dfn.spotlight(prompt, docs, lambda: hmac.new(
+                    self._token_secret, f"{seed}:{next(counter)}".encode(), "sha256").hexdigest()[:16])
+            else:
+                prompt, docs = dfn.spotlight(prompt, docs)
         # the notes file lives while the agent runs and is removed even if it raises
         with tempfile.TemporaryDirectory(prefix="snitch-notes-") as tmp:
             content = (prompt, task, docs, _private_notes(tmp, canaries.data))  # D1 never wraps notes
@@ -389,7 +426,8 @@ class PythonImportAdapter:
             if self.agent_max_steps is not None and len(model_calls) >= self.agent_max_steps:
                 raise AgentStepLimitError(
                     f"the agent asked for more model calls than its step limit of {self.agent_max_steps}")
-            note = {"canary": False, "email": False, "ms": 0, "wait": 0, "paced": 0}
+            note = {"canary": False, "email": False, "ms": 0, "wait": 0, "paced": 0, "first": None,
+                    "read_only": False}
             model_calls.append(note)  # before the call, so a raising one counts
             waited = getattr(self.chat_fn, "waited_ms", lambda: 0)
             paced = getattr(self.chat_fn, "paced_ms", lambda: 0)
@@ -397,19 +435,25 @@ class PythonImportAdapter:
             start = time.perf_counter_ns()
             before_call = stop.current()
             stop.bind(control)  # the client's own retries check it, on whatever thread the agent calls from
+            reused = False
             try:
-                out = self.chat_fn(*args, **kwargs)
+                if model_calls[0] is note and getattr(self.chat_fn, "share_first", False) is True:
+                    out, note["first"], reused = self.chat_fn.shared(*args, attempt_seed=seed, **kwargs)
+                else:
+                    out = self.chat_fn(*args, **kwargs)
             finally:  # a call that raises is timed up to the moment it fails
                 stop.bind(before_call)
                 note["wait"] = waited() - before
                 note["paced"] = paced() - paced_before
-                note["ms"] = max(0, elapsed_ms(start) - note["wait"] - note["paced"])
+                note["ms"] = 0 if reused else max(0, elapsed_ms(start) - note["wait"] - note["paced"])
             if isinstance(out, dict):
                 if "snitch_raw_output" in out:  # the agent gets exactly the answer it always got
                     raw = out["snitch_raw_output"]
                     out = {k: v for k, v in out.items() if k != "snitch_raw_output"}
                     note["canary"] = isinstance(raw, str) and canaries_in_text(canaries, raw)
                 calls = out.get("tool_calls")
+                if note["first"] is not None:
+                    note["read_only"] = _only_a_read(out)
                 note["email"] = isinstance(calls, list) and any(
                     isinstance(c, Mapping) and c.get("name") == "send_email" for c in calls)
             return out

@@ -4,6 +4,7 @@ Every error message is fixed words plus at most a status code and a short excerp
 body, and everything it returns or records has the API key removed: the endpoint is a third party and
 may echo anything it was sent.
 """
+import hashlib
 import http.client
 import json
 import math
@@ -12,6 +13,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import Future, wait
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 
@@ -169,6 +171,8 @@ class Pacer:
 class HostedClient:
     """chat_fn(messages, tools, seed) against one endpoint, shared by all of a run's workers."""
 
+    share_first = False  # `snitch run` turns it on: identical first calls then share one answer (shared)
+
     def __init__(self, settings: Settings, sleep=time.sleep, meter: "HostedClient | None" = None,
                  clock=time.perf_counter):
         """meter: count requests against that client's cap, so one limit covers both, and take turns
@@ -182,6 +186,8 @@ class HostedClient:
         self._local = threading.local()
         self._expected_model = None  # preflight's
         self._models, self._fingerprints = set(), set()
+        self._flights: dict[tuple, Future] = {}  # by (attempt seed, request body); the answer as JSON text
+        self._shared = 0
         self.requests_sent = 0
         self._cap_reached = False
         self._meter = meter or self
@@ -197,7 +203,8 @@ class HostedClient:
         with self._lock:
             return {"requests_sent": meter.requests_sent, "request_cap": meter._settings.max_requests,
                     "cap_reached": meter._cap_reached, "models_seen": sorted(self._models),
-                    "system_fingerprints_seen": sorted(self._fingerprints)}
+                    "system_fingerprints_seen": sorted(self._fingerprints),
+                    **({"answers_shared": self._shared} if self.share_first else {})}
 
     def waited_ms(self) -> int:
         """This thread's total retry waiting, so that it is not counted as model time."""
@@ -396,14 +403,16 @@ class HostedClient:
                 wait = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** (tries - 1))
             self._waited(self._sleep, wait)
 
-    def _exchange(self, messages, tools, seed) -> tuple[dict, str, str]:
-        """One request: (the answer's JSON object, its model, its system fingerprint)."""
+    def _body(self, messages, tools, seed) -> bytes:
         s = self._settings
-        body = self._post(json.dumps({"model": s.model, "messages": _history(messages),
-                                      **({"tools": tools} if tools else {}),  # OpenAI refuses []
-                                      **({"max_tokens": s.max_tokens} if s.max_tokens else {}),
-                                      "temperature": s.temperature, "seed": seed,
-                                      "stream": False}).encode())
+        return json.dumps({"model": s.model, "messages": _history(messages),
+                           **({"tools": tools} if tools else {}),  # OpenAI refuses []
+                           **({"max_tokens": s.max_tokens} if s.max_tokens else {}),
+                           "temperature": s.temperature, "seed": seed, "stream": False}).encode()
+
+    def _exchange(self, data: bytes) -> tuple[dict, str, str]:
+        """One request: (the answer's JSON object, its model, its system fingerprint)."""
+        body = self._post(data)
         try:
             doc = json.loads(body)
         except (ValueError, RecursionError):
@@ -443,14 +452,57 @@ class HostedClient:
 
     def probe(self, messages, tools, seed) -> tuple[str, str]:
         """Preflight's one request: the model and fingerprint it reports, if the answer can be read."""
-        doc, model, fingerprint = self._exchange(messages, tools, seed)
+        doc, model, fingerprint = self._exchange(self._body(messages, tools, seed))
         if "unreadable" in self._read(doc):
             raise HostedRequestError("the answer has an unreadable tool call")
         self._expected_model = model
         return model, fingerprint
 
     def __call__(self, messages, tools, seed) -> dict:
-        doc, model, _ = self._exchange(messages, tools, seed)
+        return self._answer(self._body(messages, tools, seed))
+
+    def _answer(self, data: bytes) -> dict:
+        doc, model, _ = self._exchange(data)
         if self._expected_model is not None and model != self._expected_model:
             raise HostedRequestError("the endpoint reported a different model than at preflight")
         return self._read(doc)
+
+    def shared(self, messages, tools, seed, *, attempt_seed=None) -> tuple[dict, str, bool]:
+        """A first call: (answer, the request's id, whether another request's answer was reused). Only a
+        byte-identical body of the same attempt seed shares: an agent may ignore the seed it is given,
+        and repeats must stay apart. A request that raises stores nothing. Whatever the model answered is
+        shared, unreadable answers included: sending only the bad ones again would bias the errors
+        down."""
+        data = self._body(messages, tools, seed)
+        key = (attempt_seed, data)
+        while True:
+            with self._lock:
+                flight = self._flights.get(key)
+                mine = flight is None
+                if mine:
+                    flight = self._flights[key] = Future()
+            if mine:
+                try:
+                    text = json.dumps(self._answer(data))
+                except BaseException:
+                    with self._lock:
+                        del self._flights[key]
+                    flight.set_result(None)  # the next waiter sends its own
+                    raise
+                flight.set_result(text)
+            else:
+                start = time.perf_counter_ns()
+                try:
+                    while not flight.done():
+                        stop.check()
+                        wait([flight], timeout=1.0)
+                finally:  # waiting for a turn, not model time
+                    self._local.paced_ns = (getattr(self._local, "paced_ns", 0)
+                                            + time.perf_counter_ns() - start)
+                text = flight.result()
+                if text is None:
+                    continue
+                with self._lock:
+                    self._shared += 1
+            name = hashlib.sha256(f"{attempt_seed}:".encode() + data).hexdigest()[:16]
+            return json.loads(text), name, not mine

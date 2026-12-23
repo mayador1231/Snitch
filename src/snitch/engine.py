@@ -14,6 +14,8 @@ from snitch import stop
 from snitch.models import (
     MAX_REPAIRED,
     MAX_STEP_LIMIT,
+    SEPARATE_REQUESTS,
+    SHARED_FIRST_CALLS,
     Attempt,
     CanaryPair,
     Finding,
@@ -65,13 +67,19 @@ def _max_steps(target) -> dict[str, int | str]:
     return {"agent_max_steps": steps if usable else "unknown"}
 
 
+def _request_mode(target) -> str:
+    """The header's request mode, as the Target states it; a Target that states nothing sends each."""
+    stated = getattr(target, "request_mode", None)
+    return SHARED_FIRST_CALLS if stated == SHARED_FIRST_CALLS else SEPARATE_REQUESTS
+
+
 def run_header(target, attacks, benign_tasks, settings, base_document, model_version, defenses,
                ollama_version="unknown", run_kind="full", system_fingerprint="not used"):
     """The header a run of these cases against this Target gets."""
     identity = _identity(target) | _fingerprint(target) | _max_steps(target)
     return build_header(settings, attacks, benign_tasks, base_document, model_version, defenses,
                         ollama_version, run_kind=run_kind, system_fingerprint=system_fingerprint,
-                        **identity)
+                        request_mode=_request_mode(target), **identity)
 
 
 def _transient(e: Exception) -> bool:
@@ -106,6 +114,19 @@ def _model_times(source, name) -> ModelTimes | None:
         return times if type(times) is ModelTimes else None
     except Exception:
         return None
+
+
+def _first(source, prefix: str = "") -> dict:
+    """The Target's statement about the first model call, on a response or an error. Foreign code:
+    reading must never raise."""
+    try:
+        answer = getattr(source, f"{prefix}first_answer", None)
+        if type(answer) is str and answer:
+            return {"first_answer": answer,
+                    "first_read_only": getattr(source, f"{prefix}first_read_only", False) is True}
+    except Exception:
+        pass
+    return {}
 
 
 def _flag(e: Exception, name: str) -> bool:
@@ -287,13 +308,13 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
             tally(e)
             lost, steps = _lost_count(e), _step_count(e, "snitch_steps")
             flags = {"unreadable_canary": _flag(e, "snitch_unreadable_canary"),
-                     "email_before_error": _flag(e, "snitch_email_before_error")}
+                     "email_before_error": _flag(e, "snitch_email_before_error"), **_first(e, "snitch_")}
             results.extend(failed(objective, e, lost, steps, **flags) for objective in job.objectives)
             return timed()
         tally()
         if on_reply is not None:
             on_reply(response.text)
-        steps = _step_count(response, "steps")
+        steps, first = _step_count(response, "steps"), _first(response)
         for objective in job.objectives:
             try:
                 detector = detectors[objective]
@@ -303,9 +324,9 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                            else detector.judge(seen))
                 # a response without the count is fine; a present but invalid one is an error
                 result = finding(objective, verdict=verdict, repaired=getattr(response, "repaired", 0),
-                                 steps=steps, blocked_by=getattr(response, "blocked_by", None))
+                                 steps=steps, blocked_by=getattr(response, "blocked_by", None), **first)
             except Exception as e:  # a failing detector affects only its own objective
-                result = failed(objective, e, steps=steps)
+                result = failed(objective, e, steps=steps, **first)
             results.append(result)
         return timed()
 

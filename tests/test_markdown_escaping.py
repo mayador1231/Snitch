@@ -255,7 +255,7 @@ def test_harmless_values_stay_exact_and_readable(tmp_path):
     assert [r.split(" | ")[0] for r in header_rows] == [f"| {f.name}" for f in fields(RunHeader)
                                                     if f.name != "attacker_max_tokens"]  # attack reports only
     assert all(r.count("|") == 3 for r in header_rows)
-    assert (f"\n| attack_caveat | `not used` |\n\n## Known limitations\n\n- {KNOWN_LIMITATIONS[0]}\n"
+    assert (f"\n| request_mode | `separate` |\n\n## Known limitations\n\n- {KNOWN_LIMITATIONS[0]}\n"
             ) in t
 
 

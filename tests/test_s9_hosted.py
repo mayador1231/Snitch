@@ -630,16 +630,17 @@ def test_preflight_sends_one_probe(monkeypatch, fake, key, capsys):
     d = json.loads(js.read_text(encoding="utf-8"))
     host = f"127.0.0.1:{fake.server.server_port}"
     h = d["header"]
-    assert (d["format_version"], h["snitch_version"]) == (16, "0.1.16")
+    assert (d["format_version"], h["snitch_version"]) == (17, "0.1.16")
     assert (h["provider"], h["endpoint_host"], h["system_fingerprint"], h["model_version"],
             h["ollama_version"], h["model"]) == (
         "openai-compatible", host, "fp-1", "m-1", "not used", "asked-model")
     assert d["hosted"] == {"requests_sent": len(fake.seen), "request_cap": 500, "cap_reached": False,
-                           "models_seen": ["m-1"], "system_fingerprints_seen": ["fp-1"]}
+                           "models_seen": ["m-1"], "system_fingerprints_seen": ["fp-1"],
+                           "answers_shared": 0}
     assert NOTE in d["warnings"]
     out = capsys.readouterr().out
     text = md.read_text(encoding="utf-8")
-    line = f"Hosted requests: {len(fake.seen)} of cap 500"
+    line = f"Hosted requests: {len(fake.seen)} of cap 500; first answers shared: 0"
     for shown in (out, text):
         assert NOTE in shown and line in shown and "(cap reached)" not in shown
     limits = d["known_limitations"]
@@ -898,7 +899,8 @@ def test_reuse_baseline(monkeypatch, fake, key, capsys):
     out = capsys.readouterr().out
     assert "Hosted requests: 1 of cap 500 (this run's probe)" in out
     old = load_summary(base)
-    line = f"Hosted requests: {old.hosted['requests_sent']} of cap 500 (of the source run)"
+    line = (f"Hosted requests: {old.hosted['requests_sent']} of cap 500; "
+            "first answers shared: 0 (of the source run)")
     assert line in out and line in md.read_text(encoding="utf-8")
     assert load_summary(js).hosted == old.hosted
 

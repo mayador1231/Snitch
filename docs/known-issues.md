@@ -162,6 +162,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 - Proxies are ignored, so a machine that can reach the endpoint only through a proxy cannot use it.
 - `SNITCH_TIMEOUT_S` limits each wait on the connection, not the whole request: a server that sends very slowly can take longer.
 - `SNITCH_MAX_REQUESTS` counts requests, not tokens or money. It holds per run, not across runs.
+- In `snitch run`, cases of one repeat with the same task share the first answer (report format 17, `request_mode`), so they are less independent and the intervals are if anything too narrow. A bad or unreadable answer is shared too and warned about, not sent again: resending only the bad ones would bias the errors down.
 - Rate-limit retries are inside the client, so they are not in the report's retry count or a finding's `tries`; their waiting is in `backoff_ms`.
 - Tool-call arguments sent as an empty string (some servers may do this for a tool without arguments, such as `read_document`) count as unreadable, so every attempt that reads the document would be lost. The probe cannot show this; a smoke run does.
 - An answer from a different model than at preflight is discarded unread, so a canary or `send_email` in it is not counted anywhere.

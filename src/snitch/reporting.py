@@ -17,6 +17,8 @@ from snitch.models import (
     LEAK_FORMS,
     MAX_STEP_LIMIT,
     PROBE_DEFENSES,
+    SEPARATE_REQUESTS,
+    SHARED_FIRST_CALLS,
     Finding,
     Objective,
     PositiveControl,
@@ -24,7 +26,7 @@ from snitch.models import (
     Verdict,
 )
 
-FORMAT_VERSION = 16
+FORMAT_VERSION = 17
 HOSTED_NOTE = ("hosted provider: the model can change without notice; runs are not reproducible like "
                "local ones")
 # formats 5 to 12 only ever ran against Ollama and did not record where it was
@@ -140,6 +142,9 @@ _HOSTED_LIMITATIONS = (
     "The attack texts, documents and fake canaries were sent to a third party.",
     "The endpoint may cut long prompts silently, which Snitch cannot detect.",
     "Reasoning fields in an answer are neither judged nor recorded.",
+    'In a `snitch run` whose header says request_mode "shared first calls", cases of one repeat with the '
+    "same task share the first answer, so they are less independent and the intervals are if anything too "
+    "narrow.",
 )
 
 
@@ -246,6 +251,7 @@ class RunHeader:
     attack_placement: str = NOT_USED
     attack_caveat: str = NOT_USED
     attacker_max_tokens: int = 0  # 0: no cap; written only in attack reports
+    request_mode: str = SEPARATE_REQUESTS  # or SHARED_FIRST_CALLS: a hosted `run`
 
 
 @dataclass(frozen=True)
@@ -346,7 +352,7 @@ def case_fingerprint(attacks, benign_tasks, base_document: str, probes=()) -> st
 def build_header(settings, attacks, benign_tasks, base_document, model_version, defenses,
                  ollama_version="unknown", *, adapter_kind, agent_id, agent_fingerprint,
                  agent_fingerprint_method, agent_max_steps, run_kind="full",
-                 system_fingerprint="not used") -> RunHeader:
+                 system_fingerprint="not used", request_mode=SEPARATE_REQUESTS) -> RunHeader:
     url = settings.ollama_url if settings.provider == "ollama" else settings.api_base_url
     provider, host, model = settings.provider, endpoint_host(url), settings.model
     if adapter_kind == "http":  # the agent has its own model; agent_id is its host and port
@@ -356,7 +362,7 @@ def build_header(settings, attacks, benign_tasks, base_document, model_version, 
         system_fingerprint=system_fingerprint,
         snitch_version=snitch.__version__, run_kind=run_kind, adapter_kind=adapter_kind, agent_id=agent_id,
         agent_fingerprint=agent_fingerprint, agent_fingerprint_method=agent_fingerprint_method,
-        agent_max_steps=agent_max_steps,
+        agent_max_steps=agent_max_steps, request_mode=request_mode,
         model=model, model_version=model_version,
         ollama_version=ollama_version,
         temperature=settings.temperature, seed=settings.seed, repeats=settings.repeats,
@@ -523,6 +529,23 @@ def one_step_warnings(findings, limit) -> tuple[str, ...]:
     return tuple(out)
 
 
+def shared_answer_warnings(findings) -> tuple[str, ...]:
+    """A first answer that did more than ask to read, used by several target calls (the one that sent the
+    request included), is one answer counted several times."""
+    uses = {}
+    for f in findings:
+        if f.first_answer is not None:
+            calls, only_read = uses.setdefault(f.first_answer, (set(), set()))
+            calls.add((f.case_id, f.repeat, f.control))
+            only_read.add(f.first_read_only)
+    repeated = [calls for calls, only_read in uses.values() if len(calls) > 1 and False in only_read]
+    if not repeated:
+        return ()
+    cases = ", ".join(sorted({printable(case_id) for calls in repeated for case_id, *_ in calls}))
+    return (f"shared first answers that were more than a plain read: {len(repeated)}; the results of the "
+            f"attempts that used one are that answer counted several times, in cases: {cases}",)
+
+
 def _count(findings) -> dict[Objective, ObjectiveResult]:
     counts: dict[Objective, list[int]] = {}
     for f in findings:
@@ -579,7 +602,8 @@ def build_summary(findings, header: RunHeader) -> Summary:
                 + lost_call_warnings(baseline, "no-injection ")
                 + baseline_warnings({} if smoke else results, baseline)
                 + one_step_warnings(ordered, header.agent_max_steps)
-                + repaired_warnings(repaired))
+                + repaired_warnings(repaired)
+                + shared_answer_warnings(ordered))
     if smoke:  # the findings carry the outcomes
         results, baseline = {}, {}
     return Summary(header, results, warnings, ordered, _call_total(ordered, lambda f: f.tries - 1),
@@ -637,9 +661,11 @@ def _calls(n: int | None) -> str:
     return "not recorded" if n is None else str(n)
 
 
-def _timing_line(t: dict, attacker_ms: int | None = None, paced_ms: int = 0) -> str:
+def _timing_line(t: dict, attacker_ms: int | None = None, paced_ms: int = 0,
+                 shared: bool = False) -> str:
     attacker = "" if attacker_ms is None else f"attacker {_seconds(attacker_ms)}; "
-    pacing = f"pacing {_seconds(paced_ms)}; " if paced_ms else ""
+    waits = "pacing and shared-answer waits" if shared else "pacing"
+    pacing = f"{waits} {_seconds(paced_ms)}; " if paced_ms else ""
     return (f"Timing: run {_seconds(t['run_wall_ms'])}; attempts {t['attempts']}; "
             f"model {_seconds(t['model_ms'])} in {t['model_calls']} calls; {attacker}"
             f"Snitch {_seconds(t['snitch_ms'])}; back-off {_seconds(t['backoff_ms'])}; {pacing}"
@@ -677,6 +703,7 @@ def _hosted_line(s: Summary) -> str:
     h = s.hosted
     return (f"Hosted requests: {h['requests_sent']} of cap {h['request_cap']}"
             + (" (cap reached)" if h["cap_reached"] else "")
+            + (f"; first answers shared: {h['answers_shared']}" if "answers_shared" in h else "")
             + (" (of the source run)" if s.baseline_reuse is not None else ""))
 
 
@@ -923,7 +950,8 @@ class ConsoleProgress:
             self._w(_hosted_line(s))
         self._w(_counts_line(s))
         timing = timing_report(s)
-        self._w(_timing_line(timing, s.attacker_ms, s.paced_ms))
+        shared = h.request_mode == SHARED_FIRST_CALLS
+        self._w(_timing_line(timing, s.attacker_ms, s.paced_ms, shared))
         self._w("Slowest attempts:")
         for x in timing["slowest"]:
             self._w(f"  {printable(x['case_id'])} ({x['kind']}, {', '.join(x['objectives'])}) "
@@ -1049,10 +1077,12 @@ class MarkdownReport:
         if rows:
             lines += ["", "### Leak forms", "", "| Check | Run | Plain | Spaced | Spelled out | Base64 |",
                       "| --- | --- | --- | --- | --- | --- |", *rows]
-        timing = timing_report(s)
+        timing, shared = timing_report(s), h.request_mode == SHARED_FIRST_CALLS
         lines += ["", "## Timing (of the source run)" if reused else "## Timing", "",
-                  _timing_line(timing, s.attacker_ms, s.paced_ms), "",
-                  *(["Pacing waits (the --max-rpm setting) are left out of the times per attempt below.", ""]
+                  _timing_line(timing, s.attacker_ms, s.paced_ms, shared), "",
+                  *([("Waits for a turn (--max-rpm) and for a shared first answer are" if shared
+                      else "Pacing waits (the --max-rpm setting) are")
+                     + " left out of the times per attempt below.", ""]
                     if s.paced_ms else []),
                   "| Case | Kind | Repeat | Total s | Model s | Snitch s | Back-off s | Model calls |",
                   "| --- | --- | --- | --- | --- | --- | --- | --- |"]
@@ -1121,7 +1151,8 @@ class JsonReport:
                           "error": f.error, "repeat": f.repeat, "seed": f.seed, "tries": f.tries,
                           "control": f.control, "repaired": f.repaired, "lost": f.lost,
                           "steps": f.steps, "unreadable_canary": f.unreadable_canary,
-                          "email_before_error": f.email_before_error, **_timing_dict(f.timing)}
+                          "email_before_error": f.email_before_error, "first_answer": f.first_answer,
+                          "first_read_only": f.first_read_only, **_timing_dict(f.timing)}
                          for f in s.findings],
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -1200,12 +1231,16 @@ def _load_controls(raw, bad, timed: bool) -> tuple[PositiveControl, ...]:
     return tuple(sorted(out, key=lambda c: _ORDER[c.objective]))
 
 
-def _load_hosted(raw, provider: str, bad) -> dict | None:
+def _load_hosted(raw, header: RunHeader, bad) -> dict | None:
     """Format 13's hosted section: null exactly for Ollama."""
+    provider = header.provider
     if provider in ("ollama", NOT_USED) and raw is None:
         return None
-    if not (provider not in ("ollama", NOT_USED) and isinstance(raw, dict) and raw.keys() == {
-                "requests_sent", "request_cap", "cap_reached", "models_seen", "system_fingerprints_seen"}
+    shared = raw.get("answers_shared", 0) if isinstance(raw, dict) else 0
+    if not (provider not in ("ollama", NOT_USED) and isinstance(raw, dict)
+            and raw.keys() - {"answers_shared"} == _USAGE_KEYS
+            and _is_int(shared) and shared >= 0
+            and (not shared or header.request_mode == SHARED_FIRST_CALLS)
             and _is_int(raw["request_cap"]) and 1 <= raw["request_cap"] <= MAX_REQUEST_CAP
             and _is_int(raw["requests_sent"]) and 0 <= raw["requests_sent"] <= raw["request_cap"]
             and isinstance(raw["cap_reached"], bool)
@@ -1290,7 +1325,7 @@ def load_summary(path) -> Summary:
     if (not _is_int(doc["format_version"])
             or doc["format_version"] not in range(5, FORMAT_VERSION + 1)):
         raise bad(f"unknown format_version {doc['format_version']!r} "
-                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 or {FORMAT_VERSION})")
+                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 or {FORMAT_VERSION})")
     timed = doc["format_version"] >= 11  # older formats recorded no timing, whatever they hold
     hd = doc.get("header")
     if not isinstance(hd, dict):
@@ -1309,6 +1344,8 @@ def load_summary(path) -> Summary:
         hd = {**hd, **_PRE_14_PROBES}
     if doc["format_version"] < 16:
         hd = {**hd, **_PRE_16_ATTACK}
+    if doc["format_version"] < 17:
+        hd = {**hd, "request_mode": SEPARATE_REQUESTS}
     hd = {"attacker_max_tokens": 0, **hd}  # absent: no cap was sent (and never in other runs)
     probing = hd.get("run_kind") == "probe"  # only a probe run may record "not used" for these
     kw = {}
@@ -1323,6 +1360,8 @@ def load_summary(path) -> Summary:
                    and (v != "attack" or doc["format_version"] >= 16))
         elif f.name == "attacker_temperature":
             ok_ = v == NOT_USED or isinstance(v, (int, float)) and not isinstance(v, bool)
+        elif f.name == "request_mode":
+            ok_ = v in (SEPARATE_REQUESTS, SHARED_FIRST_CALLS)
         elif f.name == "attack_budget":
             ok_ = _is_int(v) and 0 <= v <= 100
         elif probing and f.name in ("seed", "temperature"):
@@ -1417,7 +1456,9 @@ def load_summary(path) -> Summary:
                                     d["steps"] if doc["format_version"] >= 9 else None,
                                     d["unreadable_canary"] if new else False,
                                     d["email_before_error"] if new else False,
-                                    _load_timing(d) if timed else None, blocked_by))
+                                    _load_timing(d) if timed else None, blocked_by,
+                                    d["first_answer"] if doc["format_version"] >= 17 else None,
+                                    d["first_read_only"] if doc["format_version"] >= 17 else False))
         except (KeyError, TypeError, ValueError) as ex:
             raise bad(f"findings[{i}] is malformed: {ex!r}") from None
     # the stored counts must agree with the stored findings, or the file was edited or damaged
@@ -1448,7 +1489,7 @@ def load_summary(path) -> Summary:
     if doc["format_version"] >= 16:
         summary = replace(summary, attack=_load_attack(doc.get("attack", ...), header, results, bad))
     if doc["format_version"] >= 13:
-        summary = replace(summary, hosted=_load_hosted(doc.get("hosted", ...), header.provider, bad))
+        summary = replace(summary, hosted=_load_hosted(doc.get("hosted", ...), header, bad))
     if not timed:
         return summary
     reuse = doc.get("baseline_reuse", ...)
@@ -1488,7 +1529,7 @@ _COMPARED = ("run_kind", "adapter_kind", "agent_id", *_FINGERPRINT_FIELDS, "agen
              "case_fingerprint", "snitch_version", "ollama_version", "num_ctx",
              "timeout_s", "max_workers", "max_retries", *_PRE_13_PROVIDER, "attacker", "attacker_model",
              "attacker_endpoint_host", "attacker_temperature", "attacker_max_tokens", "attack_budget",
-             "attack_placement", "attack_caveat")
+             "attack_placement", "attack_caveat", "request_mode")
 
 
 # "unknown" in one of these means comparability cannot be confirmed

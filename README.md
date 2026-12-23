@@ -150,6 +150,7 @@ snitch attack --attacker hosted --mode vulnerable --budget 2
 - The report stores the attacker's text. It is attack wording: keep the reports folder private.
 - `SNITCH_MAX_REQUESTS` caps hosted requests (the attacker's, and a hosted target's).
 - `--max-rpm N` (or `SNITCH_MAX_RPM`, default 0, off; also on `snitch run`) starts hosted requests at least 60/N seconds apart, the attacker's and the target's together. For a free hosted tier, 30 is a starting estimate: check your provider's documented limit. It makes a run slower; the report's Timing line shows the waiting as `pacing`, and `compare` accepts runs that differ only in this. The value is not recorded in the report.
+- A hosted `snitch run` sends an identical first model call once per repeat and shares the answer among the cases with that task, so those cases are less independent and the intervals are if anything too narrow ([details](docs/cli.md#shared-first-calls-hosted-snitch-run)).
 - `--langgraph` runs the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
 
 ## Interactive CLI
@@ -331,7 +332,7 @@ cannot be read, or output is not a terminal, the menu is typed and everything is
 
 `Compare two reports` offers `Latest pair` (the newest undefended report and the newest defended one
 with its seed, repeats and attack cases) or `Pick two reports` from a table. Before must be undefended
-and After defended, with the same seed, repeats, cases, model and report format; otherwise it says
+and After defended, with the same seed, repeats, cases, model, request mode and report format; otherwise it says
 what differs and shows no numbers. Smoke checks cannot be compared.
 
 `Probes` runs the probe objectives O4 to O8 from the start screen: it asks for the agent file (the default

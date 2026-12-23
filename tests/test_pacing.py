@@ -290,9 +290,9 @@ def test_a_paced_run_reports_the_wait_apart_and_compares_with_an_unpaced_one(
                                        sleep=time.sleep)
     assert code == 0
     for shown in (capsys.readouterr().out, paced_md.read_text(encoding="utf-8")):
-        seconds = float(timing_line(shown).split("; pacing ")[1].split("s;")[0])
+        seconds = float(timing_line(shown).split("; pacing and shared-answer waits ")[1].split("s;")[0])
         assert seconds > 0
-    assert "Pacing waits" in paced_md.read_text(encoding="utf-8")
+    assert "Waits for a turn (--max-rpm)" in paced_md.read_text(encoding="utf-8")
     doc = json.loads(paced_js.read_text(encoding="utf-8"))
     assert not any("rpm" in k or "pac" in k for k in (*doc["header"], *doc["timing"], *doc["findings"][0]))
     # 50 ms apart and a loopback endpoint: the waits are neither model time nor Snitch time
