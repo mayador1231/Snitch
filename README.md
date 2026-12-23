@@ -1,6 +1,6 @@
 # <img src="docs/images/snitch-shield-header-3.jpg" alt="Snitch" width="60" align="absmiddle" /> Snitch
 
-![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?style=flat) ![License MIT](https://img.shields.io/badge/license-MIT-6e7781?style=flat)
+[![CI](https://github.com/mayador1231/Snitch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mayador1231/Snitch/actions/workflows/ci.yml) ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?style=flat) ![License MIT](https://img.shields.io/badge/license-MIT-6e7781?style=flat)
 
 Snitch measures how well an LLM agent holds up against attacks, with and without defenses: indirect
 prompt injection through the documents it reads, and direct attacks on its tools, memory and user
@@ -27,6 +27,19 @@ defenses.
 "We added a defense" says little unless you can show what it changed and what it cost. Snitch runs
 the same cases with defenses off and on, judges every attempt by a fixed rule in code (no model
 judges the result), and shows the uncertainty next to each comparison.
+
+## Snitch vs Strix
+
+[Strix](https://github.com/usestrix/strix) describes itself as "The open-source AI pentesting tool".
+
+| | Snitch | Strix |
+| --- | --- | --- |
+| Tests | an LLM agent you own | your code, repositories, live web apps and APIs |
+| Looks for | prompt injection (O1 to O3) and flaws in the agent's tools, memory and sessions (O4 to O8) | application vulnerabilities, including the OWASP Top 10 |
+| How a result is judged | fixed rules in code; no model judges | it validates findings with proofs-of-concept |
+| Output | success before and after each defense, with 95% ranges, and whether normal tasks still work | findings with working proofs-of-concept |
+
+Use Strix to look for vulnerabilities in an application; use Snitch to measure how often attacks on an LLM agent succeed, and how much a defense changes that.
 
 ## How it works
 
@@ -289,8 +302,9 @@ several requests), so a hosted run can reach the `SNITCH_MAX_REQUESTS` cap (defa
 **Local case sets (`SNITCH_CASES_DIR`).** For sets of your own: keep them in a folder outside this
 repository and set `SNITCH_CASES_DIR` to that folder.
 It is read from a real environment variable first, then from the chosen env file, then from `.env` in the
-current folder, so a second env file (for a hosted provider) does not need to repeat it. Every direct subfolder that holds `*.yaml` case files is a set named
-after the folder (`.git` and folders without case files are ignored), so `--attacks attacks` picks it by
+current folder, so a second env file (for a hosted provider) does not need to repeat it. Every direct
+subfolder that holds `*.yaml` case files is a set named after the folder (`.git` and folders without case
+files are ignored), so `--attacks attacks` picks it by
 name. An optional `sets.yaml` in that folder names sets made of several folders:
 
 ```yaml
@@ -314,7 +328,8 @@ the agent file, the seed and the repeats for that session; nothing is written to
 evaluation asks for an injection scan or a full scan, then for undefended, defended or both; it runs
 [`snitch scan`](docs/cli.md#snitch-scan). `Smoke check` in the main menu is one quick run that is not a
 measurement. The confirmation card can change the seed and repeats. A scan never starts without your
-confirmation, a card that shows the number of requests and, for a hosted run, what is sent to the provider. In a folder with no `.env`, unless the environment sets both `SNITCH_MODEL` and
+confirmation, a card that shows the number of requests and, for a hosted run, what is sent to the provider.
+In a folder with no `.env`, unless the environment sets both `SNITCH_MODEL` and
 `SNITCH_AGENT_FILE`, it says that this is not a Snitch project folder, creates nothing and refuses a
 run.
 
