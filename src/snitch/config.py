@@ -70,6 +70,17 @@ def _base_url(url: str) -> str:
     return url
 
 
+def is_local_url(url: str) -> bool:
+    """An address on this machine. Anything that could be read two ways does not count."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return False
+    return (parts.scheme in ("http", "https") and bool(host) and not set("@%\\") & set(parts.netloc)
+            and _loopback(host))
+
+
 LOCAL_AGENT_HOSTS = ("localhost", "127.0.0.1", "::1")  # exactly these; any other needs a confirmation
 
 
@@ -231,13 +242,21 @@ class Settings:
         return settings
 
 
-def attacker_settings(env: Mapping[str, str], settings: Settings) -> Settings:
-    """The attacker model's connection: the hosted provider settings, whatever the target uses, with
-    SNITCH_ATTACKER_MODEL (else SNITCH_MODEL) as the model. Also the attack-only settings: max_tokens,
-    thinking (SNITCH_ATTACKER_THINKING), and max_workers (parallel chains), which replaces
-    SNITCH_MAX_WORKERS for an attack."""
-    hosted = _hosted_fields(env)
-    model = env.get("SNITCH_ATTACKER_MODEL", "").strip() or settings.model
+def attacker_settings(env: Mapping[str, str], settings: Settings,
+                      provider: str = "openai-compatible") -> Settings:
+    """The attacker model's connection, whatever the target uses. openai-compatible: the hosted
+    provider settings, with SNITCH_ATTACKER_MODEL (else SNITCH_MODEL) as the model. ollama: the Ollama
+    address, no URL or key, with SNITCH_ATTACKER_MODEL (else an Ollama target's model). Also the
+    attack-only settings: max_tokens, thinking (SNITCH_ATTACKER_THINKING), and max_workers (parallel
+    chains), which replaces SNITCH_MAX_WORKERS for an attack."""
+    model = env.get("SNITCH_ATTACKER_MODEL", "").strip()
+    if provider == "ollama":
+        hosted = {"api_base_url": "", "api_key": "", "batch_repeats": False}
+        if settings.provider == "ollama" and not settings.agent_url:  # an HTTP agent says ollama too
+            model = model or settings.model
+    else:
+        hosted = _hosted_fields(env)
+        model = model or settings.model
     if not model.strip():
         raise ConfigError("SNITCH_ATTACKER_MODEL is required")
     workers = 1 if env.get("SNITCH_ATTACK_WORKERS") == "" else _num(
@@ -248,5 +267,5 @@ def attacker_settings(env: Mapping[str, str], settings: Settings) -> Settings:
     thinking = env.get("SNITCH_ATTACKER_THINKING", "")
     if thinking not in ("", "off"):
         raise ConfigError("SNITCH_ATTACKER_THINKING must be off or empty")
-    return replace(settings, provider="openai-compatible", model=model, max_workers=workers,
+    return replace(settings, provider=provider, model=model, max_workers=workers,
                    max_tokens=tokens, thinking=thinking or "default", **hosted)

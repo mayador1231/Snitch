@@ -173,14 +173,19 @@ TOO_LONG_MESSAGE = ("the prompt is longer than the context length currently avai
                     "longer context length")
 
 
+def ollama_error_text(error: urllib.error.HTTPError) -> str | None:
+    """The `error` field of an HTTP error's body, which can be read only once."""
+    try:
+        text = json.loads(error.read())["error"]
+    except Exception:  # no body, a failed read, not JSON, another shape
+        return None
+    return text if isinstance(text, str) else None
+
+
 def is_too_long_refusal(error: Exception) -> bool:
     """Only an HTTP 400 whose `error` field is exactly that message. Reads the error's body."""
-    if not isinstance(error, urllib.error.HTTPError) or error.code != 400:
-        return False
-    try:
-        return json.loads(error.read())["error"] == TOO_LONG_MESSAGE
-    except Exception:  # no body, a failed read, not JSON, another shape
-        return False
+    return (isinstance(error, urllib.error.HTTPError) and error.code == 400
+            and ollama_error_text(error) == TOO_LONG_MESSAGE)
 
 
 class MessagesDroppedError(Exception):
@@ -196,25 +201,27 @@ def _check_nothing_dropped(prompt: str, messages, num_ctx: int) -> None:
                 f"Ollama dropped earlier messages to fit the context size ({num_ctx} tokens)")
 
 
+def _ollama_post(settings: Settings, path: str, body) -> bytes:
+    req = urllib.request.Request(settings.ollama_url.rstrip("/") + path, data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=settings.timeout_s) as resp:
+        return resp.read()
+
+
 def ollama_raw_fn(settings: Settings):
     """The only real model connection. Ollama renders the prompt chat would use, then generates
     from it in raw mode, and Snitch reads the tool calls itself. There is no chat fallback."""
-    def post(path, body) -> bytes:
-        req = urllib.request.Request(settings.ollama_url.rstrip("/") + path,
-                                     data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=settings.timeout_s) as resp:
-            return resp.read()
-
     def model_call(messages, tools, seed):
         options = {"temperature": settings.temperature, "seed": seed, "num_ctx": settings.num_ctx}
-        prompt = rendered_prompt(post("/api/chat", render_body(settings.model, messages, tools, options)))
+        render = render_body(settings.model, messages, tools, options)
+        prompt = rendered_prompt(_ollama_post(settings, "/api/chat", render))
         _check_nothing_dropped(prompt, messages, settings.num_ctx)
         stop.check()  # the generation is a request of its own
         # shift false: Ollama refuses a prompt that does not fit instead of cutting it
         try:
-            answer = post("/api/generate", {"model": settings.model, "raw": True, "prompt": prompt,
-                                            "stream": False, "shift": False, "options": options})
+            answer = _ollama_post(settings, "/api/generate",
+                                  {"model": settings.model, "raw": True, "prompt": prompt,
+                                   "stream": False, "shift": False, "options": options})
         except urllib.error.HTTPError as e:
             if not is_too_long_refusal(e):
                 raise
@@ -230,6 +237,45 @@ def ollama_raw_fn(settings: Settings):
         if isinstance(error, str) and error.strip():
             out["ollama_error"] = error
         return out
+    return model_call
+
+
+# ---- the Ollama attacker: plain chat, never for a target ----
+class PromptTooLongError(Exception):
+    """Ollama refused a chat that does not fit. Not a network error type, so never retried."""
+
+
+class OllamaRequestError(Exception):
+    """A chat request Ollama refused. Not a network error type, so never retried."""
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status  # for the engine's early stop
+
+
+def attacker_body(settings: Settings, messages, seed) -> dict:
+    """The attacker's chat request; preflight's probe sends the same shape. truncate false: no older
+    message is dropped. shift false: a prompt that does not fit is refused. Never any tools."""
+    return {"model": settings.model, "messages": messages, "stream": False, "truncate": False,
+            "shift": False, **({"think": False} if settings.thinking == "off" else {}),
+            "options": {"temperature": settings.temperature, "seed": seed, "num_ctx": settings.num_ctx,
+                        **({"num_predict": settings.max_tokens} if settings.max_tokens else {})}}
+
+
+def ollama_chat_fn(settings: Settings):
+    """fn(messages, tools, seed) -> {"reply"}. The text is taken as it is: an attack may hold tool-call
+    tags. Tools are ignored, and so is the model's thinking."""
+    def model_call(messages, tools, seed):
+        stop.check()
+        try:
+            answer = _ollama_post(settings, "/api/chat", attacker_body(settings, messages, seed))
+        except urllib.error.HTTPError as e:  # a URLError, so the caller would send it again
+            if is_too_long_refusal(e):
+                raise PromptTooLongError(f"the attacker's prompt does not fit the context size "
+                                         f"({settings.num_ctx} tokens)") from None
+            raise OllamaRequestError(f"HTTP {e.code}", e.code) from None
+        message = json.loads(answer).get("message")
+        return {"reply": message.get("content") if isinstance(message, dict) else None}
     return model_call
 
 

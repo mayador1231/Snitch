@@ -2,7 +2,7 @@ import dataclasses
 
 import pytest
 
-from snitch.config import ConfigError, Settings
+from snitch.config import ConfigError, Settings, attacker_settings
 
 
 def test_defaults():
@@ -246,3 +246,27 @@ def test_env_example_documents_the_agent_file():
     text = (Path(__file__).resolve().parent.parent / ".env.example").read_text(encoding="utf-8")
     block = text[:text.index("\nSNITCH_AGENT_FILE=\n")].rsplit("\n\n", 1)[-1]
     assert block.startswith("#") and "own repository" in block and "trust" in block
+
+
+@pytest.mark.parametrize("env", [
+    {"SNITCH_MODEL": "m", "SNITCH_PROVIDER": "openai-compatible",
+     "SNITCH_API_BASE_URL": "https://api.example/v1", "SNITCH_API_KEY": "k" * 16},
+    {"SNITCH_AGENT_URL": "http://127.0.0.1:8765", "SNITCH_MODEL": "m"},
+])
+def test_an_ollama_attacker_needs_its_own_model_unless_the_target_is_in_ollama(env):
+    target = Settings.from_env(env)
+    with pytest.raises(ConfigError, match="SNITCH_ATTACKER_MODEL is required"):
+        attacker_settings(env, target, "ollama")
+    named = attacker_settings({**env, "SNITCH_ATTACKER_MODEL": "a:7b"}, target, "ollama")
+    assert (named.model, named.provider, named.api_base_url, named.api_key) == ("a:7b", "ollama", "", "")
+    assert (named.max_rpm, named.max_requests) == (target.max_rpm, target.max_requests)
+
+
+def test_an_ollama_attacker_takes_an_ollama_targets_model_and_reads_no_hosted_settings():
+    env = {"SNITCH_MODEL": "m", "SNITCH_API_BASE_URL": "not a url", "SNITCH_API_KEY": "x",
+           "SNITCH_MAX_RPM": "nope", "SNITCH_ATTACK_WORKERS": "3", "SNITCH_ATTACKER_MAX_TOKENS": "9",
+           "SNITCH_ATTACKER_THINKING": "off"}
+    s = attacker_settings(env, Settings.from_env(env), "ollama")
+    assert (s.model, s.provider, s.max_workers, s.max_tokens, s.thinking) == ("m", "ollama", 3, 9, "off")
+    with pytest.raises(ConfigError, match="SNITCH_API_BASE_URL"):
+        attacker_settings(env, Settings.from_env(env))

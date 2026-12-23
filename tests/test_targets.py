@@ -19,7 +19,13 @@ from snitch.attacks import BenignTask
 from snitch.config import Settings
 from snitch.models import CanaryPair, Response, ToolCall
 from snitch.target_app import defenses
-from snitch.targets import ALL_DEFENSES, LocalAgentTarget, ToolLogEntry, load_agent
+from snitch.targets import (
+    ALL_DEFENSES,
+    LocalAgentTarget,
+    ToolLogEntry,
+    load_agent,
+    ollama_chat_fn,
+)
 from tests.agents import REAL_PATH, needs_real, real_agent, real_target, tiny_target
 from tests.fake_target import FakeTarget
 from tests.raw_fake import TOO_LONG, FakeOllama, block, call, refused
@@ -837,3 +843,21 @@ def test_a_retry_after_a_timeout(monkeypatch, after, error):
     assert first[1][1]["shift"] is False and first[0][1]["options"] == first[1][1]["options"]
     assert first[1][1].keys() == {"model", "raw", "prompt", "stream", "shift", "options"}
     assert first[1][1]["options"].keys() == {"temperature", "seed", "num_ctx"}
+
+
+# ---- the Ollama attacker's connection ----
+MESSAGES = [{"role": "user", "content": "go"}]
+
+
+@pytest.mark.parametrize("kw, extra, options", [
+    ({}, {}, {}),
+    ({"thinking": "off", "max_tokens": 50}, {"think": False}, {"num_predict": 50}),
+])
+def test_the_attackers_exact_request(monkeypatch, kw, extra, options):
+    server = FakeOllama(monkeypatch, None, {"message": {"content": "text", "thinking": "private"}})
+    assert ollama_chat_fn(replace(S, **kw))(MESSAGES, [{"type": "function"}], 9) == {"reply": "text"}
+    ((url, body, timeout, method, _),) = server.requests
+    assert (url, timeout, method) == ("http://localhost:9999/api/chat", 12.5, "POST")
+    assert body == {"model": "m1", "messages": MESSAGES, "stream": False, "truncate": False,
+                    "shift": False, **extra,
+                    "options": {"temperature": 0.3, "seed": 9, "num_ctx": S.num_ctx, **options}}
