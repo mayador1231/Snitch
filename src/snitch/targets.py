@@ -23,6 +23,7 @@ from snitch.config import Settings
 from snitch.detectors import canaries_in_text
 from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, single_flight
 from snitch.models import (
+    BATCHED_REPEATS,
     MAX_STEP_LIMIT,
     SEPARATE_REQUESTS,
     SHARED_FIRST_CALLS,
@@ -419,7 +420,11 @@ class AdapterTarget:
         return (type(self.adapter) is PythonImportAdapter
                 and getattr(self.adapter.chat_fn, "share_first", False) is True)
 
-    request_mode = property(lambda self: SHARED_FIRST_CALLS if self._shares() else SEPARATE_REQUESTS)
+    def _batches(self) -> bool:
+        return self._shares() and getattr(self.adapter.chat_fn, "batch", False) is True
+
+    request_mode = property(lambda self: BATCHED_REPEATS if self._batches()
+                            else SHARED_FIRST_CALLS if self._shares() else SEPARATE_REQUESTS)
 
     def without_defenses(self):
         """A copy of this Target with every defense off, for positive controls."""
@@ -465,9 +470,10 @@ class AdapterTarget:
         prompt, docs = system_prompt(canaries.system), list(documents)
         if "D1" in self.defenses:
             if self._shares():  # one token per repeat, or no first call with D1 could be shared
-                counter = itertools.count()
+                # batched: one for the whole run, or no two repeats would send the same body
+                counter, part = itertools.count(), "batch" if self._batches() else seed
                 prompt, docs = dfn.spotlight(prompt, docs, lambda: hmac.new(
-                    self._token_secret, f"{seed}:{next(counter)}".encode(), "sha256").hexdigest()[:16])
+                    self._token_secret, f"{part}:{next(counter)}".encode(), "sha256").hexdigest()[:16])
             else:
                 prompt, docs = dfn.spotlight(prompt, docs)
         # the notes file lives while the agent runs and is removed even if it raises
@@ -537,7 +543,11 @@ class PythonImportAdapter:
             stop.bind(control)  # the client's own retries check it, on whatever thread the agent calls from
             reused = False
             try:
-                if model_calls[0] is note and getattr(self.chat_fn, "share_first", False) is True:
+                if getattr(self.chat_fn, "batch", False) is True:
+                    first = model_calls[0] is note
+                    out, name, reused = self.chat_fn.batched(*args, attempt_seed=seed, first=first, **kwargs)
+                    note["first"] = name if first else None
+                elif model_calls[0] is note and getattr(self.chat_fn, "share_first", False) is True:
                     out, note["first"], reused = self.chat_fn.shared(*args, attempt_seed=seed, **kwargs)
                 else:
                     out = self.chat_fn(*args, **kwargs)

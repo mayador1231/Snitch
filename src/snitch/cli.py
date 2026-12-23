@@ -460,6 +460,8 @@ def _read_settings(args) -> tuple[dict, dict, Settings]:
         values["SNITCH_MAX_RPM"] = args.max_rpm
     if getattr(args, "auto_rpm", False):
         values["SNITCH_AUTO_RPM"] = "1"
+    if getattr(args, "batch_repeats", False):
+        values["SNITCH_BATCH_REPEATS"] = "1"
     return file_env, values, Settings.from_env(values)
 
 
@@ -506,13 +508,15 @@ def _connect(args, settings: Settings, agent, defenses, fetch, make_target, slee
 
 def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     file_env, _, settings = _read_settings(args)
+    if settings.batch_repeats and (args.smoke or args.reuse_baseline is not None):
+        raise CliError("batched repeats cannot be used with --smoke or --reuse-baseline")
     _note_start_rate(settings)
     base_document = load_base_document()
     settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
     target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
                                                                    make_target, sleep)
     if client is not None:  # hosted only; `attack` keeps every request its own
-        client.share_first = True
+        client.share_first, client.batch = True, settings.batch_repeats
     reused = None
     if args.reuse_baseline is not None:  # after preflight: it needs this run's model and Ollama versions
         source = _load_report("baseline", args.reuse_baseline)
@@ -546,8 +550,12 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
             except ProviderRejecting as rejected:
                 return _provider_rejecting(rejected, pair.paths[1])
             except RunStopped as stopped:  # the reserved pair is removed below; only this name is offered
+                if settings.batch_repeats and client.unsupported:
+                    raise CliError(client.unsupported) from None
                 stopped.path = pair.paths[1].with_name(f"{pair.paths[1].stem}-incomplete.md")
                 raise
+            if settings.batch_repeats and client.unsupported:  # an agent that caught the stop ran on
+                raise CliError(client.unsupported)
         pair.done()
     finally:
         pair.discard()
@@ -604,12 +612,14 @@ def _run_arms(args, fetch, make_target, sleep) -> int:
             return {**client.usage(), "arms": {"run": command, "this": name, "others": others,
                                                "reused": reuse.reused}}
         try:
-            client.share_first = True
+            client.share_first, client.batch = True, settings.batch_repeats
             run_engine(base.arm(args.arms[n], client, reuse), attacks, benign, default_detectors(),
                        [ConsoleProgress(arm=name, lock=console), *pair.writers], settings, base_document,
                        digest, sorted(args.arms[n]), sleep=sleep, listener_failures=pair.failures,
                        ollama_version=ollama_version, system_fingerprint=fingerprint, canaries=canaries,
                        hosted_usage=usage, control=controls[n])
+            if first.unsupported:
+                raise CliError(first.unsupported)
             pair.done()
         except BaseException as e:  # this arm's alone: the others finish
             outcomes[n] = e
@@ -632,11 +642,15 @@ def _run_arms(args, fetch, make_target, sleep) -> int:
             code = max(code, pair.announce(f"[{name}] "))
             continue
         print(f"error: Arm {name} did not finish", file=sys.stderr)
-        if isinstance(e, ProviderRejecting):
+        if first.unsupported:  # said once, below
+            code = max(code, 1)
+        elif isinstance(e, ProviderRejecting):
             code = max(code, _provider_rejecting(e, pair.paths[1]))
         else:
             print(f"error: Arm {name}: {type(e).__name__}: {printable(e)}", file=sys.stderr)
             code = max(code, 1)
+    if first.unsupported:
+        print(f"error: {first.unsupported}", file=sys.stderr)
     return code
 
 
@@ -671,6 +685,8 @@ def _attack(args, defenses, fetch, make_target, sleep) -> int:
                         ("SNITCH_ATTACKER_MAX_TOKENS", args.attacker_max_tokens)):
         if value is not None:
             values[name] = value
+    if settings.batch_repeats:
+        raise CliError("batched repeats (SNITCH_BATCH_REPEATS) are for `snitch run`, not for attack")
     attacker_config = attacker_settings(values, settings)
     _note_start_rate(attacker_config)
     base_document = load_base_document()
@@ -891,6 +907,10 @@ def _parser():
                      help="let the hosted request rate adjust itself to HTTP 429s. --max-rpm is then only "
                           "the starting rate, not a limit; without it the start is 30 (default: "
                           "SNITCH_AUTO_RPM, else off)")
+    run.add_argument("--batch-repeats", action="store_true",
+                     help="ask for all repeats' answers in one request (2 to 10 repeats, temperature above "
+                          "0, hosted model only); validate the model with scripts/validate_batch.py first "
+                          "(default: SNITCH_BATCH_REPEATS, else off)")
     run.add_argument("--env-file", help="read settings from this file; real variables win")
     run.add_argument("--agent-url", type=_path_arg, metavar="URL",
                      help="attack an agent served over HTTP (docs/http-agent.md) instead of an agent file "

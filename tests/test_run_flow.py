@@ -477,7 +477,7 @@ def test_the_before_choice_stays_above_the_second_table(tmp_path, capsys):
 @pytest.mark.parametrize("field,value,named", [
     ("seed", 7, "seed (0 and 7)"), ("repeats", 9, "repeats ("),
     ("case_fingerprint", "f" * 64, "and ffffffffffff)"),
-    ("model", "other-model", "model ("), ("format_version", 12, "report format (19 and 12)"),
+    ("model", "other-model", "model ("), ("format_version", 12, "report format (20 and 12)"),
     ("num_ctx", 1, "num_ctx"),  # anything else `compare` refuses, in its own words
 ])
 def test_each_mismatch_is_named(tmp_path, capsys, field, value, named):

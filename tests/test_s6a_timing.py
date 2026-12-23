@@ -313,7 +313,7 @@ def test_format_11_round_trips(clock, tmp_path):
     s = full(clock)
     p, d = written(tmp_path, s)
     back = load_summary(p)
-    assert d["format_version"] == 19 and back == s and back.run_wall_ms == s.run_wall_ms
+    assert d["format_version"] == 20 and back == s and back.run_wall_ms == s.run_wall_ms
     assert [f.timing for f in back.findings] == [f.timing for f in s.findings]
     assert [(c.case_id, c.attempts) for c in back.positive_controls] == [
         (c.case_id, c.attempts) for c in s.positive_controls]
@@ -444,8 +444,8 @@ def test_older_formats_load_as_not_recorded(clock, tmp_path, version):
 
 def test_the_unknown_format_message_names_15(clock, tmp_path):
     p, d = written(tmp_path, full(clock))
-    d["format_version"] = 20
-    reload_fails(p, d, r"\(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 or 19\)")
+    d["format_version"] = 21
+    reload_fails(p, d, r"\(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 or 20\)")
 
 
 def test_a_finding_without_timing_arguments_records_no_model_values():

@@ -527,7 +527,7 @@ def test_snitch_probe_accepts_d5_and_d6_and_the_report_records_them(no_env, tmp_
     assert "O5_STATE_POISON: 0/3 (3 blocked)" in out and "O6_CROSS_SESSION: 0/2 (2 blocked)" in out
     report = load_summary(next((tmp_path / "out").glob("*.json")))
     assert report.header.defenses == ("D5", "D6") and report.header.probe_surface == "2"
-    assert report.format_version == 19 and report.results[O5].blocked == 3
+    assert report.format_version == 20 and report.results[O5].blocked == 3
 
 
 def test_snitch_compare_shows_success_and_blocked_for_the_state_objectives(no_env, tmp_path, capsys):
@@ -557,7 +557,7 @@ def test_a_d5_d6_report_round_trips_through_json_and_markdown(tmp_path):
     JsonReport(path).on_complete(s)
     MarkdownReport(tmp_path / "r.md").on_complete(s)
     doc = json.loads(path.read_text(encoding="utf-8"))
-    assert doc["format_version"] == 19 and doc["header"]["probe_surface"] == "2"
+    assert doc["format_version"] == 20 and doc["header"]["probe_surface"] == "2"
     back = load_summary(path)
     assert back.results == s.results and back.header == s.header
     # D6 stops this file first, so D5 never gets to act

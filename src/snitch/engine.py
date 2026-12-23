@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 
 from snitch import stop
 from snitch.models import (
+    BATCHED_REPEATS,
     MAX_REPAIRED,
     MAX_STEP_LIMIT,
     SEPARATE_REQUESTS,
@@ -70,7 +71,7 @@ def _max_steps(target) -> dict[str, int | str]:
 def _request_mode(target) -> str:
     """The header's request mode, as the Target states it; a Target that states nothing sends each."""
     stated = getattr(target, "request_mode", None)
-    return SHARED_FIRST_CALLS if stated == SHARED_FIRST_CALLS else SEPARATE_REQUESTS
+    return stated if stated in (SHARED_FIRST_CALLS, BATCHED_REPEATS) else SEPARATE_REQUESTS
 
 
 def run_header(target, attacks, benign_tasks, settings, base_document, model_version, defenses,
@@ -282,7 +283,9 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
             return [replace(f, timing=timing) for f in results]
 
         def finding(objective, **kw):
-            return Finding(job.case_id, objective, repeat=job.repeat, seed=seed, tries=max(tries, 1),
+            # batched: every repeat's answer comes from a request with the base seed, so none has its own
+            own = None if header.request_mode == BATCHED_REPEATS else seed
+            return Finding(job.case_id, objective, repeat=job.repeat, seed=own, tries=max(tries, 1),
                            control=job.control, **kw)
 
         def failed(objective, e, lost=0, steps=None, **flags):

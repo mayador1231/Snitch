@@ -6,6 +6,7 @@ may echo anything it was sent.
 """
 import hashlib
 import http.client
+import itertools
 import json
 import math
 import re
@@ -45,6 +46,19 @@ class HostedRequestError(Exception):
 
 class RequestCapError(Exception):
     """The run's request cap is used up. Never retried."""
+
+
+class BatchUnsupported(stop.RunStopped):
+    """The provider does not give n separate samples in one request: the whole run ends."""
+
+    def __init__(self, why: str):
+        super().__init__()
+        self.args = (why,)
+
+
+BATCH_UNSUPPORTED = ("this provider or model does not support batched repeats: {}. Run again without "
+                     "--batch-repeats (SNITCH_BATCH_REPEATS).")
+COPY_LENGTH = 200  # replies this long that are identical in one request are copies, not samples
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -198,6 +212,18 @@ class Pacer:
             slept = True
 
 
+def _in_order(choices, n: int) -> list | None:
+    """The n choices by `index`, by position when none has one; None when they are not n samples."""
+    if not isinstance(choices, list) or len(choices) != n:
+        return None
+    numbers = [c.get("index") if isinstance(c, dict) else None for c in choices]
+    if all(i is None for i in numbers):
+        return choices
+    if not all(type(i) is int for i in numbers) or sorted(numbers) != list(range(n)):
+        return None
+    return [c for _, c in sorted(zip(numbers, choices, strict=True), key=lambda p: p[0])]
+
+
 def single_flight(lock, flights: dict, key, make, waited) -> tuple:
     """(value, whether make ran here). make() returns the value to keep, or None to keep nothing; what it
     raises keeps nothing either, and the next waiter then makes its own. A stop is seen within a second.
@@ -234,6 +260,7 @@ class HostedClient:
     """chat_fn(messages, tools, seed) against one endpoint, shared by all of a run's workers."""
 
     share_first = False  # `snitch run` turns it on: identical first calls then share one answer (shared)
+    batch = False  # --batch-repeats: every call of an attempt asks for all repeats' answers (batched)
 
     def __init__(self, settings: Settings, sleep=time.sleep, meter: "HostedClient | None" = None,
                  clock=time.perf_counter, line: "HostedClient | None" = None):
@@ -250,7 +277,9 @@ class HostedClient:
         self._expected_model = line._expected_model if line else None  # preflight's
         self._models = set(line._models) if line else set()
         self._fingerprints = set(line._fingerprints) if line else set()
-        self._flights: dict[tuple, Future] = {}  # by (attempt seed, request body)
+        self._flights: dict[tuple, Future] = {}  # by (attempt seed, request body), batched by the body
+        self._taken: dict[tuple, set] = {}  # batched later calls: (body, repeat) -> slots in use
+        self._unsupported = None  # why batching ended the run, on the line
         self._shared = 0
         self.requests_sent = 0
         self._cap_reached = False
@@ -328,8 +357,25 @@ class HostedClient:
         value = self._clean(value)
         return value if value.strip() and len(value) <= 200 else "unknown"
 
+    @property
+    def unsupported(self) -> str | None:
+        return self._line._unsupported
+
+    def _check_batching(self) -> None:
+        """Once one request showed that batching does not work, nothing more is asked or reused."""
+        if why := self.unsupported:
+            control = stop.current()
+            if control is not None:
+                control.stop.set()
+            raise BatchUnsupported(why)
+
+    def _refuse_batching(self, why: str) -> None:
+        self._line._unsupported = BATCH_UNSUPPORTED.format(why)
+        self._check_batching()
+
     def _count(self) -> None:
         stop.check()  # a retry is a new request too
+        self._check_batching()
         meter = self._meter
         cap = meter._settings.max_requests
         with meter._lock:
@@ -497,12 +543,13 @@ class HostedClient:
                 wait = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** (tries - 1))
             self._waited(self._sleep, wait)
 
-    def _body(self, messages, tools, seed) -> bytes:
+    def _body(self, messages, tools, seed, n: int | None = None) -> bytes:
         s = self._settings
         return json.dumps({"model": s.model, "messages": _history(messages),
                            **({"tools": tools} if tools else {}),  # OpenAI refuses []
                            **({"max_tokens": s.max_tokens} if s.max_tokens else {}),
-                           "temperature": s.temperature, "seed": seed, "stream": False}).encode()
+                           "temperature": s.temperature, "seed": seed, **({"n": n} if n else {}),
+                           "stream": False}).encode()
 
     def _exchange(self, data: bytes) -> tuple[dict, str, str]:
         """One request: (the answer's JSON object, its model, its system fingerprint)."""
@@ -555,10 +602,37 @@ class HostedClient:
         return self._answer(self._body(messages, tools, seed))
 
     def _answer(self, data: bytes) -> dict:
+        return self._read(self._checked_exchange(data))
+
+    def _checked_exchange(self, data: bytes) -> dict:
         doc, model, _ = self._exchange(data)
         if self._expected_model is not None and model != self._expected_model:
             raise HostedRequestError("the endpoint reported a different model than at preflight")
-        return self._read(doc)
+        return doc
+
+    def _answers(self, data: bytes, n: int) -> list[tuple[str | None, str | None]]:
+        """One request's n choices, each as (answer as JSON text, None) or (None, what is wrong with it):
+        a broken choice is its own repeat's error and no one else's."""
+        doc = self._checked_exchange(data)
+        if not isinstance(doc.get("choices"), list):
+            raise HostedRequestError("the answer has no choices")
+        choices = _in_order(doc["choices"], n)
+        if choices is None:
+            self._refuse_batching(f"a request for {n} answers did not return {n} numbered ones")
+        out, long_replies = [], []
+        for choice in choices:
+            message = choice.get("message") if isinstance(choice, dict) else None
+            reply = message.get("content") if isinstance(message, dict) else None
+            if isinstance(reply, str) and reply.strip() and len(reply) >= COPY_LENGTH:
+                long_replies.append(reply)
+            try:
+                read = self._read({"choices": [choice]})  # no usage: it counts the whole request
+                out.append((json.dumps(read), None))
+            except HostedRequestError as e:
+                out.append((None, str(e)))
+        if len(set(long_replies)) < len(long_replies):
+            self._refuse_batching("two answers of one request were identical")
+        return out
 
     def shared(self, messages, tools, seed, *, attempt_seed=None) -> tuple[dict, str, bool]:
         """A first call: (answer, the request's id, whether another request's answer was reused). Only a
@@ -581,4 +655,44 @@ class HostedClient:
             self.saw(*seen)
             self._local.seen = seen
         name = hashlib.sha256(f"{attempt_seed}:".encode() + data).hexdigest()[:16]
+        return json.loads(text), name, not mine
+
+    def batched(self, messages, tools, seed, *, attempt_seed, first: bool) -> tuple[dict, str, bool]:
+        """Any call of an attempt under --batch-repeats: (answer, its id, whether the request was another
+        call's). The body has the base seed and nothing of the repeat, so repeat r takes choice r of the
+        request whose body is its own; `seed`, the agent's, is not sent. First calls share that request
+        with every case of every repeat. Two later calls of one repeat never get the same choice: the
+        second takes the next slot, which is a request of its own."""
+        self._check_batching()
+        n = self._settings.repeats
+        repeat = (attempt_seed - self._settings.seed) % 2**31
+        beyond, choice = divmod(repeat, n)  # a positive control has 3 repeats, the batch may hold 2
+        data = self._body(messages, tools, self._settings.seed, n)
+        body, line, slot = hashlib.sha256(data).digest(), self._line, None
+        if not first:
+            with line._lock:
+                taken = line._taken.setdefault((body, repeat), set())
+                slot = next(i for i in itertools.count() if i not in taken)
+                taken.add(slot)
+
+        def make():
+            return self._answers(data, n), self.last_seen()
+
+        try:
+            (answers, seen), mine = single_flight(line._lock, line._flights, (body, beyond, slot), make,
+                                                  self._book_paced)
+        except BaseException:
+            if slot is not None:  # nothing came: the slot is free again
+                with line._lock:
+                    taken.discard(slot)
+            raise
+        if not mine:
+            with self._lock:
+                self._shared += 1
+            self.saw(*seen)
+            self._local.seen = seen
+        text, wrong = answers[choice]
+        if wrong:
+            raise HostedRequestError(wrong)
+        name = hashlib.sha256(f"{repeat}:".encode() + data).hexdigest()[:16]
         return json.loads(text), name, not mine
