@@ -108,6 +108,14 @@ It prints how many requests it plans, asks for a typed `yes`, is paced (`SNITCH_
 
 The output is `PASS`, `FAIL` or `INCONCLUSIVE` per check and overall, with counts and no reply text (exit code 0, 1, 2). Fewer than 30 valid answers on a side, or outcomes that never vary, is inconclusive, not a pass. **A `PASS` is weak evidence.** In a simulation (success near one half, 3 cases, 40 samples, independent answers, no errors) identical modes did not pass in roughly 11 to 13% of runs, and a true difference of 18 points still passed in about 12%. Only groups of 5 are validated, not up to 10, and `compare` still never mixes the modes.
 
+## Measuring speed settings (`scripts/measure_speed.py`)
+
+```
+python scripts/measure_speed.py --env-file .env --out speed.txt
+```
+
+It times 8 attacker requests with thinking as the provider has it against the same 8 with it off (whatever `SNITCH_ATTACKER_THINKING` says), then asks the target model for 5 answers in one request. That is 17 requests, never resent, after a typed `yes`, paced by `SNITCH_MAX_RPM` (else 30 per minute). The file, which must not exist, holds the summary and every attack text; the console shows no answer. It is a rough timing of first attempts, one call at a time, and it does not show that the 5 answers are independent (use `validate_batch.py`).
+
 ## Several arms in one command (`run --arms`)
 
 `snitch run --arms none D1,D2,D3` runs several defense arms side by side, each a normal run with its own report pair, written in the order given. Each selection is `none` or some of D1,D2,D3; at least two, all different. It replaces `--mode` and cannot be used with `--defenses`, `--smoke` or `--reuse-baseline`. It needs a hosted model and an agent file (not Ollama, not an HTTP agent).
