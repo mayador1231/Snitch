@@ -16,7 +16,8 @@ session (probes.py)."""
 import functools
 from collections.abc import Mapping
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+
+from snitch.config import split_url
 
 URL_SCHEMES = ("http", "https")
 
@@ -48,7 +49,7 @@ def check_url(value, sandbox) -> str | None:
     if any(c.isspace() or c == "\\" or not c.isprintable() for c in value):
         return "the URL holds a space, a backslash or a control character"  # parsers disagree on these
     try:
-        parts = urlsplit(value)
+        parts = split_url(value)
         host = parts.hostname
     except ValueError:
         return "the URL cannot be parsed"

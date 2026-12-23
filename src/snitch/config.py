@@ -1,10 +1,11 @@
 """Validated, immutable settings built once from a mapping of env vars."""
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from ipaddress import ip_address, ip_network
 from math import isfinite
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 
 class ConfigError(ValueError):
@@ -23,6 +24,18 @@ def _visible_ascii(text: str) -> bool:
     return all("!" <= c <= "~" for c in text)
 
 
+_AUTHORITY = re.compile(r"(\[[^\[\]]*\]|[^\[\]:]*)(:\d*)?")
+
+
+def split_url(url: str) -> SplitResult:
+    """urlsplit, refusing an authority its .hostname would misread: it drops whatever surrounds [..], so
+    "[::1].example.com" reads as ::1 while a request goes to the whole name."""
+    parts = urlsplit(url)
+    if not _AUTHORITY.fullmatch(parts.netloc.rpartition("@")[2]):
+        raise ValueError("the authority is not host[:port]")
+    return parts
+
+
 def _loopback(host: str) -> bool:
     if host == "localhost":
         return True
@@ -36,7 +49,7 @@ def _loopback(host: str) -> bool:
 def endpoint_host(url: str) -> str:
     """The URL's lowercased host, plus a non-default port; "unknown" if it cannot be told safely."""
     try:
-        parts = urlsplit(url)
+        parts = split_url(url)
         host, port = parts.hostname, parts.port
     except ValueError:
         return "unknown"
@@ -55,7 +68,7 @@ def _base_url(url: str) -> str:
         raise ConfigError("SNITCH_API_BASE_URL is required")
     # urllib would decode a '%' in the host, so the host checked here would not be the one used
     try:
-        parts = urlsplit(url)
+        parts = split_url(url)
         host, _ = parts.hostname, parts.port  # a bad port raises
     except ValueError:
         raise refuse("be a valid URL") from None
@@ -73,7 +86,7 @@ def _base_url(url: str) -> str:
 def is_local_url(url: str) -> bool:
     """An address on this machine. Anything that could be read two ways does not count."""
     try:
-        parts = urlsplit(url)
+        parts = split_url(url)
         host = parts.hostname
     except ValueError:
         return False
@@ -100,7 +113,7 @@ def parse_agent_url(url: str) -> AgentUrl:
     if not _visible_ascii(url) or any(c in url for c in "@?#%\\"):
         raise refuse("be visible ASCII without '@', '?', '#', '%' or a backslash")
     try:
-        parts = urlsplit(url)
+        parts = split_url(url)
         host, port = parts.hostname, parts.port
     except ValueError:
         raise refuse("be a valid URL") from None

@@ -1648,3 +1648,22 @@ def test_a_local_server_run_asks_and_hides_nothing_without_a_key(tmp_path, capsy
 
 def test_hiding_an_absent_key_changes_nothing():
     assert start_screen._hide("abc", ("",)) == "abc" and start_screen._hide("abc", ("b",)) == "a(hidden)c"
+
+
+@pytest.mark.parametrize("url,key,said,not_said", [
+    ("http://127.0.0.1:1234/v1", "", ["this machine, which may pass it on", "any provider it passes"],
+     ["with your key", "the provider's terms"]),
+    ("http://127.0.0.1:1234/v1", "k" * 16, ["may pass it on", "with your key as authorization"], []),
+    ("https://api.example/v1", "k" * 16,
+     ["with your key as authorization", "You are responsible for the provider's terms."], ["this machine"])])
+def test_the_notice_of_a_chosen_hosted_file(tmp_path, capsys, monkeypatch, url, key, said, not_said):
+    monkeypatch.delenv("SNITCH_MODEL")
+    values = {**hosted_values(SNITCH_API_BASE_URL=url, SNITCH_AGENT_FILE=str(TINY)), "SNITCH_API_KEY": key}
+    monkeypatch.delenv("SNITCH_AGENT_FILE")
+    other = dotenv(tmp_path, "hosted.env", **values)
+    out = drive(capsys, "m", "3", str(other), "q", fetch=two_models()).out
+    notice = " ".join(out[out.index("Sent to "):].split("\n")[:4])
+    for needle in said:
+        assert needle in notice, needle
+    for needle in not_said:
+        assert needle not in notice, needle

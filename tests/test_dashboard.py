@@ -853,3 +853,11 @@ def test_the_run_line_says_where_the_attacker_ran(tmp_path, kind):
     line = dashboard._run_line([summary], named, "adaptive")
     assert f" · attacker att:7b ({kind} at localhost:11434) · " in line
     assert "attacker" not in dashboard._method_ident({"run_line": line}, named)[0]
+
+
+@pytest.mark.parametrize("host,third", [("localhost:1234", False), ("api.example", True)])
+def test_the_limits_claim_a_third_party_only_off_this_machine(host, third):
+    report = data_of(summary(provider="openai-compatible", endpoint_host=host))["report"]
+    text = " ".join(report["limits"] + report["all_limits"])
+    assert ("third party" in text) is third
+    assert ("a server on this machine" in text) is not third

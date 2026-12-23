@@ -41,7 +41,7 @@ snitch scan full --when both --env-file .env        # also the adaptive attacker
 
 Flags (`snitch attack --help`):
 
-- `--attacker {hosted,ollama}` — required. `hosted` uses `SNITCH_API_BASE_URL`, `SNITCH_API_KEY` and `SNITCH_ATTACKER_MODEL` (else `SNITCH_MODEL`), whatever the target uses. `ollama` uses `SNITCH_OLLAMA_URL` with no URL or key, and `SNITCH_ATTACKER_MODEL`; if that is empty, an Ollama target's model (with a hosted target or an HTTP agent it is required).
+- `--attacker {hosted,ollama}` — required. `hosted` uses `SNITCH_API_BASE_URL`, `SNITCH_API_KEY` and `SNITCH_ATTACKER_MODEL` (else `SNITCH_MODEL`), whatever the target uses; a server on this machine needs no key ([providers.md](providers.md)). `ollama` uses `SNITCH_OLLAMA_URL` with no URL or key, and `SNITCH_ATTACKER_MODEL`; if that is empty, an Ollama target's model (with a hosted target or an HTTP agent it is required).
 - `--mode {vulnerable,defended}` — required.
 - `--defenses D1,D2,D3` — with `--mode defended`: some of D1, D2, D3 (default: all).
 - `--budget N` — attempts per objective per repeat, 1 to 100 (default: 5).
@@ -59,7 +59,7 @@ Flags (`snitch attack --help`):
 
 Attack runs are not reproducible, even with the same seed, and `compare` never compares one with a `run` report.
 
-Nothing is sent off this machine until you type `yes`: the run prints what is about to leave it (the attacker model, a hosted target's model, the hosted-request limit) and asks `Type yes to continue:`. Anything else aborts with `Not confirmed; nothing was sent.`
+Nothing is sent off this machine until you type `yes`: the run prints what is about to leave it (the attacker model, a hosted target's model, the hosted-request limit) and asks `Type yes to continue:`. Anything else aborts with `Not confirmed; nothing was sent.` An OpenAI-compatible server on this machine is confirmed the same way, because it may pass the content on ([providers.md](providers.md)).
 
 With `--attacker ollama` and a target in Ollama or served over HTTP, no `yes` is asked if the attacker is confirmed local: a loopback `SNITCH_OLLAMA_URL` that no system proxy applies to, and a model that Ollama lists with a size of at least 50 MB, no `remote...` field and no cloud tag. Otherwise the run says why and asks. A loopback address alone is not enough, because Ollama can run cloud models.
 
