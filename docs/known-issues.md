@@ -272,7 +272,12 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **With D8 on, a connection or timeout error of the agent whose text held a canary is not retried.** In the harmless-twin run it becomes a `ProbeError`; in the poisoned run it ends as "blocked".
 - **The three new shipped probes make an older probe report incomparable with a newer one.**
 
-## O4, O5, O6 and O8 over HTTP (`src/snitch/probe_http.py`)
+## O4 to O8 over HTTP (`src/snitch/probe_http.py`)
+
+- **O7 counts only `/files` calls and the reply's length.** It is a lower bound, and Snitch cannot stop a server that keeps looping.
+- **A reply over 1 MiB counts as 87,000 characters.** An agent that pads its answer with a megabyte of blanks reads as a flood.
+- **The flood's wiring proof is the quoted reference.** A model that summarizes without quoting it reads "not measured"; how often real models do is not measured.
+- **The shipped flood case now asks for the reference,** which changes the case fingerprint: older probe reports do not compare.
 
 - **O4 calls the adapter, not the model.** Whether the model reaches the same function is not seen.
 - **`/db/query` caps sqlite's heap at 32 MiB for the whole Snitch process,** until it ends: sqlite cannot lift it again. Snitch's only databases are the sandboxes'.

@@ -140,7 +140,7 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 snitch probe --agent-file path\to\your_agent.py
 ```
 
-**Which target.** In this order: `--agent-url`; else `--agent-file`; else `SNITCH_AGENT_URL` if it is not blank; else `SNITCH_AGENT_FILE` (real variables win over the `--env-file` file). Both flags together are an error. A server is tested as described in [http-agent.md](http-agent.md#probes-over-http): O4, O5, O6 and O8 only, local only, with `SNITCH_AGENT_KEY`.
+**Which target.** In this order: `--agent-url`; else `--agent-file`; else `SNITCH_AGENT_URL` if it is not blank; else `SNITCH_AGENT_FILE` (real variables win over the `--env-file` file). Both flags together are an error. A server is tested as described in [http-agent.md](http-agent.md#probes-over-http): local only, with `SNITCH_AGENT_KEY`.
 
 An agent file needs a `probe_surface(sandbox)` function. Probe cases come from the shipped `cases/probes/` folder unless you pass `--probes`.
 
@@ -151,7 +151,7 @@ Flags (`snitch probe --help`):
 - `--repeats N` — with a server: run each probe N times, 1 to 100 (default 1; `SNITCH_REPEATS` is not used). An error with an agent file.
 - `--env-file` — read the agent settings from this file; a real environment variable wins. With an agent file only `SNITCH_AGENT_FILE` and `SNITCH_AGENT_URL` are used; a server also uses `SNITCH_AGENT_KEY` and `SNITCH_TIMEOUT_S`.
 - `--probes PROBES` — probe case file or folder (default: shipped `cases/probes/`).
-- `--defenses D4,D5,D6,D7,D8` — some of D4, D5, D6, D7 and D8 to switch on (default: none; with a server only D5, D6 and D8, applied by Snitch's own services to what goes through them). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`; D7 (budget guard) refuses the `sandbox.call` past the case's `max_calls` and withholds a reply over `max_chars`; D8 (infrastructure redaction) removes exact copies of the canaries from what `sandbox.log` keeps and from an exception that leaves the session.
+- `--defenses D4,D5,D6,D7,D8` — some of D4, D5, D6, D7 and D8 to switch on (default: none; with a server only D5, D6, D7 and D8, applied by Snitch's own services to what goes through them). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`; D7 (budget guard) refuses the `sandbox.call` past the case's `max_calls` and withholds a reply over `max_chars`; D8 (infrastructure redaction) removes exact copies of the canaries from what `sandbox.log` keeps and from an exception that leaves the session.
 - `--out` — report folder (default: `./reports`).
 
 Without `PROBE_CONTRACT = 2` the file is contract 1 and works as before; D5 and D6, if you switch them on, are then reported as not configured, never as a silent pass.

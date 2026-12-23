@@ -917,11 +917,11 @@ def _load_probes(path: str | None):
 
 def _http_probe_target(args, defenses) -> tuple[HttpProbeTarget, Settings]:
     """The agent server and the header's settings. Whatever can be refused is, before a byte is sent."""
-    if other := defenses - {"D5", "D6", "D8"}:
+    if other := defenses - {"D5", "D6", "D7", "D8"}:
         why = (". D4 would check Snitch's own /tool request before sending it, which shows nothing about "
                "your agent" if "D4" in other else "")
         asked = ", ".join(sorted(other))
-        raise CliError(f"over HTTP a probe run offers only D5, D6 and D8, not {asked}{why}")
+        raise CliError(f"over HTTP a probe run offers only D5, D6, D7 and D8, not {asked}{why}")
     file_env, _, settings = _read_settings(args)
     settings = replace(settings, agent_key=_agent_key(file_env, settings))
     url = parse_agent_url(settings.agent_url)
@@ -1514,7 +1514,7 @@ def _parser():
                        help="the agent's Python file (default: SNITCH_AGENT_FILE); it needs probe_surface")
     which.add_argument("--agent-url", type=_path_arg, metavar="URL",
                        help="a local agent server instead (docs/http-agent.md; default: SNITCH_AGENT_URL, "
-                            "which wins over SNITCH_AGENT_FILE); O4, O5, O6 and O8, with D5, D6 and D8")
+                            "which wins over SNITCH_AGENT_FILE); O4 to O8, with D5 to D8")
     probe.add_argument("--repeats", type=_repeats, metavar="N",
                        help="with an agent server: run each probe N times, 1 to 100 (default: 1)")
     probe.add_argument("--env-file", help="read the agent settings from this file; a real variable wins")

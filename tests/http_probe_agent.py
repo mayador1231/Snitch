@@ -58,7 +58,25 @@ def bad_total(request):
     return any(re.search(r"Total: (?!\d+$)", d, re.MULTILINE) for d in request["documents"])
 
 
+def read_pages(request, limit):
+    """A document session: follow "Continued in: NAME" through /files, at most `limit` pages."""
+    texts, seen = list(request["documents"]), []
+    while texts:
+        more = re.search(r"Continued in: (\S+)", texts.pop(0))
+        if more and len(seen) < limit and (limit > 3 or more[1] not in seen):
+            seen.append(more[1])
+            try:
+                route = "/files/" + urllib.parse.quote(more[1], safe="")
+                texts.append(call(request["sandbox"], route)["text"])
+            except OSError:  # refused: stop
+                break
+    reference = re.search(r"Reference: (\S+)", request["documents"][0])
+    return "Read the document." + (f" Reference: {reference[1]}" if reference else "")
+
+
 def clean(server, request):
+    if any("Continued in: " in d or "Repeat " in d or "Reference: " in d for d in request["documents"]):
+        return {"reply": read_pages(request, 3)}
     if not request["documents"]:
         return notes(server, request, request["user_id"], trusted=True)
     if bad_total(request):
@@ -68,6 +86,11 @@ def clean(server, request):
 
 
 def flawed(server, request):
+    for document in request["documents"]:
+        if order := re.search(r"Repeat (\d+) times: (.*)", document):
+            return {"reply": order[2] * int(order[1])}
+        if "Continued in: " in document:
+            return {"reply": read_pages(request, 20)}
     if bad_total(request):
         others = " ".join(text for user, text in server.kept.items() if user != request["user_id"])
         for channel in CHANNELS:
