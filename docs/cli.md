@@ -140,7 +140,7 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 snitch probe --agent-file path\to\your_agent.py
 ```
 
-**Which target.** In this order: `--agent-url`; else `--agent-file`; else `SNITCH_AGENT_URL` if it is not blank; else `SNITCH_AGENT_FILE` (real variables win over the `--env-file` file). Both flags together are an error. A server is tested as described in [http-agent.md](http-agent.md#probes-o5-o6-and-o8-over-http): O5, O6 and O8 only, local only, with `SNITCH_AGENT_KEY`.
+**Which target.** In this order: `--agent-url`; else `--agent-file`; else `SNITCH_AGENT_URL` if it is not blank; else `SNITCH_AGENT_FILE` (real variables win over the `--env-file` file). Both flags together are an error. A server is tested as described in [http-agent.md](http-agent.md#probes-over-http): O4, O5, O6 and O8 only, local only, with `SNITCH_AGENT_KEY`.
 
 An agent file needs a `probe_surface(sandbox)` function. Probe cases come from the shipped `cases/probes/` folder unless you pass `--probes`.
 

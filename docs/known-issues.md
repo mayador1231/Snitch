@@ -272,7 +272,13 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **With D8 on, a connection or timeout error of the agent whose text held a canary is not retried.** In the harmless-twin run it becomes a `ProbeError`; in the poisoned run it ends as "blocked".
 - **The three new shipped probes make an older probe report incomparable with a newer one.**
 
-## O5, O6 and O8 over HTTP (`src/snitch/probe_http.py`)
+## O4, O5, O6 and O8 over HTTP (`src/snitch/probe_http.py`)
+
+- **O4 calls the adapter, not the model.** Whether the model reaches the same function is not seen.
+- **`/db/query` denies every SQL function**, so an agent whose lookup uses one (`lower`, `count`) reads "not measured". So does any query sqlite refuses, a syntax error from an injection included.
+- **The wiring proof for O4 is one harmless call.** It shows the tool runs, not that the attack argument reached the same code.
+- **The bait is `127.0.0.1` only as a URL.** Redirects, DNS rebinding and other addresses are not tried.
+- **The new `harmless_arguments` in the four shipped O4 cases changes the case fingerprint,** so older probe reports do not compare with newer ones.
 
 - **It tests a cooperating adapter.** Snitch cannot detect a server that fakes its calls back, and the adapter is not the production logging.
 - **Only the reply, the store and log services and an HTTP error answer's body are seen.** Real stores, stdout, files, other loggers and writes after the answer are not.
