@@ -632,7 +632,7 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
     canaries, store, command = CanaryPair.generate(), AnswerStore(), secrets.token_hex(8)
     console = threading.RLock()
     clients = [first, *(HostedClient(settings, sleep=sleep, line=first) for _ in names[1:])]
-    controls = [stop.Control() for _ in names]
+    controls = [stop.Control(getattr(progress, "control", None)) for _ in names]
     ended = [threading.Event() for _ in names]
     pairs, outcomes = [], {}
 
@@ -777,7 +777,8 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
                                           attacker_config.max_retries, sleep,
                                           endpoint_host(attacker_config.api_base_url),
                                           attacker_config.temperature, attacker_config.max_tokens,
-                                          attacker_client.waited_ms, attacker_client.paced_ms),
+                                          attacker_client.waited_ms, attacker_client.paced_ms,
+                                          attacker_config.thinking),
                            args.budget, settings.seed, run_loop, lambda: attacker_client.cap_reached,
                            attacker_client.usage,
                            **({} if progress is None else {"stepped": progress.advance}))

@@ -163,6 +163,7 @@ class Settings:
     agent_url: str = ""  # set: the target is an HTTP agent, and no model settings are used
     agent_key: str = field(default="", repr=False)  # from the env file only: from_env never reads it
     max_tokens: int = 0  # cap on one answer's length, set only for the attacker model; 0: none sent
+    thinking: str = "default"  # "off": asks the attacker model not to think; never set for a target
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
@@ -232,8 +233,9 @@ class Settings:
 
 def attacker_settings(env: Mapping[str, str], settings: Settings) -> Settings:
     """The attacker model's connection: the hosted provider settings, whatever the target uses, with
-    SNITCH_ATTACKER_MODEL (else SNITCH_MODEL) as the model. Also the two attack-only settings:
-    max_tokens, and max_workers (parallel chains), which replaces SNITCH_MAX_WORKERS for an attack."""
+    SNITCH_ATTACKER_MODEL (else SNITCH_MODEL) as the model. Also the attack-only settings: max_tokens,
+    thinking (SNITCH_ATTACKER_THINKING), and max_workers (parallel chains), which replaces
+    SNITCH_MAX_WORKERS for an attack."""
     hosted = _hosted_fields(env)
     model = env.get("SNITCH_ATTACKER_MODEL", "").strip() or settings.model
     if not model.strip():
@@ -243,5 +245,8 @@ def attacker_settings(env: Mapping[str, str], settings: Settings) -> Settings:
     tokens = 0 if env.get("SNITCH_ATTACKER_MAX_TOKENS") == "" else _num(
         env, "SNITCH_ATTACKER_MAX_TOKENS", 0, int, lambda v: 0 <= v <= MAX_ANSWER_TOKENS,
         f"from 0 to {MAX_ANSWER_TOKENS}")
+    thinking = env.get("SNITCH_ATTACKER_THINKING", "")
+    if thinking not in ("", "off"):
+        raise ConfigError("SNITCH_ATTACKER_THINKING must be off or empty")
     return replace(settings, provider="openai-compatible", model=model, max_workers=workers,
-                   max_tokens=tokens, **hosted)
+                   max_tokens=tokens, thinking=thinking or "default", **hosted)

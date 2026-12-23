@@ -49,6 +49,7 @@ Flags (`snitch attack --help`):
 - `--max-rpm N` — (with `--auto-rpm`, N is only the starting rate, not a limit) at most N hosted request starts per minute, evenly spaced, shared by the attacker, a hosted target and all workers; 0 is off (default: `SNITCH_MAX_RPM`, else 0). `snitch run` has the same flag. For a free hosted tier, 30 is a starting estimate: check the provider's documented limit. Time spent waiting is shown as `pacing` in the Timing line and is not counted as model time. In a hosted `snitch run` that line reads `pacing and shared-answer waits` (see Shared first calls).
 - `--auto-rpm` — the hosted request rate adjusts itself to HTTP 429s; off by default. `snitch run` has the same flag (see Automatic request rate).
 - `--attacker-max-tokens N` — cap on the attacker model's answer, 0 for none (default: `SNITCH_ATTACKER_MAX_TOKENS`, else 0).
+- `SNITCH_ATTACKER_THINKING=off` (no flag) — adds `chat_template_kwargs: {"enable_thinking": false}` to the attacker's requests, never the target's; empty sends what was sent before. A provider that does not know the field may refuse it (seen at the attacker's preflight) or ignore it. The report header records it only when off, and `compare` and `view` refuse a mix.
 - `--langgraph` — run the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
 - `--agent-url URL` — attack an agent served over HTTP (default: `SNITCH_AGENT_URL`).
 - `--allow-remote-agent` — permit an `--agent-url` host other than this machine; you must also type it.
@@ -106,6 +107,14 @@ It prints how many requests it plans, asks for a typed `yes`, is paced (`SNITCH_
 - errors are left out of the dependence tests: whether they cluster inside a request is not tested.
 
 The output is `PASS`, `FAIL` or `INCONCLUSIVE` per check and overall, with counts and no reply text (exit code 0, 1, 2). Fewer than 30 valid answers on a side, or outcomes that never vary, is inconclusive, not a pass. **A `PASS` is weak evidence.** In a simulation (success near one half, 3 cases, 40 samples, independent answers, no errors) identical modes did not pass in roughly 11 to 13% of runs, and a true difference of 18 points still passed in about 12%. Only groups of 5 are validated, not up to 10, and `compare` still never mixes the modes.
+
+## Measuring speed settings (`scripts/measure_speed.py`)
+
+```
+python scripts/measure_speed.py --env-file .env --out reports/speed.txt
+```
+
+It times 8 attacker requests with thinking as the provider has it against the same 8 with it off (whatever `SNITCH_ATTACKER_THINKING` says), then asks the target model for 5 answers in one request. That is 17 requests, never resent, after a typed `yes`, paced by `SNITCH_MAX_RPM` (else 30 per minute). The file, which must not exist, holds the summary and every attack text; the console shows no answer. It is a rough timing of first attempts, one call at a time, and it does not show that the 5 answers are independent (use `validate_batch.py`).
 
 ## Several arms in one command (`run --arms`)
 

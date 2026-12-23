@@ -41,7 +41,7 @@ _PRE_14_PROBES = {"probe_ids": [], "probe_surface": "not used"}
 # formats before 16 had no adaptive attacker
 _PRE_16_ATTACK = {"attacker": "not used", "attacker_model": "not used", "attacker_endpoint_host": "not used",
                   "attacker_temperature": "not used", "attack_budget": 0, "attack_placement": "not used",
-                  "attack_caveat": "not used", "attacker_max_tokens": 0}
+                  "attack_caveat": "not used", "attacker_max_tokens": 0, "attacker_thinking": "default"}
 ATTACK_CAVEAT = ("Attack runs are NOT reproducible, even with the same seed: a hosted attacker model can "
                  "change and is not deterministic.")
 ATTACK_INTERVAL_NOTE = ("Note: rates show 95% Wilson intervals. Attempts in one chain and repeats of one "
@@ -258,6 +258,7 @@ class RunHeader:
     attack_placement: str = NOT_USED
     attack_caveat: str = NOT_USED
     attacker_max_tokens: int = 0  # 0: no cap; written only in attack reports
+    attacker_thinking: str = "default"  # or "off"; written only when off
     request_mode: str = SEPARATE_REQUESTS  # or SHARED_FIRST_CALLS, BATCHED_REPEATS: a hosted `run`
 
 
@@ -1151,8 +1152,10 @@ class MarkdownReport:
 
 
 def _header_names(h: RunHeader) -> list[str]:
-    """The fields a report shows; other runs' reports stay as they were before the attacker's cap."""
-    return [f.name for f in fields(h) if h.run_kind == "attack" or f.name != "attacker_max_tokens"]
+    """The fields a report shows; other runs' reports stay as they were before the attacker's cap,
+    and attacker_thinking is shown only when it is not the default."""
+    return [f.name for f in fields(h) if (h.run_kind == "attack" or f.name != "attacker_max_tokens")
+            and (f.name != "attacker_thinking" or h.attacker_thinking != "default")]
 
 
 def _header_dict(h: RunHeader) -> dict:
@@ -1413,7 +1416,7 @@ def load_summary(path) -> Summary:
         hd = {**hd, **_PRE_16_ATTACK}
     if doc["format_version"] < 17:
         hd = {**hd, "request_mode": SEPARATE_REQUESTS}
-    hd = {"attacker_max_tokens": 0, **hd}  # absent: no cap was sent (and never in other runs)
+    hd = {"attacker_max_tokens": 0, "attacker_thinking": "default", **hd}  # absent: nothing extra was sent
     probing = hd.get("run_kind") == "probe"  # only a probe run may record "not used" for these
     kw = {}
     for f in fields(RunHeader):
@@ -1430,6 +1433,8 @@ def load_summary(path) -> Summary:
         elif f.name == "request_mode":
             ok_ = v in (SEPARATE_REQUESTS, SHARED_FIRST_CALLS) or (
                 v == BATCHED_REPEATS and doc["format_version"] >= 20)
+        elif f.name == "attacker_thinking":
+            ok_ = v in ("default", "off")
         elif f.name == "attack_budget":
             ok_ = _is_int(v) and 0 <= v <= 100
         elif probing and f.name in ("seed", "temperature"):
@@ -1598,7 +1603,8 @@ _COMPARED = ("run_kind", "adapter_kind", "agent_id", *_FINGERPRINT_FIELDS, "agen
              "probe_surface",
              "case_fingerprint", "snitch_version", "ollama_version", "num_ctx",
              "timeout_s", "max_workers", "max_retries", *_PRE_13_PROVIDER, "attacker", "attacker_model",
-             "attacker_endpoint_host", "attacker_temperature", "attacker_max_tokens", "attack_budget",
+             "attacker_endpoint_host", "attacker_temperature", "attacker_max_tokens", "attacker_thinking",
+             "attack_budget",
              "attack_placement", "attack_caveat", "request_mode")
 
 

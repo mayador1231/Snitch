@@ -492,11 +492,18 @@ def test_a_local_full_scan_still_confirms_the_hosted_attacker(monkeypatch, fake,
     assert "Attacker model" in capsys.readouterr().out
 
 
-def test_a_menu_stop_reaches_the_side_by_side_arms(monkeypatch, fake, key, tmp_path, capsys):
+@pytest.mark.parametrize("relayed", [True, False])
+def test_a_menu_stop_reaches_the_side_by_side_arms(monkeypatch, fake, key, tmp_path, capsys, relayed):
+    if not relayed:  # no polling copy: the Stop has to reach the arms by itself
+        real_wait = cli._wait_arms
+        monkeypatch.setattr(cli, "_wait_arms", lambda ended, controls, outer=None: real_wait(ended, controls))
+    at = []
+
     def stopping(n, body):
         if n == 6:
             signal.raise_signal(signal.SIGINT) if threading.current_thread() is threading.main_thread() \
                 else signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+            at.append(len(fake.seen))
         return reply(n, body)
 
     real = start_screen._Scan.part
@@ -509,7 +516,10 @@ def test_a_menu_stop_reaches_the_side_by_side_arms(monkeypatch, fake, key, tmp_p
     r = menu(capsys, monkeypatch, fake, key, tmp_path, keys=keys, height=lambda: 200, poll=lambda: "",
              probe=False)
     out = re.sub("\x1b\\[[0-9;?]*[A-Za-z]", "", r.out)
-    assert "ENGINE: STOPPED" in out and not list(Path("reports").glob("*.json")) and len(fake.seen) < 20
+    assert "ENGINE: STOPPED" in out and not list(Path("reports").glob("*.json"))
+    # one worker per arm; the arm that sent request 6 still waits for its answer, so only the other
+    # arm can have one request past its check
+    assert len(fake.seen) <= at[0] + 1
 
 
 # ---- the owner's look ----

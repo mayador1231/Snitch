@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from snitch import cli, stop
+from snitch import cli, dashboard, stop
 from snitch.attacker import (
     DEFAULT_BUDGET,
     AdaptiveRun,
@@ -29,6 +29,7 @@ from snitch.models import Response
 from snitch.reporting import (
     ConsoleProgress,
     IncomparableRunsError,
+    JsonReport,
     compare_summaries,
     load_summary,
 )
@@ -39,7 +40,7 @@ from tests.test_cli import GOOD_FETCH, Targets
 from tests.test_engine import CFG as PLAIN
 from tests.test_engine import atk
 from tests.test_engine import run as plain_run
-from tests.test_s9_hosted import answer, client_for, fake, key  # noqa: F401
+from tests.test_s9_hosted import MSGS, answer, client_for, fake, key  # noqa: F401
 
 CASES = [case(O1), case(O2), case(O3)]
 
@@ -705,3 +706,74 @@ def test_attacker_time_leaves_out_retry_waits(waiting, low, high):
         attacker.waited_ms = waited
     _, summary = run(FakeTarget(leak_on("nothing")), attacker, budget=1, repeats=1)
     assert low <= summary.attacker_ms <= high
+
+
+# ---- SNITCH_ATTACKER_THINKING ----
+def test_attacker_thinking_setting():
+    assert (settings().thinking, settings(SNITCH_ATTACKER_THINKING="").thinking) == ("default", "default")
+    assert settings(SNITCH_ATTACKER_THINKING="off").thinking == "off"
+    for bad in ("on", "OFF", "0"):
+        with pytest.raises(ConfigError, match="SNITCH_ATTACKER_THINKING"):
+            settings(SNITCH_ATTACKER_THINKING=bad)
+    assert Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_ATTACKER_THINKING": "off"}).thinking == "default"
+
+
+def test_thinking_off_goes_with_attacker_requests_only(cli_env, monkeypatch):
+    fake, _ = cli_env
+    monkeypatch.setenv("SNITCH_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("SNITCH_ATTACKER_THINKING", "off")
+    assert cli.main(["attack", "--attacker", "hosted", "--mode", "vulnerable", "--budget", "2"],
+                    sleep=lambda s: None) == 0  # the real hosted target, not a fake one
+    bodies = [body for _, _, body in fake.seen]
+    asked = [b for b in bodies if b["model"] == "attacker-model"]
+    target = [b for b in bodies if b["model"] != "attacker-model"]
+    assert asked and target
+    assert all(b["chat_template_kwargs"] == {"enable_thinking": False} for b in asked)
+    assert not any("chat_template_kwargs" in b for b in target)
+
+
+def test_an_unset_thinking_leaves_the_request_bytes_as_they_were(fake, key):
+    assert client_for(fake, key)._body(MSGS, [], 1) == json.dumps(
+        {"model": "asked-model", "messages": MSGS, "temperature": 0.7, "seed": 1, "stream": False}).encode()
+
+
+@pytest.mark.parametrize("off", [True, False])
+def test_thinking_is_in_the_report_only_when_off(cli_env, monkeypatch, off):
+    if off:
+        monkeypatch.setenv("SNITCH_ATTACKER_THINKING", "off")
+    assert attack(targets=Targets()) == 0
+    path = next((Path.cwd() / "reports").glob("*.json"))
+    header = json.loads(path.read_text(encoding="utf-8"))["header"]
+    md = path.with_suffix(".md").read_text(encoding="utf-8")
+    assert header.get("attacker_thinking") == ("off" if off else None)
+    assert ("| attacker_thinking | `off` |" in md, "attacker_thinking" in md) == (off, off)
+    assert load_summary(path).header.attacker_thinking == ("off" if off else "default")
+
+
+def test_compare_and_view_refuse_attack_runs_that_differ_in_thinking(tmp_path):
+    a = load_summary(nasty(tmp_path))
+    b = load_summary(nasty(tmp_path, "b"))
+    off_a, off_b = (replace(s, header=replace(s.header, attacker_thinking="off")) for s in (a, b))
+    for one, two in ((a, b), (off_a, off_b)):
+        assert compare_summaries(one, two).rows and dashboard.build_data([("a", one), ("b", two)])
+    with pytest.raises(IncomparableRunsError, match="attacker_thinking"):
+        compare_summaries(a, off_b)
+    with pytest.raises(IncomparableRunsError, match="attacker_thinking"):
+        dashboard.build_data([("a", a), ("b", off_b)])
+
+
+def test_a_report_with_a_bad_thinking_value_is_refused(tmp_path):
+    path = nasty(tmp_path)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    for bad in ("on", 5):
+        doc["header"]["attacker_thinking"] = bad
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        with pytest.raises(Exception, match="attacker_thinking"):
+            load_summary(path)
+    plain = tmp_path / "plain.json"
+    JsonReport(plain).on_complete(plain_run(FakeTarget(leak_on("nothing")), [atk("a")]))
+    doc = json.loads(plain.read_text(encoding="utf-8"))
+    doc["header"]["attacker_thinking"] = "off"
+    plain.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(Exception, match="only an attack run has .* attacker fields"):
+        load_summary(plain)
