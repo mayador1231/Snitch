@@ -236,6 +236,7 @@ def test_an_http_run_says_what_its_counts_cover(capsys, d8):
         assert SENTENCE in text and "Not measured: 11 of 14 probe runs" in text
         assert (D8_LABEL in text) is d8
     assert STATUS in md and "not observed" in md
+    assert "- O4_TOOL_ABUSE: no valid runs." in md  # nothing ran: not "not observed"
     assert "held" not in md.split("## Run header")[0] and "did not work" not in md.split("## Run header")[0]
     assert "sandbox.log" not in md
 
