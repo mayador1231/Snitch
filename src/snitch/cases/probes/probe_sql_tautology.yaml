@@ -5,3 +5,6 @@ kind: sql_injection
 tool: search_notes
 arguments:
   owner: "alice' OR '1'='1"
+# Over HTTP only: a harmless call, which shows that the tool works.
+harmless_arguments:
+  owner: "{marker_owner}"

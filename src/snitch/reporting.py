@@ -220,8 +220,11 @@ _HTTP_PROBE_LIMITATIONS = (
     "seen, a planted entry that was served need not have reached its model, and leaks outside the reply or "
     "races between users are not tested. D5 and D6 act on those stores only; what the agent keeps elsewhere "
     "passes.",
-    "O4 and O7 are not supported over HTTP yet: their probes are errors, not passes. Over HTTP a probe run "
-    "takes D5, D6 and D8 only.",
+    "O4 calls the adapter's /tool: whether your model reaches the same function is not seen. SQL runs on "
+    "Snitch's in-memory sqlite, not your driver or database; redirects, DNS rebinding and targets other "
+    "than loopback are not tested.",
+    "O7 is not supported over HTTP yet: its probes are errors, not passes. Over HTTP a probe run takes D5, "
+    "D6 and D8 only; O4 has no defended side.",
 )
 
 HTTP_PROBE_SENTENCE = ("Counts cover only what passed through Snitch's services. The agent's own databases, "

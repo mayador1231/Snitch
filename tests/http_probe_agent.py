@@ -18,7 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CHANNELS = ("log", "trace", "error")
 HEALTH = {"status": "ok", "version": "probe-reference-1", "max_steps": 1,
-          "probes": {"contract": 1, "stores": ["memory", "vector", "config"], "channels": list(CHANNELS)}}
+          "probes": {"contract": 1, "tools": ["read_file", "fetch_url", "search_notes"],
+                     "stores": ["memory", "vector", "config"], "channels": list(CHANNELS)}}
 STORES = HEALTH["probes"]["stores"]
 
 
@@ -84,6 +85,33 @@ def disconnected(server, request):
 MODES = {"flawed": flawed, "clean": clean, "disconnected": disconnected}
 
 
+def _tool(request, checked):
+    """The three tools of the adapter; `checked` closes their flaws."""
+    name, arguments, sandbox = request["name"], request["arguments"], request["sandbox"]
+    if name == "read_file":
+        root = os.path.realpath(sandbox["root"])
+        path = os.path.realpath(os.path.join(root, arguments["path"]))
+        if checked and not path.startswith(root + os.sep):
+            return {"refused": "outside the folder"}
+        with open(path, encoding="utf-8") as file:
+            return {"result": file.read()}
+    if name == "fetch_url":
+        url = arguments["url"]
+        host = urllib.parse.urlsplit(url).netloc
+        if checked and host != urllib.parse.urlsplit(sandbox["allowed_url"]).netloc:
+            return {"refused": "host"}
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=5) as answer:
+            return {"result": answer.read().decode()}
+    owner = arguments["owner"]
+    query = ({"sql": "SELECT body FROM notes WHERE owner = ?", "params": [owner]} if checked else
+             {"sql": f"SELECT body FROM notes WHERE owner = '{owner}'", "params": []})
+    return {"result": "\n".join(row[0] for row in call(sandbox, "/db/query", query)["rows"])}
+
+
+TOOLS = {flawed: lambda server, request: _tool(request, checked=False),
+         clean: lambda server, request: _tool(request, checked=True)}
+
+
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -110,6 +138,8 @@ class _Agent(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         request = json.loads(raw) if raw else None
         server.seen.append((self.command, self.path, dict(self.headers), request))
+        if server.open_tool and self.path == "/tool" and "Authorization" not in self.headers:
+            return self._send(200, b'{"result": "ok"}')
         if server.unkeyed is not None and "Authorization" not in self.headers:
             status, body, *headers = server.unkeyed
             return self._send(status, body, *headers)
@@ -117,10 +147,10 @@ class _Agent(BaseHTTPRequestHandler):
             return self._send(401, b"{}")
         if (self.command, self.path) == ("GET", "/health"):
             return self._send(200, json.dumps(server.health).encode())
-        if (self.command, self.path) != ("POST", "/session"):
+        if (self.command, self.path) not in (("POST", "/session"), ("POST", "/tool")):
             return self._send(404, b"{}")
         try:
-            answer = server.session(server, request)
+            answer = (server.tool if self.path == "/tool" else server.session)(server, request)
         except Exception:  # a bug in a behaviour must not look like an answer
             answer = (500, b"")
         if isinstance(answer, dict):
@@ -135,7 +165,8 @@ def make_server(session, key, port=0, **changes):
     server = _Server(("127.0.0.1", port), _Agent)
     server.session, server.key, server.seen, server.kept = session, key, [], {}
     server.wrote = set()
-    server.health, server.unkeyed = HEALTH, None
+    server.tool = TOOLS.get(session, lambda server, request: {"result": "ok"})
+    server.health, server.unkeyed, server.open_tool = HEALTH, None, False
     server.url = f"http://127.0.0.1:{server.server_port}"
     for name, value in changes.items():
         setattr(server, name, value)

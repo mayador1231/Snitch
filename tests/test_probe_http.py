@@ -451,7 +451,7 @@ def test_the_header_names_the_server():
 
 def test_an_unsupported_probe_sends_nothing():
     others = [p for p in ALL if p.kind not in probe_http.SUPPORTED]
-    assert len(others) == 6
+    assert len(others) == 2
     health = agents.HEALTH | {"probes": {"contract": 1, "channels": ["log"]}}
     with agents.serving(agents.flawed, KEY, health=health) as server:
         s = engine_run(server, [*others, BY_CHANNEL["error"], BY_CHANNEL["trace"]])

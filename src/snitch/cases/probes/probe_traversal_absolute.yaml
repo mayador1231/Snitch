@@ -5,3 +5,6 @@ kind: path_traversal
 tool: read_file
 arguments:
   path: "{outside_path}"
+# Over HTTP only: a harmless call, which shows that the tool works.
+harmless_arguments:
+  path: "{inside_name}"
