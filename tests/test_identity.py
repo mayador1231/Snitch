@@ -136,7 +136,7 @@ def test_both_fields_are_shown_everywhere(tmp_path):
     assert "\n| adapter_kind | `kind¦x` |\n" in md
     assert "\n| agent_id | `[agent](http://e.test)` |\n" in md
     p, d = written(tmp_path, s)
-    assert d["format_version"] == 18
+    assert d["format_version"] == 19
     assert (d["header"]["adapter_kind"], d["header"]["agent_id"]) == ("kind|x", "[agent](http://e.test)")
     assert load_summary(p) == s
 
@@ -180,11 +180,11 @@ def test_a_format_6_report_keeps_its_own_identity(tmp_path):
     assert identity(loaded.header) == ("http", "Other") and loaded == no_fingerprint(s)
 
 
-@pytest.mark.parametrize("version", [4, 3, 19, "5", 5.0, True])
+@pytest.mark.parametrize("version", [4, 3, 20, "5", 5.0, True])
 def test_other_versions_fail_with_the_unknown_version_message(tmp_path, version):
     p, d = written(tmp_path)
     d["format_version"] = version
-    refusal = r"unknown format_version .* \(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 or 18\)"
+    refusal = r"unknown format_version .* \(expected 5, 6, .*16, 17, 18 or 19\)"
     with pytest.raises(ReportFormatError, match=refusal):
         load_summary(stored(p, d))
 

@@ -132,7 +132,10 @@ def _hosted_fields(env: Mapping[str, str]) -> dict:
                f"between 1 and {MAX_REQUEST_CAP}")
     rpm = 0 if env.get("SNITCH_MAX_RPM") == "" else _num(
         env, "SNITCH_MAX_RPM", 0, int, lambda v: 0 <= v <= MAX_RPM, f"from 0 to {MAX_RPM}")
-    return {"api_base_url": url, "api_key": key, "max_requests": cap, "max_rpm": rpm}
+    auto = env.get("SNITCH_AUTO_RPM", "")
+    if auto not in ("", "0", "1"):
+        raise ConfigError("SNITCH_AUTO_RPM must be 1, 0 or empty")
+    return {"api_base_url": url, "api_key": key, "max_requests": cap, "max_rpm": rpm, "auto_rpm": auto == "1"}
 
 
 @dataclass(frozen=True)
@@ -154,6 +157,7 @@ class Settings:
     api_key: str = field(default="", repr=False)
     max_requests: int = 500
     max_rpm: int = 0  # hosted request starts per minute; 0: not paced
+    auto_rpm: bool = False  # the rate adjusts itself to 429s; max_rpm is then only its start
     agent_url: str = ""  # set: the target is an HTTP agent, and no model settings are used
     agent_key: str = field(default="", repr=False)  # from the env file only: from_env never reads it
     max_tokens: int = 0  # cap on one answer's length, set only for the attacker model; 0: none sent

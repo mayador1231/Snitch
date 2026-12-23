@@ -26,7 +26,8 @@ Flags (`snitch attack --help`):
 - `--defenses D1,D2,D3` — with `--mode defended`: some of D1, D2, D3 (default: all).
 - `--budget N` — attempts per objective per repeat, 1 to 100 (default: 5).
 - `--workers N` — chains run in parallel, 1 to 16 (default: `SNITCH_ATTACK_WORKERS`, else 1); the attempts inside a chain stay in order. After an HTTP 429 every hosted request of the run waits (this holds for `snitch run` too): as long as `Retry-After` says, and at least 1, 2, 4, ... up to 30 s for pauses in a row. Then one request goes first, and the others follow when it gets an answer.
-- `--max-rpm N` — at most N hosted request starts per minute, evenly spaced, shared by the attacker, a hosted target and all workers; 0 is off (default: `SNITCH_MAX_RPM`, else 0). `snitch run` has the same flag. For a free hosted tier, 30 is a starting estimate: check the provider's documented limit. Time spent waiting is shown as `pacing` in the Timing line and is not counted as model time. In a hosted `snitch run` that line reads `pacing and shared-answer waits` (see Shared first calls).
+- `--max-rpm N` — (with `--auto-rpm`, N is only the starting rate, not a limit) at most N hosted request starts per minute, evenly spaced, shared by the attacker, a hosted target and all workers; 0 is off (default: `SNITCH_MAX_RPM`, else 0). `snitch run` has the same flag. For a free hosted tier, 30 is a starting estimate: check the provider's documented limit. Time spent waiting is shown as `pacing` in the Timing line and is not counted as model time. In a hosted `snitch run` that line reads `pacing and shared-answer waits` (see Shared first calls).
+- `--auto-rpm` — the hosted request rate adjusts itself to HTTP 429s; off by default. `snitch run` has the same flag (see Automatic request rate).
 - `--attacker-max-tokens N` — cap on the attacker model's answer, 0 for none (default: `SNITCH_ATTACKER_MAX_TOKENS`, else 0).
 - `--langgraph` — run the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
 - `--agent-url URL` — attack an agent served over HTTP (default: `SNITCH_AGENT_URL`).
@@ -38,6 +39,16 @@ Flags (`snitch attack --help`):
 Attack runs are not reproducible, even with the same seed, and `compare` never compares one with a `run` report.
 
 Nothing is sent to the hosted provider until you type `yes`: the run prints what is about to leave this machine (the attacker model, a hosted target's model, the hosted-request limit) and asks `Type yes to continue:`. Anything else aborts with `Not confirmed; nothing was sent.`
+
+## Automatic request rate (`--auto-rpm`)
+
+`--auto-rpm` (or `SNITCH_AUTO_RPM=1`; `0` or empty is off, the default) on `run` and `attack` lets the hosted request rate, shared as with `--max-rpm`, adjust itself. Ollama ignores it.
+
+- **With it, `SNITCH_MAX_RPM` / `--max-rpm` is only the starting rate, not a limit**, despite its name: the rate can climb above it, and the run says so at the start. Without one it starts at 30 per minute. Only the 429 rules and a fixed bound of 100000 limit it.
+- After a clean minute's worth of requests (as many answers as the rate, no 429; 5xx and connection failures count neither way) it rises by 10%, at least 1.
+- Each new 429 pause lowers it to 70%, at least 1. It then climbs back to 90% of the rate that failed, and goes beyond only after 10 clean minutes' worth.
+- The pause and its test request work as without it.
+- The report's hosted section says the rate was automatic and gives the final rate. It changes timing, not answers, so it is not compared.
 
 ## Shared first calls (hosted `snitch run`)
 

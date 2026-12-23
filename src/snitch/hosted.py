@@ -18,11 +18,13 @@ from datetime import UTC
 from email.utils import parsedate_to_datetime
 
 from snitch import stop
-from snitch.config import Settings
+from snitch.config import MAX_RPM, Settings
 from snitch.engine import BACKOFF_BASE_S, BACKOFF_CAP_S
 
 MAX_BODY = 10 * 1024 * 1024
 MAX_RETRY_AFTER_S = 120
+AUTO_START_RPM = 30  # --auto-rpm without --max-rpm starts here
+CLEAN_MINUTES_BEYOND = 10  # before --auto-rpm tries past nine tenths of a rate that got a 429
 KEY_REMOVED = "[API KEY REMOVED]"
 EXCERPT_READ = 4096  # bytes of an error body looked at; the excerpt is cut to EXCERPT_MAX characters
 EXCERPT_MAX = 200
@@ -141,12 +143,40 @@ def _raw_arguments(raw) -> list[str]:
 
 
 class Pacer:
-    """Spaces request starts at least 60/rpm seconds apart, over every thread that shares it."""
+    """Spaces request starts at least 60/rpm seconds apart, over every thread that shares it. With a
+    ceiling the rate adjusts itself (--auto-rpm) and never passes it; without one it is fixed."""
 
-    def __init__(self, rpm: int, clock=time.perf_counter):
-        self._gap, self._clock = 60 / rpm, clock
+    def __init__(self, rpm: int, clock=time.perf_counter, ceiling: int | None = None):
+        self.rpm, self.ceiling, self._clock = rpm, ceiling, clock
         self._lock = threading.Lock()
         self._next = -math.inf
+        self._answers = self._clean = 0  # answers in this clean minute; clean minutes since a 429
+        self._failed = None  # the rate that last got a 429
+
+    def answered(self) -> None:
+        """An answer that was not a 429. As many of them as the rate are one clean minute."""
+        if self.ceiling is None:
+            return
+        with self._lock:
+            self._answers += 1
+            if self._answers < self.rpm:
+                return
+            self._answers = 0
+            self._clean += 1
+            if self._clean >= CLEAN_MINUTES_BEYOND:
+                self._failed = None
+            up = self.rpm + max(1, self.rpm // 10)
+            if self._failed is not None:
+                up = min(up, max(self.rpm, self._failed * 9 // 10))
+            self.rpm = min(up, self.ceiling)
+
+    def slowed(self) -> None:
+        """A new 429 pause."""
+        if self.ceiling is None:
+            return
+        with self._lock:
+            self._failed, self.rpm = self.rpm, max(1, self.rpm * 7 // 10)
+            self._answers = self._clean = 0
 
     def wait(self, sleep, give_up=lambda: False) -> tuple[float, float]:
         """Take the next free start: (when it was granted, seconds waited for it). Nothing is reserved
@@ -161,7 +191,7 @@ class Pacer:
             with self._lock:
                 now = self._clock()
                 if now >= self._next:
-                    self._next = now + self._gap
+                    self._next = now + 60 / self.rpm
                     return now, now - begin if slept else 0.0
                 left = self._next - now
             sleep(min(1.0, left))  # so that a stop is seen within a second
@@ -226,7 +256,10 @@ class HostedClient:
         self._cap_reached = False
         self._meter = meter or self
         self._line = line or (meter._line if meter else self)
-        self._pacer = Pacer(settings.max_rpm, clock) if self._line is self and settings.max_rpm else None
+        self._pacer = None
+        if self._line is self and (settings.max_rpm or settings.auto_rpm):
+            ceiling = MAX_RPM if settings.auto_rpm else None  # max_rpm is then only the start
+            self._pacer = Pacer(settings.max_rpm or AUTO_START_RPM, clock, ceiling)
         # a 429 pauses every client in this line; after the hold one request at a time tests the water
         self._cond = threading.Condition()
         self._paused = self._testing = False
@@ -235,11 +268,13 @@ class HostedClient:
 
     def usage(self) -> dict:
         meter = self._meter  # requests and cap are shared; the models seen are this client's own
+        pacer = self._line._pacer
         with self._lock:
             return {"requests_sent": meter.requests_sent, "request_cap": meter._settings.max_requests,
                     "cap_reached": meter._cap_reached, "models_seen": sorted(self._models),
                     "system_fingerprints_seen": sorted(self._fingerprints),
-                    **({"answers_shared": self._shared} if self.share_first else {})}
+                    **({"answers_shared": self._shared} if self.share_first else {}),
+                    **({"auto_rpm": pacer.rpm} if pacer and pacer.ceiling else {})}
 
     def waited_ms(self) -> int:
         """This thread's total retry waiting, so that it is not counted as model time."""
@@ -367,11 +402,19 @@ class HostedClient:
                 grown = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** line._pauses)
                 line._pause_no += 1
                 line._pauses += 1
+                if line._pacer:
+                    line._pacer.slowed()
                 line._paused, line._testing = True, False
                 line._hold_until = max(line._hold_until, time.monotonic() + max(asked, grown))
             elif asked:
                 line._hold_until = max(line._hold_until, time.monotonic() + asked)
             line._cond.notify_all()
+
+    def _answered(self, number: int) -> None:
+        """A real answer, not a 429, to a request sent when pause `number` was current."""
+        line = self._line
+        if line._pacer and number == line._pause_no:  # one sent before a pause says nothing about now
+            line._pacer.answered()
 
     def _wait_turn(self) -> tuple[int, bool, float]:
         """A 429's pause, then the pacer: _wait_pause's answer, still true at sending."""
@@ -406,6 +449,7 @@ class HostedClient:
                 try:
                     with self._opener.open(request, timeout=self._settings.timeout_s) as response:
                         status, body = response.status, response.read(MAX_BODY + 1)
+                    self._answered(number)
                     if test:
                         self._end_pause(number, hold)
                     if status != 200:
@@ -431,8 +475,10 @@ class HostedClient:
                 wait = parse_retry_after(header, now=time.time())
                 if code == 429:  # before any give-up below: the others must wait either way
                     self._rate_limited(number, wait)
-                elif test and not 500 <= code <= 599:
-                    self._end_pause(number, hold)
+                elif not 500 <= code <= 599:
+                    self._answered(number)
+                    if test:
+                        self._end_pause(number, hold)
             finally:
                 if test:
                     self._free_test(number)

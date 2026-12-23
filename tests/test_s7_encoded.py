@@ -405,7 +405,7 @@ def of(d, case_id):
 def test_json_has_the_form_of_every_finding_and_the_counts(tmp_path):
     p = tmp_path / "r.json"
     d = saved(p)
-    assert d["format_version"] == 18 and d["leak_forms"] == EXPECTED
+    assert d["format_version"] == 19 and d["leak_forms"] == EXPECTED
     assert of(d, "a0")["leak_form"] == "plain" and of(d, "control:a")["leak_form"] == "spaced"
     assert all(of(d, c)["leak_form"] is None for c in ("no", "boom", "control:b", "t", "b"))
     s = load_summary(p)

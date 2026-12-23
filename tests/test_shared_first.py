@@ -300,7 +300,7 @@ def test_a_hosted_run_shares_and_reports_it(monkeypatch, fake, key, tmp_path, ca
     d = json.loads(js.read_text(encoding="utf-8"))
     shared = d["hosted"]["answers_shared"]
     assert shared == len(sent(fake, 4)) - len(firsts) > 0
-    assert d["format_version"] == 18 and d["header"]["request_mode"] == MODE
+    assert d["format_version"] == 19 and d["header"]["request_mode"] == MODE
     assert not any("plain read" in w for w in d["warnings"])
     assert any("share the first answer" in x for x in d["known_limitations"])
     text, out = md.read_text(encoding="utf-8"), capsys.readouterr().out
