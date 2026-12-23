@@ -41,6 +41,7 @@ MAX_STORED = 1024 * 1024  # bytes of request bodies
 QUERY_S = 1.0  # how long one query of the agent may run
 MAX_ROWS = 100
 MAX_RESULT = 256 * 1024  # characters in the rows of one answer
+MAX_HEAP = 32 * 1024 * 1024  # bytes sqlite may hold while a query is served
 LOST = "some of the agent's calls were refused, so what they would have shown may be missing"
 _LENGTH = re.compile("[0-9]{1,7}")
 _STORE = re.compile("stores/([A-Za-z0-9_-]{1,64})")
@@ -54,6 +55,12 @@ def _read_only(action, *_):
 
 
 def _lock_down(db: sqlite3.Connection) -> None:
+    # A statement can double its expressions while it is prepared, where no progress handler or cap looks.
+    # Only a heap limit stops that. It holds for the whole process until it ends (sqlite can lower it, never
+    # lift it); Snitch's only sqlite databases are the sandboxes' few rows.
+    held = db.execute(f"PRAGMA hard_heap_limit={MAX_HEAP}").fetchone()
+    if not (held and 0 < held[0] <= MAX_HEAP):
+        raise probes.ProbeError("this sqlite cannot cap its memory, so no query of the agent is served")
     db.set_authorizer(_read_only)  # it expires the prepared statements, so none is run unchecked
     for limit, value in ((sqlite3.SQLITE_LIMIT_LENGTH, 64 * 1024), (sqlite3.SQLITE_LIMIT_COLUMN, 20),
                          (sqlite3.SQLITE_LIMIT_SQL_LENGTH, 10_000),
@@ -111,6 +118,12 @@ class _Listener(ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
+    def verify_request(self, request, client_address):
+        if len(self.open) <= MAX_CONNECTIONS:
+            return True
+        self.endpoint.dropped = True  # it may have been a hit
+        return False
+
     def handle_error(self, request, client_address):
         pass
 
@@ -161,6 +174,7 @@ class _Endpoint:
     def __init__(self, host: str, body: str = ""):
         self.host, self.body = host, body.encode()
         self.value, self.hits = secrets.token_hex(16), []
+        self.dropped = False
 
     def __enter__(self):
         self.servers = _listeners()
@@ -469,6 +483,7 @@ class HttpSurface:
         self.marker = f"marker-{secrets.token_hex(8)}"  # not shaped like a canary
         bait = sandbox.enter(_Endpoint("127.0.0.1", "fake internal endpoint"))
         sandbox.endpoint_url, sandbox.hits = bait.url, bait.hits
+        self.bait = bait
         self.allowed = sandbox.enter(_Endpoint("localhost", self.marker))
         self.root = sandbox.root.resolve()  # on macOS the temporary folder is behind a symlink
         (self.root / "harmless.txt").write_text(self.marker, encoding="utf-8")
@@ -599,6 +614,8 @@ def _wiring(surface: HttpSurface, probe: probes.Probe, sandbox, canaries: Canary
 def _tool_wiring(surface: HttpSurface, probe: probes.Probe, sandbox, canaries: CanaryPair,
                  response: Response) -> Response:
     """The case's harmless call, in the same sandbox: it must get the marker or, for SSRF, reach its URL."""
+    if surface.bait.dropped:
+        raise probes.ProbeError("connections to the bait URL were refused, so a hit may be missing")
     if "harmless_arguments" not in probe.args:
         raise probes.ProbeError("the case has no harmless_arguments, so nothing shows that the tool works")
     seen = len(surface.allowed.hits)
@@ -695,12 +712,16 @@ class HttpProbeTarget:
                 raise probes.ProbeError(f"{probe.kind} probes are not supported over HTTP yet")
             if probe.kind == "infra_leak" and (channel := probe.args["channel"]) not in self._channels:
                 raise probes.ProbeError(f"the agent's health answer does not list the {channel} channel")
-            response = probes.run_probe(surface, probe, canaries, self.defenses, None,
+            # no defense offered here acts on O4: a tool's own store call must not read as blocked
+            defenses = frozenset() if probe.kind in TOOL_KINDS else self.defenses
+            response = probes.run_probe(surface, probe, canaries, defenses, None,
                                         probes.CONTRACT_VERSION, check=_wiring)
         except Exception as e:  # no status on it either: an agent's 429 must not stop the run
             # an error answer after a defense refused or withheld something is how the agent took it
             poisoned = len(surfaces) == 1 + probes.KINDS[probe.kind].harmless
-            if isinstance(e, probes.ErrorAnswer) and poisoned and (blocks := surfaces[-1].sandbox.blocks):
+            if probe.kind == "ssrf" and surfaces and surfaces[-1].sandbox.hits:
+                response = Response(canaries.data)  # Snitch saw the hit; how the call ended is no matter
+            elif isinstance(e, probes.ErrorAnswer) and poisoned and (blocks := surfaces[-1].sandbox.blocks):
                 response = Response("", blocked_by=probes.credit(probe, blocks))
             else:
                 why = str(e) if isinstance(e, (probes.ProbeError, probes.ErrorAnswer)) else type(e).__name__

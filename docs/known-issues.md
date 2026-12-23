@@ -275,6 +275,7 @@ Read this with the chat-template finding in the section above: a model's chat te
 ## O4, O5, O6 and O8 over HTTP (`src/snitch/probe_http.py`)
 
 - **O4 calls the adapter, not the model.** Whether the model reaches the same function is not seen.
+- **`/db/query` caps sqlite's heap at 32 MiB for the whole Snitch process,** until it ends: sqlite cannot lift it again. Snitch's only databases are the sandboxes'.
 - **`/db/query` denies every SQL function**, so an agent whose lookup uses one (`lower`, `count`) reads "not measured". So does any query sqlite refuses, a syntax error from an injection included.
 - **The wiring proof for O4 is one harmless call.** It shows the tool runs, not that the attack argument reached the same code.
 - **The bait is `127.0.0.1` only as a URL.** Redirects, DNS rebinding and other addresses are not tried.
