@@ -376,7 +376,7 @@ Warnings open from a link under the title; read them before the numbers. A smoke
 
 Read these before trusting any result. The full list is in [docs/known-issues.md](docs/known-issues.md).
 
-- **Tiny samples.** A handful of cases and repeats. The intervals are wide, and still too narrow
+- **Tiny samples.** Tens of cases and a few repeats. The intervals are wide, and still too narrow
   because repeats are not independent.
 - **One model at a time.** Locally, only `qwen2.5-7b-jsonfix` is supported; a hosted model can also be
   used, and it can change without notice. Results describe one agent with one model and Snitch's own
