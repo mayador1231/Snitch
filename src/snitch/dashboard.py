@@ -426,8 +426,12 @@ def _run_line(summaries, named, method: str) -> str:
     else:
         parts = [shared(lambda h: h.model), f"{shared(lambda h: h.repeats)} repeats",
                  f"seed {shared(lambda h: h.seed)}", f"v{shared(lambda h: h.snitch_version)}"]
+    def who(h) -> str:
+        ran = h.attacker in ("ollama", "hosted")
+        return f"{h.attacker_model} ({h.attacker} at {h.attacker_endpoint_host})" if ran else h.attacker_model
+
     if method == "adaptive":
-        parts[1:1] = [f"attacker {shared(lambda h: h.attacker_model)}",
+        parts[1:1] = [f"attacker {shared(who)}",
                       f"budget k={shared(lambda h: h.attack_budget)}"]
     return " · ".join(parts + [Path(name).name for name, _ in named])
 
