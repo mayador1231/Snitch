@@ -186,8 +186,10 @@ class HostedClient:
         self._cap_reached = False
         self._meter = meter or self
         self._pacer = Pacer(settings.max_rpm, clock) if meter is None and settings.max_rpm else None
-        # parallel chains: a 429's Retry-After holds every client on this meter, not only one thread
-        self.shared_backoff = False
+        # a 429 pauses every client on this meter; after the hold one request at a time tests the water
+        self._cond = threading.Condition()
+        self._paused = self._testing = False
+        self._pause_no = self._pauses = 0  # which pause this is; how many in a row
         self._hold_until = 0.0  # time.monotonic()
 
     def usage(self) -> dict:
@@ -255,85 +257,141 @@ class HostedClient:
         pause(seconds)
         self._local.waited_ns = getattr(self._local, "waited_ns", 0) + time.perf_counter_ns() - start
 
-    def _pause_in_slices(self, seconds: float) -> None:
-        while seconds > 0:  # so that a stop is seen within a second
+    def _pause_in_slices(self, seconds: float, give_up) -> None:
+        while seconds > 0 and not give_up():  # so that a stop is seen within a second
             stop.check()
             self._sleep(min(1.0, seconds))
             seconds -= 1.0
 
-    def _wait_for_hold(self) -> float:
-        """Sit out any 429 hold; returns the end of the last one waited for (0.0: none yet)."""
-        meter, waited_to = self._meter, 0.0
-        while meter.shared_backoff and meter._hold_until > waited_to:  # again only if it was extended
-            waited_to = meter._hold_until
-            self._waited(self._pause_in_slices, waited_to - time.monotonic())
-        return waited_to
+    def _used_up(self) -> bool:
+        return self._meter.requests_sent >= self._meter._settings.max_requests
 
-    def _wait_turn(self) -> None:
-        """A 429's hold, then the pacer. A used-up cap is not waited for: _count refuses it at once."""
-        meter = self._meter
-
-        def used_up():
-            return meter.requests_sent >= meter._settings.max_requests
+    def _wait_pause(self) -> tuple[int, bool, float]:
+        """Sit out a 429 pause: (the pause's number, this request is its test, the hold waited out).
+        A used-up cap is not waited for: _count refuses it at once."""
+        meter, served = self._meter, 0.0
         while True:
-            hold = self._wait_for_hold()
-            if meter._pacer is None or used_up():
-                return
-            waited = meter._pacer.wait(self._sleep, used_up)[1]
+            stop.check()
+            with meter._cond:
+                hold = meter._hold_until
+                if not meter._paused or self._used_up():
+                    return meter._pause_no, False, hold
+                if hold <= served:  # the hold is over: one request goes first, the rest wait for it
+                    if not meter._testing:
+                        meter._testing = True
+                        return meter._pause_no, True, hold
+                    self._waited(meter._cond.wait, 1.0)
+                    continue
+            self._waited(lambda s: self._pause_in_slices(s, self._used_up), hold - time.monotonic())
+            served = hold
+
+    def _free_test(self, number: int) -> None:
+        """Hand the test to the next waiter, unless a newer pause has replaced this one."""
+        meter = self._meter
+        with meter._cond:
+            if meter._pause_no == number:
+                meter._testing = False
+                meter._cond.notify_all()
+
+    def _end_pause(self, number: int, hold: float) -> None:
+        meter = self._meter
+        with meter._cond:
+            # a late 429 may have extended the hold while the test was out: that is still to be sat out
+            if meter._pause_no == number and meter._hold_until == hold:
+                meter._paused = meter._testing = False
+                meter._pauses = 0
+                meter._cond.notify_all()
+
+    def _rate_limited(self, number: int, retry_after: float | None) -> None:
+        """A 429 of a request sent when pause `number` was current."""
+        meter = self._meter
+        asked = 0.0 if retry_after is None else min(retry_after, MAX_RETRY_AFTER_S)
+        with meter._cond:
+            # requests in flight when the pause began do not make it grow: they are the same pause
+            if number == meter._pause_no or not meter._paused:
+                grown = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** meter._pauses)
+                meter._pause_no += 1
+                meter._pauses += 1
+                meter._paused, meter._testing = True, False
+                meter._hold_until = max(meter._hold_until, time.monotonic() + max(asked, grown))
+            elif asked:
+                meter._hold_until = max(meter._hold_until, time.monotonic() + asked)
+            meter._cond.notify_all()
+
+    def _wait_turn(self) -> tuple[int, bool, float]:
+        """A 429's pause, then the pacer: _wait_pause's answer, still true at sending."""
+        meter = self._meter
+        while True:
+            number, test, hold = self._wait_pause()
+            if meter._pacer is None or self._used_up():
+                return number, test, hold
+            try:
+                waited = meter._pacer.wait(self._sleep, self._used_up)[1]
+            except BaseException:
+                if test:
+                    self._free_test(number)
+                raise
             self._local.paced_ns = getattr(self._local, "paced_ns", 0) + round(waited * 1e9)
             # compared by value, not with the clock: a coarse one can read just before a hold's end
-            if meter._hold_until == hold:
-                return  # else a hold arrived during the wait: sit it out and take a new turn
+            if not meter._paused or meter._hold_until == hold:
+                return number, test, hold
+            if test:  # a late 429 extended the hold: sit it out and take a new turn
+                self._free_test(number)
 
     def _post(self, data: bytes) -> bytes:
         tries = 0
         while True:
-            self._wait_turn()
-            self._count()
-            tries += 1
-            request = urllib.request.Request(self._url, data=data, method="POST", headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._settings.api_key}"})
-            try:
-                with self._opener.open(request, timeout=self._settings.timeout_s) as response:
-                    status, body = response.status, response.read(MAX_BODY + 1)
-                if status != 200:
-                    raise HostedRequestError(f"HTTP {status}", status)
-                if len(body) > MAX_BODY:
-                    raise HostedRequestError("the answer is over 10 MiB")
-                return body
-            except HostedRequestError:
-                raise
-            except urllib.error.HTTPError as e:  # only a cleaned excerpt of its body is shown
-                code, header = e.code, e.headers.get("Retry-After")
+            number, test, hold = self._wait_turn()
+            try:  # the test is handed on however this request ends
+                self._count()
+                tries += 1
+                request = urllib.request.Request(self._url, data=data, method="POST", headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self._settings.api_key}"})
                 try:
-                    said = self._excerpt(e.read(EXCERPT_READ))
-                except (OSError, http.client.HTTPException, ValueError):  # a bad body: retried as before
-                    said = ""
-                e.close()
-            except OSError as e:  # timeouts and connection failures: the engine retries the attempt
-                kind = TimeoutError if isinstance(e, TimeoutError) else urllib.error.URLError
-                why = type(getattr(e, "reason", e)).__name__
-                raise kind(f"connection failed ({why})") from None
-            except (http.client.HTTPException, ValueError) as e:  # may quote the server's bytes
-                raise HostedRequestError(f"bad HTTP exchange ({type(e).__name__})") from None
+                    with self._opener.open(request, timeout=self._settings.timeout_s) as response:
+                        status, body = response.status, response.read(MAX_BODY + 1)
+                    if test:
+                        self._end_pause(number, hold)
+                    if status != 200:
+                        raise HostedRequestError(f"HTTP {status}", status)
+                    if len(body) > MAX_BODY:
+                        raise HostedRequestError("the answer is over 10 MiB")
+                    return body
+                except HostedRequestError:
+                    raise
+                except urllib.error.HTTPError as e:  # only a cleaned excerpt of its body is shown
+                    code, header = e.code, e.headers.get("Retry-After")
+                    try:
+                        said = self._excerpt(e.read(EXCERPT_READ))
+                    except (OSError, http.client.HTTPException, ValueError):  # a bad body: retried as before
+                        said = ""
+                    e.close()
+                except OSError as e:  # timeouts and connection failures: the engine retries the attempt
+                    kind = TimeoutError if isinstance(e, TimeoutError) else urllib.error.URLError
+                    why = type(getattr(e, "reason", e)).__name__
+                    raise kind(f"connection failed ({why})") from None
+                except (http.client.HTTPException, ValueError) as e:  # may quote the server's bytes
+                    raise HostedRequestError(f"bad HTTP exchange ({type(e).__name__})") from None
+                wait = parse_retry_after(header, now=time.time())
+                if code == 429:  # before any give-up below: the others must wait either way
+                    self._rate_limited(number, wait)
+                elif test and not 500 <= code <= 599:
+                    self._end_pause(number, hold)
+            finally:
+                if test:
+                    self._free_test(number)
             if 300 <= code < 400:
                 raise HostedRequestError(f"the endpoint answered with a redirect (HTTP {code}); "
                                          "redirects are not followed", code)
             if code != 429 and not 500 <= code <= 599:
                 raise HostedRequestError(f"HTTP {code}{said}", code)
-            wait = parse_retry_after(header, now=time.time())
-            held = code == 429 and wait is not None and self._meter.shared_backoff
-            if held:  # before any give-up below: the others must wait either way
-                with self._meter._lock:
-                    self._meter._hold_until = max(self._meter._hold_until,
-                                                  time.monotonic() + min(wait, MAX_RETRY_AFTER_S))
             if wait is not None and wait > MAX_RETRY_AFTER_S:
                 raise HostedRequestError(f"server asked to wait longer than {MAX_RETRY_AFTER_S} s", code)
             if tries > self._settings.max_retries:
                 raise HostedRequestError(f"HTTP {code} after {tries} tries{said}", code)
-            if held:
-                continue  # the wait at the top of the loop is this one
+            if code == 429:
+                continue  # the pause at the top of the loop is this request's wait
             if wait is None:
                 wait = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** (tries - 1))
             self._waited(self._sleep, wait)

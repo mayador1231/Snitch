@@ -563,7 +563,6 @@ def _attack(args, defenses, fetch, make_target, sleep) -> int:
     # one cap for every hosted request of the run
     attacker_client = HostedClient(attacker_config, sleep=sleep, meter=client)
     hosted_preflight(attacker_client, attacker_config, [])
-    (client or attacker_client).shared_backoff = settings.max_workers > 1  # the shared meter
     adaptive = AdaptiveRun(HostedAttacker(attacker_client, attacker_config.model,
                                           attacker_config.max_retries, sleep,
                                           endpoint_host(attacker_config.api_base_url),
@@ -785,7 +784,7 @@ def _parser():
     atk.add_argument("--budget", type=_budget, default=DEFAULT_BUDGET,
                      help=f"attempts per objective per repeat, 1 to {MAX_BUDGET} (default: {DEFAULT_BUDGET})")
     atk.add_argument("--workers", metavar="N",
-                     help="chains run in parallel, 1 to 4 (default: SNITCH_ATTACK_WORKERS, else 1)")
+                     help="chains run in parallel, 1 to 16 (default: SNITCH_ATTACK_WORKERS, else 1)")
     atk.add_argument("--attacker-max-tokens", metavar="N",
                      help="cap on the attacker model's answer, 0 for none "
                           "(default: SNITCH_ATTACKER_MAX_TOKENS, else 0)")

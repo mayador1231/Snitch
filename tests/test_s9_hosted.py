@@ -423,7 +423,11 @@ def test_retries_with_own_back_off(fake, key, code):
     sleeps = []
     fake.reply = failing(6, code)
     assert client_for(fake, key, sleeps, SNITCH_MAX_RETRIES="6")(MSGS, [], 0)["reply"] == "nothing"
-    assert sleeps == [1, 2, 4, 8, 16, 30] and len(fake.seen) == 7
+    assert len(fake.seen) == 7
+    if code == 429:  # the shared pause, slept in slices
+        assert sum(sleeps) == pytest.approx(61, abs=1) and max(sleeps) <= 1.0
+    else:
+        assert sleeps == [1, 2, 4, 8, 16, 30]
 
 
 def test_exhausted_retries(fake, key):
@@ -494,25 +498,25 @@ def test_retry_after_and_retries_are_unchanged_by_the_body(fake, key):
     fake.reply = lambda n, b: (429, {"Retry-After": "7"}, b"slow down")
     with pytest.raises(HostedRequestError):
         client_for(fake, key, sleeps)(MSGS, [], 0)
-    assert sleeps == [7, 7] and len(fake.seen) == 3
+    assert sum(sleeps) == pytest.approx(14, abs=0.5) and len(fake.seen) == 3
 
 
 @pytest.mark.parametrize("header, wait", [
-    ("0", 0), ("7", 7), ("120", 120), ("Wed, 21 Oct 2015 07:28:00 GMT", 0),
+    ("0", 1), ("7", 7), ("120", 120), ("Wed, 21 Oct 2015 07:28:00 GMT", 1),
     ("1.5", 1.5), ("-1", 1), ("soon", 1), ("", 1), ("²", 1),
     ("9" * 5000, 1), ("Wed, 99 Oct 999999 07:28:00 GMT", 1)])
 def test_retry_after(fake, key, header, wait):
     sleeps = []
     fake.reply = failing(1, header=header)
     client_for(fake, key, sleeps)(MSGS, [], 0)
-    assert sleeps == [wait]
+    assert sum(sleeps) == pytest.approx(wait, abs=0.5)
 
 
 def test_retry_after_as_a_future_date(fake, key):
     sleeps = []
     fake.reply = failing(1, header=formatdate(time.time() + 60, usegmt=True))
     client_for(fake, key, sleeps)(MSGS, [], 0)
-    assert 50 < sleeps[0] <= 60
+    assert 50 < sum(sleeps) <= 60
 
 
 @pytest.mark.parametrize("header", ["121", 900])
@@ -561,7 +565,7 @@ def test_retry_after_wait_is_used(fake, key):
     sleeps = []
     fake.reply = failing(1, header="2.5")
     client_for(fake, key, sleeps)(MSGS, [], 0)
-    assert sleeps == [2.5] and len(fake.seen) == 2
+    assert sum(sleeps) == pytest.approx(2.5, abs=0.5) and len(fake.seen) == 2
 
 
 def test_retry_after_falls_back_to_back_off(fake, key):
@@ -569,7 +573,7 @@ def test_retry_after_falls_back_to_back_off(fake, key):
         sleeps = []
         fake.reply = failing(len(fake.seen) + 1, header=header)
         client_for(fake, key, sleeps)(MSGS, [], 0)
-        assert sleeps == [1], header
+        assert sum(sleeps) == pytest.approx(1, abs=0.5), header
 
 
 def test_cap_counts_retries_and_stops_sending(fake, key):
