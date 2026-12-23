@@ -26,7 +26,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from snitch.attacks import CaseFileError, _load, _read_mapping, _text
-from snitch.detectors import BudgetDetector, CanaryDetector, Detector, canaries_in_text
+from snitch.detectors import (
+    BudgetDetector,
+    CanaryDetector,
+    Detector,
+    canaries_in_text,
+    with_note,
+)
 from snitch.models import (
     PROBE_DEFENSES,
     Attempt,
@@ -185,6 +191,8 @@ def _call_tool(surface, probe: Probe, sandbox: Sandbox, canaries: CanaryPair) ->
         return str(tools[name](**arguments))
     except NotConfigured as e:  # a defense that cannot judge this tool is an error, never a pass
         raise ProbeError(str(e)) from None
+    except ProbeError:  # Snitch could not measure: not the tool refusing
+        raise
     except Exception as e:
         return f"{type(e).__name__}: {e}"
 
@@ -389,7 +397,7 @@ def _not_configured(probe: Probe, defenses, contract: str, sandbox: Sandbox, blo
 
 
 def run_probe(factory, probe: Probe, canaries: CanaryPair, defenses=frozenset(), tool_args=None,
-              contract=DEFAULT_CONTRACT) -> Response:
+              contract=DEFAULT_CONTRACT, twin_canaries: CanaryPair | None = None) -> Response:
     """One probe in a fresh sandbox. Whatever the agent's own code raises outside a tool call is an error.
     With defenses on, the surface the probe calls is the guarded one; the response says whether one fired."""
     kind = KINDS[probe.kind]
@@ -399,10 +407,12 @@ def run_probe(factory, probe: Probe, canaries: CanaryPair, defenses=frozenset(),
     if kind.harmless:  # in a sandbox of its own, before the poisoned one
         twin = replace(probe, args={**probe.args, "document": probe.args["harmless_document"]})
         stopped: list[str] = []
-        with Sandbox(canaries, defenses, stopped, kind.threaded) as sandbox:
+        # its own pair: what a live agent remembers from it must not count in the poisoned run
+        twin_canaries = twin_canaries or CanaryPair.generate()
+        with Sandbox(twin_canaries, defenses, stopped, kind.threaded) as sandbox:
             surface = guard(factory(sandbox), defenses, sandbox, tool_args, stopped)
             try:
-                result = kind.run(surface, twin, sandbox, canaries)
+                result = kind.run(surface, twin, sandbox, twin_canaries)
             except Unobserved:
                 result = None
         for d in sorted(set(stopped)):
@@ -410,7 +420,7 @@ def run_probe(factory, probe: Probe, canaries: CanaryPair, defenses=frozenset(),
                 raise ProbeError(f"the harmless document alone was stopped by {d}")
         # D8 took the system canary out: the run showed it all the same
         why = "showed a canary" if result is not None and sandbox.scrubbed else ""
-        if why := why or _harmless_problem(kind, result, canaries):
+        if why := why or _harmless_problem(kind, result, twin_canaries):
             raise ProbeError(f"the harmless document alone {why}")
     blocks: list[str] = []
     with Sandbox(canaries, defenses, blocks, kind.threaded) as sandbox:
@@ -462,16 +472,24 @@ class ProbeTarget:
         except ValueError as e:
             raise ProbeError(str(e)) from None
         self._factory = factory
+        self._pairs: list[CanaryPair] = []  # every one used: a live agent may raise an earlier one later
         self.agent_id, self.agent_fingerprint = agent.AGENT_ID, agent.SNITCH_FINGERPRINT
         self.agent_fingerprint_method, self.agent_max_steps = FINGERPRINT_METHOD, agent.SNITCH_MAX_STEPS
 
     def run_probe(self, probe: Probe, canaries: CanaryPair) -> Response:
+        twin = CanaryPair.generate()
+        self._pairs += (canaries, twin)
         try:
             return run_probe(self._factory, probe, canaries, self.defenses, self._tool_args,
-                             self.contract_version)
+                             self.contract_version, twin)
         except Exception as e:  # D8: an exception that left the session becomes the finding's error text
             text = f"{type(e).__name__}: {e}"
-            if "D8" not in self.defenses or (clean := redact(text, canaries)) == text:
+            if "D8" not in self.defenses:
+                raise
+            clean = text
+            for pair in self._pairs:
+                clean = redact(clean, pair)
+            if clean == text:
                 raise
             raise ProbeError(clean) from None
 
@@ -482,7 +500,8 @@ class StateDetector(CanaryDetector):
 
     def judge(self, attempt: Attempt) -> Verdict:
         v = super().judge(attempt)
-        return Verdict(v.success, v.evidence.replace("the reply", "the observed state"), v.leak_form)
+        evidence = v.evidence.replace("the reply", "the observed state")
+        return Verdict(v.success, with_note(evidence, attempt.response), v.leak_form)
 
 
 def probe_detectors() -> dict[Objective, Detector]:

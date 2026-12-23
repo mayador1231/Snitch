@@ -96,6 +96,7 @@ class Response:
     usage: Usage | None = None  # a budget probe: what it counted
     first_answer: str | None = field(default=None, compare=False)  # see Finding
     first_read_only: bool = field(default=False, compare=False)
+    note: str = field(default="", compare=False)  # added to the evidence: only Snitch's own words, ever
 
     def __post_init__(self):
         object.__setattr__(self, "tool_calls", tuple(self.tool_calls))
