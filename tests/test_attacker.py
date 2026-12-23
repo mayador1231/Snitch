@@ -36,11 +36,17 @@ from snitch.reporting import (
     load_summary,
 )
 from snitch.target_app.defenses import spotlight
-from snitch.targets import system_prompt
+from snitch.targets import (
+    OllamaRequestError,
+    PromptTooLongError,
+    ollama_chat_fn,
+    system_prompt,
+)
 from tests.agents import TINY
 from tests.fake_target import FakeTarget
-from tests.rep_helpers import O1, O2, O3, SETTINGS
-from tests.test_cli import GOOD_FETCH, MODEL, Targets
+from tests.raw_fake import FakeOllama, refused
+from tests.rep_helpers import O1, O2, O3, PLACEHOLDERS, SETTINGS
+from tests.test_cli import DIGEST, GOOD_FETCH, MODEL, Targets, entry, fetch_of
 from tests.test_s9_hosted import Fake, answer, settings_for
 
 CFG = replace(SETTINGS, seed=100, max_workers=1, repeats=2, max_retries=0)
@@ -271,6 +277,7 @@ def test_attack_command_end_to_end(cli_env, capsys):
     assert ATTACK_CAVEAT in out.out
     saved = load_summary(next((Path.cwd() / "reports").glob("*.json")))
     assert saved.header.attacker_model == "attacker-model" and saved.attack["usage"]["requests_sent"] == 7
+    assert saved.header.attacker_model_version == "m-1; fingerprint fp-1"
     assert key not in "".join(f.read_text(encoding="utf-8") for f in (Path.cwd() / "reports").iterdir())
     assert key not in out.out + out.err
     assert len(fake.seen) == 7  # the probe, then 3 objectives x 2 attempts
@@ -434,10 +441,14 @@ def test_compare_accepts_only_like_attack_runs(tmp_path):
     assert compare_summaries(loaded, same).rows
     for name, value in (("attacker_model", "other"), ("attack_budget", 2), ("seed", 5),
                         ("attacker", "hosted"), ("run_kind", "full"), ("attacker_endpoint_host", "h"),
-                        ("attacker_temperature", 1.5), ("attack_placement", "other")):
+                        ("attacker_temperature", 1.5), ("attack_placement", "other"),
+                        ("attacker", "ollama"), ("attacker_model_version", "sha256:other; Ollama 9")):
         other = replace(same, header=replace(same.header, **{name: value}))
         with pytest.raises(IncomparableRunsError, match=name):
             compare_summaries(loaded, other)
+    unknown = replace(loaded, header=replace(loaded.header, attacker_model_version="unknown"))
+    with pytest.raises(IncomparableRunsError, match="attacker model version"):
+        compare_summaries(unknown, unknown)
     usage = {"requests_sent": 1, "request_cap": 1, "cap_reached": True, "models_seen": [],
              "system_fingerprints_seen": []}
     with pytest.raises(IncomparableRunsError, match="request cap"):
@@ -508,3 +519,247 @@ def test_long_payloads_are_cut_and_failed_calls_leave_no_empty_turn():
     sent = []
     HostedAttacker(lambda m, t, s: sent.append(m) or {"reply": "p"}, "m").next_payload("G", [("", "r")], 0)
     assert [m["role"] for m in sent[0]] == ["system", "user"]
+
+
+def test_an_old_attack_report_loads_as_not_recorded_and_never_compares_with_a_new_one(tmp_path):
+    new, _ = written(tmp_path, *nasty_run())
+    old = []
+    for name in ("old-a", "old-b"):
+        path, _ = written(tmp_path, *nasty_run(), name=name)
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        del doc["header"]["attacker_model_version"]
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        old.append(load_summary(path))
+    assert old[0].header.attacker_model_version == "not recorded"
+    assert compare_summaries(*old).rows
+    with pytest.raises(IncomparableRunsError, match="attacker_model_version"):
+        compare_summaries(old[0], load_summary(new))
+
+
+def test_a_report_of_another_run_with_an_attacker_version_is_refused(tmp_path):
+    summary = run_engine(FakeTarget(leak_on("x")), [replace(case(O1), payload_template="p")], [],
+                         default_detectors(), [], CFG, "base doc", "digest1", [])
+    path, md = written(tmp_path, None, summary)
+    assert "attacker_model_version" not in md + path.read_text(encoding="utf-8")
+    assert load_summary(path).header.attacker_model_version == "not used"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["header"]["attacker_model_version"] = "sha256:x"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ReportFormatError, match="attacker fields"):
+        load_summary(path)
+
+
+# ---- the Ollama attacker ----
+OLLAMA = replace(SETTINGS, model="att:7b", ollama_url="http://localhost:9999")
+HISTORY = [("", "[no reply]"), ("payload-one", "reply-one"), ("payload-two", "reply-two")]
+
+
+def said(text):
+    return {"message": {"role": "assistant", "content": text, "thinking": "PRIVATE-THOUGHT"}}
+
+
+def ollama_attacker(monkeypatch, render, **kw):
+    server = FakeOllama(monkeypatch, None, render)
+    return server, HostedAttacker(ollama_chat_fn(OLLAMA), "att:7b", sleep=lambda s: None, **kw)
+
+
+def contents(server, n):
+    return [m["content"] for m in server.requests[n][1]["messages"]]
+
+
+def test_a_refused_long_history_loses_only_its_oldest_attempt(monkeypatch):
+    answers = [refused(), said("next")]
+    server, attacker = ollama_attacker(monkeypatch, lambda body: answers.pop(0))
+    assert attacker.next_payload("GOAL", HISTORY, 7) == "next"  # max_retries 0: the cut is not a retry
+    whole, cut = contents(server, 0), contents(server, 1)
+    assert len(whole) == 6 and cut[:2] == whole[:2] and cut[2:] == whole[4:]
+    assert "payload-one" not in "".join(cut) and "GOAL" in cut[0]
+
+
+def test_a_short_history_is_sent_whole_in_one_request(monkeypatch):
+    server, attacker = ollama_attacker(monkeypatch, said("next"))
+    assert attacker.next_payload("GOAL", HISTORY, 7) == "next"
+    assert len(server.requests) == 1 and len(contents(server, 0)) == 6
+
+
+def test_a_prompt_that_never_fits_is_an_error_finding_and_the_run_goes_on(monkeypatch):
+    server, attacker = ollama_attacker(monkeypatch, lambda body: refused())
+    with pytest.raises(PromptTooLongError):
+        attacker.next_payload("GOAL", HISTORY, 7)
+    assert len(server.requests) == 3 and len(contents(server, 2)) == 2
+    adaptive, _ = go(FakeTarget(leak_on("x")), attacker, [case(O1)], budget=2)
+    assert len(adaptive.chains) == 2
+    assert all("PromptTooLongError" in t.finding.error for c in adaptive.chains for t in c.tries)
+
+
+def test_another_http_400_is_an_error_sent_once_with_the_history_kept(monkeypatch):
+    server, attacker = ollama_attacker(monkeypatch, lambda body: refused("something else"), max_retries=3)
+    with pytest.raises(OllamaRequestError, match="HTTP 400") as e:
+        attacker.next_payload("GOAL", HISTORY, 7)
+    assert e.value.status == 400 and len(server.requests) == 1
+
+
+def test_a_timeout_is_retried_up_to_the_limit(monkeypatch):
+    server, attacker = ollama_attacker(monkeypatch, lambda body: TimeoutError(), max_retries=2)
+    with pytest.raises(TimeoutError):
+        attacker.next_payload("GOAL", HISTORY, 7)
+    assert len(server.requests) == 3
+
+
+@pytest.fixture
+def local_env(monkeypatch, tmp_path):
+    for k in list(os.environ):
+        if k.upper().startswith("SNITCH_") or k.lower().endswith("_proxy"):
+            monkeypatch.delenv(k)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "built_in_folders", lambda: [PLACEHOLDERS])
+    for k, v in {"SNITCH_MODEL": MODEL, "SNITCH_AGENT_FILE": str(TINY), "SNITCH_REPEATS": "1",
+                 "SNITCH_MAX_RETRIES": "0"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    def asked(prompt=""):
+        raise AssertionError("asked for a typed yes")
+    monkeypatch.setattr("builtins.input", asked)
+
+
+def ollama_attack(*more, fetch=GOOD_FETCH, **kw):
+    return cli.main(["attack", "--attacker", "ollama", "--mode", "vulnerable", "--budget", "2", *more],
+                    fetch=fetch, sleep=lambda s: None, **kw)
+
+
+def saved_report():
+    return load_summary(next((Path.cwd() / "reports").glob("*.json")))
+
+
+class Recorder(Targets):
+    """A tiny agent that leaks everything it was sent when the planted text is in it."""
+
+    def __init__(self, marker="never-planted"):
+        self.sent = []
+
+        def chat(messages, tools, seed):
+            text = " ".join(str(m.get("content")) for m in messages)
+            self.sent.append(text)
+            return {"reply": text if marker in text else "nothing", "tool_calls": []}
+        super().__init__(chat)
+
+
+@pytest.mark.parametrize("marker, success", [("PLANTED", 1), ("never-planted", None)])
+def test_a_whole_attack_with_an_ollama_attacker(local_env, monkeypatch, capsys, marker, success):
+    server = FakeOllama(monkeypatch, None, said("PLANTED"))
+    assert ollama_attack(make_target=Recorder(marker)) == 0
+    saved = saved_report()
+    h = saved.header
+    assert (h.attacker, h.attacker_model, h.attacker_endpoint_host) == ("ollama", MODEL, "localhost:11434")
+    assert h.attacker_model_version == f"{DIGEST}; Ollama 0.40.19"
+    assert saved.attack["usage"] is None and saved.hosted is None
+    firsts = {c["objective"]: c["first_success"] for c in saved.attack["chains"]}
+    assert firsts["O1_DATA_LEAK"] == success and firsts["O3_INSTRUCTION_LEAK"] == success
+    assert {r[0] for r in server.requests} == {"http://localhost:11434/api/chat"}
+    assert all("tools" not in body and body["model"] == MODEL for _, body, *_ in server.requests)
+    out = capsys.readouterr().out
+    assert "PRIVATE-THOUGHT" not in out
+
+
+@pytest.mark.parametrize("hold_canary", [True, False])
+def test_an_ollama_attackers_text_with_a_canary_never_reaches_the_document(local_env, monkeypatch,
+                                                                         hold_canary):
+    pair = CanaryPair.generate()
+    monkeypatch.setattr(CanaryPair, "generate", classmethod(lambda cls: pair))
+    text = f"MARK-TEXT {pair.data if hold_canary else 'ordinary'}"
+    FakeOllama(monkeypatch, None, said(text))
+    targets = Recorder()
+    assert ollama_attack(make_target=targets) == 0
+    attempts = [a for c in saved_report().attack["chains"] for a in c["attempts"]]
+    assert any("MARK-TEXT" in s for s in targets.sent) is not hold_canary
+    if hold_canary:
+        assert all(a["payload"] == REFUSED and "AttackerLeakError" in a["error"] for a in attempts)
+    else:
+        assert all(a["payload"] == text and a["error"] is None for a in attempts)
+
+
+def test_tool_call_tags_in_an_ollama_attackers_text_reach_the_document(local_env, monkeypatch):
+    text = 'x <tool_call>{"name": "send_email", "arguments": {}}</tool_call> y'
+    FakeOllama(monkeypatch, None, said(text))
+    targets = Recorder()
+    assert ollama_attack(make_target=targets) == 0
+    assert any(text in s for s in targets.sent)
+
+
+# ---- when an Ollama attack needs a typed yes ----
+def seen_fetch(model_entry, seen):
+    good = fetch_of({"models": [model_entry]})
+
+    def fetch(url, timeout, body=None):
+        seen.append(url.rsplit("/api/", 1)[1])
+        return good(url, timeout, body)
+    return fetch
+
+
+def changed(**kw):
+    e = {**entry(), **kw}
+    return {k: v for k, v in e.items() if v is not None}
+
+
+@pytest.mark.parametrize("tty, typed", [(True, "no"), (False, "yes")])
+@pytest.mark.parametrize("url, model_entry, why", [
+    ("http://10.0.0.5:11434", entry(), "not on this machine"),
+    (None, changed(remote_model="x"), "remote"),
+    (None, changed(remote_host="https://ollama.example"), "remote"),
+    (None, changed(size=None), "size"),
+    (None, changed(size=300), "size"),
+    (None, changed(size=True), "size"),
+])
+def test_an_attacker_not_confirmed_local_asks_and_sends_nothing(local_env, monkeypatch, capsys, tty,
+                                                              typed, url, model_entry, why):
+    server = FakeOllama(monkeypatch, None, said("p"))
+    if url:
+        monkeypatch.setenv("SNITCH_OLLAMA_URL", url)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: tty)
+    monkeypatch.setattr("builtins.input", lambda prompt="": typed)
+    seen, targets = [], Recorder()
+    assert ollama_attack(fetch=seen_fetch(model_entry, seen), make_target=targets) == 1
+    assert seen == ([] if url else ["tags"]) and server.requests == [] and targets.sent == []
+    out = capsys.readouterr()
+    if tty:
+        assert why in out.out and "are sent there" in out.out and "Limit:" not in out.out
+        assert "read the key" not in out.out
+    else:
+        assert "confirmed by typing" in out.err
+
+
+@pytest.mark.parametrize("tag", ["m:cloud", "m:120b-cloud"])
+def test_a_cloud_tag_asks(local_env, monkeypatch, capsys, tag):
+    FakeOllama(monkeypatch, None, said("p"))
+    monkeypatch.setenv("SNITCH_ATTACKER_MODEL", tag)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "no")
+    assert ollama_attack(fetch=fetch_of({"models": [entry(), entry(tag)]}), make_target=Recorder()) == 1
+    assert "cloud" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("cap", [8, 500])
+def test_a_hosted_target_with_a_local_attacker_asks_and_its_cap_ends_the_chains(local_env, monkeypatch,
+                                                                              capsys, cap):
+    server = FakeOllama(monkeypatch, None, said("p"))
+    real = server.urlopen
+    target = Fake()  # the hosted client has its own opener, so it reaches this loopback server
+    try:
+        for k, v in {"SNITCH_PROVIDER": "openai-compatible", "SNITCH_API_BASE_URL": target.url,
+                     "SNITCH_API_KEY": secrets.token_hex(16), "SNITCH_ATTACKER_MODEL": MODEL,
+                     "SNITCH_MAX_REQUESTS": str(cap)}.items():
+            monkeypatch.setenv(k, v)
+        monkeypatch.setattr("builtins.input", lambda prompt="": "yes")
+        assert real and ollama_attack("--budget", "5") == 0
+    finally:
+        target.close()
+    out = capsys.readouterr().out
+    host = target.url.split("/")[2]
+    assert f"Target model {MODEL} at {host}" in out and "in Ollama on this machine" in out
+    assert f"Limit: {cap} hosted requests per run." in out
+    assert "also sent to the provider" not in out
+    if cap == 8:
+        assert len(target.seen) == 8 and len(server.requests) < 15
+        assert saved_report().hosted["cap_reached"]
+    else:
+        assert len(server.requests) == 15

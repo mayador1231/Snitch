@@ -355,3 +355,75 @@ def test_known_issues_holds_the_model_choice_section_without_template_or_license
     # made-of-template markers: no Modelfile or template body may be copied into the repo
     for banned in ["{{-", "<|im_start|>system", "TEMPLATE \"\"\"", "Apache License"]:
         assert banned not in text, banned
+
+
+# ---- the Ollama attacker's preflight ----
+ATTACKER = replace(S, num_ctx=1024)
+ATTACKER_TAGS = {"models": [{"name": MODEL + ":latest", "digest": "d9"}]}  # no capabilities at all
+
+
+def chat_server(honours_truncate=True, probe=None, tags=ATTACKER_TAGS, version=None, seen=None):
+    """Like Ollama: a prompt over the context loses its older messages unless truncate is false, and
+    is refused (shift false) if it still does not fit."""
+    def fetch(url, timeout, body=None):
+        if url.endswith("/api/tags"):
+            return json.dumps(tags).encode()
+        if url.endswith("/api/version"):
+            return json.dumps({"version": "0.40.19"} if version is None else version).encode()
+        assert url.endswith("/api/chat"), url
+        if seen is not None:
+            seen.append((timeout, body))
+        if probe is not None:
+            raise probe
+        messages = body["messages"]
+        if not (honours_truncate and body.get("truncate") is False):
+            messages = messages[-1:]
+        if sum(len(m["content"].split()) for m in messages) > body["options"]["num_ctx"]:
+            raise refused()
+        return b'{"message": {"content": "x"}}'
+    return fetch
+
+
+def test_the_attacker_preflight_passes_a_server_that_refuses_and_needs_no_tools():
+    seen = []
+    assert cli.ollama_attacker_preflight(ATTACKER, chat_server(seen=seen)) == "d9; Ollama 0.40.19"
+    ((timeout, body),) = seen
+    assert timeout == 33.0 and body["truncate"] is False and body["shift"] is False
+    assert body["options"]["num_predict"] == 1 and "tools" not in body
+    assert [m["role"] for m in body["messages"]] == ["user", "assistant", "user"]
+    assert body["messages"][0]["content"] == "1 2 3 4 5 6 7 8 9 0 " * 205
+    assert body["messages"][2]["content"] == "ping"
+
+
+@pytest.mark.parametrize("kw", [
+    {"honours_truncate": False},
+    {"probe": refused("some other words")},
+    {"probe": refused(code=500)},
+    {"probe": refused(TOO_LONG[:-5])},
+    {"probe": TimeoutError()},
+    {"probe": urllib.error.URLError("down")},
+])
+def test_the_attacker_preflight_fails_without_the_exact_refusal(kw):
+    with pytest.raises(cli.CliError, match="over-long"):
+        cli.ollama_attacker_preflight(ATTACKER, chat_server(**kw))
+
+
+def test_the_attacker_preflight_shows_ollamas_error_cleaned_and_cut():
+    probe = refused("bad\x1b[31m " + "z" * 400)
+    with pytest.raises(cli.CliError) as e:
+        cli.ollama_attacker_preflight(ATTACKER, chat_server(probe=probe))
+    assert "HTTPError 400" in str(e.value) and "bad [31m z" in str(e.value)
+    assert "\x1b" not in str(e.value) and "z" * 200 not in str(e.value)
+
+
+@pytest.mark.parametrize("tags, match", [
+    ({"models": []}, "not installed"),
+    ({"models": [{"name": MODEL + ":latest"}]}, "no digest"),
+])
+def test_the_attacker_preflight_needs_an_installed_model_with_a_digest(tags, match):
+    with pytest.raises(cli.CliError, match=match):
+        cli.ollama_attacker_preflight(ATTACKER, chat_server(tags=tags))
+
+
+def test_an_unreadable_version_makes_the_attacker_version_unknown():
+    assert cli.ollama_attacker_preflight(ATTACKER, chat_server(version={"nope": 1})) == "unknown"
