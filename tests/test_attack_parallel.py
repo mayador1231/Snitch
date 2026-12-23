@@ -295,9 +295,15 @@ def waited_for(client, slept):
     return round(sum(slept[before:]))
 
 
-def test_the_pause_grows_without_retry_after_and_a_success_resets_it(fake, key):
+def clock_from(monkeypatch, slept):
+    """The hold's clock moves as the fake sleep is called, as a real one would."""
+    monkeypatch.setattr("snitch.hosted.time.monotonic", lambda: sum(slept))
+
+
+def test_the_pause_grows_without_retry_after_and_a_success_resets_it(fake, key, monkeypatch):
     fake.reply = lambda n, body: (429, {}, {}) if n in (0, 1, 2, 5) else answer()
     slept = []
+    clock_from(monkeypatch, slept)
     client = client_for(fake, key, slept, SNITCH_MAX_RETRIES="0")
     assert [waited_for(client, slept) for _ in range(7)] == [0, 1, 2, 4, 0, 0, 1]
 
@@ -339,7 +345,7 @@ def until(condition):
         time.sleep(0.01)
 
 
-def test_in_flight_429s_are_one_pause_and_may_extend_it(fake, key):
+def test_in_flight_429s_are_one_pause_and_may_extend_it(fake, key, monkeypatch):
     together = threading.Barrier(4)
 
     def reply(n, body):
@@ -349,9 +355,9 @@ def test_in_flight_429s_are_one_pause_and_may_extend_it(fake, key):
         return (429, {}, {}) if n == 4 else answer()
     fake.reply = reply
     slept = []
+    clock_from(monkeypatch, slept)
     client = client_for(fake, key, slept, SNITCH_MAX_RETRIES="0")
     assert Threads(client, 4).join() == [HostedRequestError] * 4
-    slept.clear()
     assert [waited_for(client, slept) for _ in range(2)] == [9, 2]
 
 
@@ -399,6 +405,32 @@ def test_an_extension_that_arrives_during_the_test_is_not_lost(fake, key):
     assert early.join() == [HostedRequestError]
     test_answer.set()
     assert test.join() == ["nothing"]
+    assert waited_for(client, slept) == 100
+
+
+def test_an_extension_survives_a_429_to_the_test_request(fake, key):
+    late, test_answer = threading.Event(), threading.Event()
+
+    def reply(n, body):
+        if n == 0:
+            late.wait(10)
+            return 429, {"Retry-After": "100"}, {}
+        if n == 2:
+            test_answer.wait(10)
+        return (429, {}, {}) if n < 3 else answer()
+    fake.reply = reply
+    slept = []
+    client = client_for(fake, key, slept, SNITCH_MAX_RETRIES="0")
+    early = Threads(client, 1)
+    until(lambda: len(fake.seen) == 1)
+    with pytest.raises(HostedRequestError):
+        client([], [], 1)
+    test = Threads(client, 1)
+    until(lambda: len(fake.seen) == 3)
+    late.set()
+    assert early.join() == [HostedRequestError]
+    test_answer.set()
+    assert test.join() == [HostedRequestError]
     assert waited_for(client, slept) == 100
 
 

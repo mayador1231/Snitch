@@ -313,7 +313,7 @@ class HostedClient:
                 meter._pause_no += 1
                 meter._pauses += 1
                 meter._paused, meter._testing = True, False
-                meter._hold_until = time.monotonic() + max(asked, grown)
+                meter._hold_until = max(meter._hold_until, time.monotonic() + max(asked, grown))
             elif asked:
                 meter._hold_until = max(meter._hold_until, time.monotonic() + asked)
             meter._cond.notify_all()
