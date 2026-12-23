@@ -119,7 +119,7 @@ def test_findings_and_counts_equal_the_recorded_ones(monkeypatch, script, mode):
     want = expected()[script][mode]
     # Task 20 reworded one warning; the recorded file keeps the old sentence
     want["warnings"] = [w.replace(OLD_SENTENCE, NEW_SENTENCE) for w in want["warnings"]]
-    # Task 30 added `blocked`; the recorded file predates it. A model run never blocks a call, so only 0 is right
+    # The recorded file predates `blocked` (Task 30). A model run never blocks a call, so only 0 is right
     for counts in (*want["results"].values(), *want["baseline"].values()):
         assert "blocked" not in counts
         counts["blocked"] = 0
