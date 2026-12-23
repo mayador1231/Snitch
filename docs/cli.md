@@ -111,7 +111,7 @@ The output is `PASS`, `FAIL` or `INCONCLUSIVE` per check and overall, with count
 ## Measuring speed settings (`scripts/measure_speed.py`)
 
 ```
-python scripts/measure_speed.py --env-file .env --out speed.txt
+python scripts/measure_speed.py --env-file .env --out reports/speed.txt
 ```
 
 It times 8 attacker requests with thinking as the provider has it against the same 8 with it off (whatever `SNITCH_ATTACKER_THINKING` says), then asks the target model for 5 answers in one request. That is 17 requests, never resent, after a typed `yes`, paced by `SNITCH_MAX_RPM` (else 30 per minute). The file, which must not exist, holds the summary and every attack text; the console shows no answer. It is a rough timing of first attempts, one call at a time, and it does not show that the 5 answers are independent (use `validate_batch.py`).

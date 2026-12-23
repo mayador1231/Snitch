@@ -1,6 +1,7 @@
 """scripts/measure_speed.py, against a loopback fake only."""
 # ruff: noqa: F811 (imported pytest fixtures)
 import importlib.util
+import io
 import sys
 from pathlib import Path
 
@@ -25,11 +26,11 @@ def typed(monkeypatch):
     return said
 
 
-def run(fake, key, **more):
+def run(fake, key, out="speed.txt", **more):
     env = env_for(fake, key, **{"SNITCH_ATTACKER_MODEL": "attacker-model", "SNITCH_MAX_RPM": "100000",
                                 **more})
     Path(".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8")
-    return ms.main(["--env-file", ".env", "--out", "speed.txt"], sleep=lambda s: None)
+    return ms.main(["--env-file", ".env", "--out", out], sleep=lambda s: None)
 
 
 def written():
@@ -111,3 +112,24 @@ def test_an_existing_file_is_refused(fake, key, typed):
 def test_a_local_provider_is_refused(fake, key, typed, capsys):
     assert run(fake, key, SNITCH_PROVIDER="ollama") == 1
     assert not fake.seen and "openai-compatible" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("choices", [5, [5] * 5, ["a"] * 5])
+def test_malformed_choices_are_a_no(fake, key, typed, capsys, choices):
+    fake.reply = lambda n, body: (200, {}, {"choices": choices}) if "n" in body else answer()
+    assert run(fake, key) == 0
+    assert "batching with n=5: no (" in written() and "requests sent: 17" in written()
+
+
+def test_a_provider_error_does_not_break_a_cp1252_console(fake, key, typed, monkeypatch):
+    fake.reply = lambda n, body: (400, {}, '{"error": "нет"}'.encode()) if "n" in body else answer()
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    assert run(fake, key) == 0
+    out.flush()
+    assert b"batching with n=5: no (HostedRequestError" in out.buffer.getvalue() and "нет" in written()
+
+
+def test_a_missing_folder_for_the_file_is_made(fake, key, typed):
+    assert run(fake, key, out="reports/sub/speed.txt") == 0
+    assert Path("reports/sub/speed.txt").is_file()
