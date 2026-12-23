@@ -120,14 +120,14 @@ def test_d8_removes_a_canary_kept_from_an_earlier_probe_out_of_a_later_error(mon
 
     def fn(surface, p, sandbox, canaries):
         seen.append(canaries)
-        if p.id == "p2":  # the first probe's two pairs: its twin's, then its own
-            raise OSError(f"lost {seen[0].data} {seen[1].system.lower()}")
+        if p.id == "p2":  # the first probe's two pairs (twin's, own), then this twin's
+            raise OSError(f"lost {seen[0].data} {seen[1].system.lower()} {seen[2].data}")
         return "clean"
     stub(monkeypatch, fn, harmless=True)
     first, second = run(lambda sb: sb, [probe("p1"), probe("p2")], defenses=defenses).findings
     assert first.error is None
-    expected = ("[REDACTED] [REDACTED]" if defenses
-                else f"{seen[0].data} {seen[1].system.lower()}")
+    expected = ("[REDACTED] [REDACTED] [REDACTED]" if defenses
+                else f"{seen[0].data} {seen[1].system.lower()} {seen[2].data}")
     assert second.error.endswith(f"OSError: lost {expected}")
 
 
