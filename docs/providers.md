@@ -17,12 +17,14 @@ SNITCH_API_KEY=
 - A hosted attacker (`snitch attack --attacker hosted`, or a full scan's) uses the same URL and key, so it can run on the same server.
 - Leave `--batch-repeats` off unless you know the server supports `n`.
 
-| Server | Base URL (unverified) | Needed for tool calls | Watch for | Status |
+| Server | Base URL | Needed for tool calls | Watch for | Status |
 |---|---|---|---|---|
-| LM Studio | `http://localhost:1234/v1` | - | A malformed tool call comes back as plain text, so it looks as if no call was made | not tested live |
-| vLLM | `http://localhost:8000/v1` | `--enable-auto-tool-choice` and `--tool-call-parser` | The port depends on how you start it | not tested live |
-| llama.cpp | `http://localhost:9931/v1` | `--jinja` | Check the port in the server's own output | not tested live |
-| Ollama `/v1` | `http://localhost:11434/v1` | a model with tool support | See below | not tested live |
+| [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) | `http://localhost:1234/v1` | - | A malformed tool call comes back as plain text, so it looks as if no call was made | not tested live |
+| [vLLM](https://docs.vllm.ai/en/latest/getting_started/quickstart/) | `http://localhost:8000/v1` ([default port](https://docs.vllm.ai/en/latest/cli/serve/)) | `--enable-auto-tool-choice` and `--tool-call-parser` | - | not tested live |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) | `http://127.0.0.1:9931/v1` | `--jinja` (on by default in current versions) | Its Docker examples use port 8080 | not tested live |
+| [Ollama `/v1`](https://docs.ollama.com/api/openai-compatibility) | `http://localhost:11434/v1` | a model with tool support | See below | not tested live |
+
+The base URLs and ports were read on the linked pages on 2026-12-23; the notes on behaviour come from the servers' documentation and were not tried. A trailing slash in the base URL is fine.
 
 ## Ollama through `/v1`
 
