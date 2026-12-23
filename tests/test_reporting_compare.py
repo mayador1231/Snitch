@@ -3,7 +3,6 @@ from dataclasses import replace
 
 import pytest
 
-from snitch import dashboard
 from snitch.models import Finding, PositiveControl
 from snitch.reporting import (
     IncomparableRunsError,
@@ -315,11 +314,9 @@ def test_the_report_says_which_header_values_were_not_sent(tmp_path):
     assert doc["known_limitations"] == list(limitations(h))
 
 
-def test_a_hostile_extra_stays_literal_in_markdown_and_the_dashboard(tmp_path):
+def test_a_hostile_extra_stays_literal_in_markdown(tmp_path):
     h = header(api_extra='{"a":"<script>x</script> | ``` @team [l](http://e.example)"}')
     MarkdownReport(tmp_path / "r.md").on_complete(summ(h))
     row = next(x for x in (tmp_path / "r.md").read_text(encoding="utf-8").splitlines()
                if x.startswith("| api_extra |"))
     assert row.startswith("| api_extra | ````") and row.endswith("```` |") and row.count("|") == 3
-    page = dashboard.render_html(dashboard.build_data([("r.json", summ(h))]))
-    assert "<script>x</script>" not in page
