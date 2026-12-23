@@ -2,7 +2,7 @@ import dataclasses
 
 import pytest
 
-from snitch.config import ConfigError, Settings, attacker_settings
+from snitch.config import ConfigError, Settings, attacker_provider, attacker_settings
 
 
 def test_defaults():
@@ -270,3 +270,11 @@ def test_an_ollama_attacker_takes_an_ollama_targets_model_and_reads_no_hosted_se
     assert (s.model, s.provider, s.max_workers, s.max_tokens, s.thinking) == ("m", "ollama", 3, 9, "off")
     with pytest.raises(ConfigError, match="SNITCH_API_BASE_URL"):
         attacker_settings(env, Settings.from_env(env))
+
+
+def test_the_attacker_provider_is_openai_compatible_unless_it_says_ollama():
+    assert attacker_provider({}) == attacker_provider({"SNITCH_ATTACKER_PROVIDER": ""}) == "openai-compatible"
+    assert attacker_provider({"SNITCH_ATTACKER_PROVIDER": "ollama"}) == "ollama"
+    with pytest.raises(ConfigError, match="SNITCH_ATTACKER_PROVIDER") as e:
+        attacker_provider({"SNITCH_ATTACKER_PROVIDER": "zq-bad"})
+    assert "zq-bad" not in str(e.value)
