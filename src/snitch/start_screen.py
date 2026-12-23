@@ -1116,7 +1116,7 @@ def _run_items(settings: Settings | None) -> list[str]:
             f"Repeats: {settings.repeats if settings else 'UNKNOWN'}"]
 
 
-def estimate(kind: str, model: str, repeats: int, runs: int = 1) -> str:
+def estimate(kind: str, model: str, repeats: int, runs: int = 1, attacker: tuple | None = None) -> str:
     """From the time the newest report of the same kind, model and repeats took; a stated guess without
     one."""
     for path in _report_files()[:20]:
@@ -1125,6 +1125,8 @@ def estimate(kind: str, model: str, repeats: int, runs: int = 1) -> str:
         except Exception:  # not a report, or damaged
             continue
         same = (s.header.run_kind, s.header.model, s.header.repeats) == (kind, model, repeats)
+        if attacker:  # (its provider as the header says it, its model)
+            same = same and (s.header.attacker, s.header.attacker_model) == attacker
         if same and s.run_wall_ms and not s.baseline_reuse:
             return f"about {_hms(runs * s.run_wall_ms / 1000)} (rough)"
     return "tens of minutes to hours (a guess)"
@@ -1136,14 +1138,15 @@ def _hosted_settings(path: str) -> Settings:
 
 
 def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, parts: list,
-          budget: int) -> str:
+          budget: int, away: str = "") -> str:
     """The confirmation: everything that is about to happen, in groups. attacker: only for a full scan;
-    when: "" for the smoke check."""
+    when: "" for the smoke check; away: why an Ollama attacker is not confirmed local."""
     smoke = not when
     http = parse_agent_url(settings.agent_url).host_port if settings.agent_url else ""
     hosted = not http and settings.provider == HOSTED
-    sends = hosted or attacker is not None
-    rights = "runs with your rights and can read the key" if sends else "runs with your rights"
+    local = attacker is not None and attacker.provider == "ollama"
+    keyed = hosted or (attacker is not None and not local)  # something hosted: a key, a limit, a rate
+    rights = "runs with your rights and can read the key" if keyed else "runs with your rights"
 
     def row(name, value):
         return f"  {name:<11}{value}"
@@ -1155,19 +1158,23 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
                   row("Model", settings.model),
                   row("Agent", os.path.abspath(settings.agent_file)), row("", f"({rights})")]
     if attacker:
-        target.append(row("Attacker", f"{attacker.model} at {endpoint_host(attacker.api_base_url)}"))
-    cap = settings.max_requests if hosted else attacker.max_requests if attacker else 0
+        where = (f"in Ollama at {endpoint_host(attacker.ollama_url)}" if local
+                 else f"at {endpoint_host(attacker.api_base_url)}")
+        target.append(row("Attacker", f"{attacker.model} {where}"))
+    cap = settings.max_requests if hosted else attacker.max_requests if keyed else 0
     calls = []
     for n, part in enumerate(parts):
         what = f"{part.total} cases" if part.name == "probes" else (
             f"{'up to ' if part.name == 'adaptive' else ''}{part.total} attempts")
         calls += [row("Calls" if not n else "", f"{part.label}: {what}"),
-                  row("", f"  {cli.part_requests(part, cap)}")]
+                  row("", f"  {cli.part_requests(part, cap, away)}")]
     if hosted and any(p.name in ("injections", "smoke") and cap < p.total // len(p.arms) + 1 for p in parts):
         calls.append(row("", "WARNING: the request limit is below the lowest estimate; the run cannot "
                              "finish every attempt."))
     model = "not used" if http else settings.model
-    took = [f"{name} {estimate(kind, model, settings.repeats, sum(len(p.arms) for p in mine))}"
+    who = ("ollama" if local else "hosted", attacker.model) if attacker else None
+    took = [f"{name} {estimate(kind, model, settings.repeats, sum(len(p.arms) for p in mine),
+                               who if name == 'adaptive' else None)}"
             for name, kind in (("injections", "full"), ("adaptive", "attack"))
             if (mine := [p for p in parts if p.name == name])]
     if attacker:
@@ -1182,13 +1189,13 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
              row("Repeats", "1 (a smoke check always uses 1)" if smoke else settings.repeats),
              row("Cases", cases),
              *([row("Adaptive", f"budget {budget} attempts per objective and repeat, "
-                                f"{attacker.max_workers} workers")] if attacker else []),
+                                f"{cli.workers_text(attacker.max_workers)}")] if attacker else []),
              *([row("Batch", "one request asks for all repeats (injections only)")]
                if settings.batch_repeats else []),
-             "", *calls, *([row("Rate", rate)] if sends else []),
+             "", *calls, *([row("Rate", rate)] if keyed else []),
              *[row("" if n else "Duration", text) for n, text in enumerate(took)]]
-    if sends:
-        lines += ["", *cli.sent_lines(attacker, settings)]
+    if keyed or away:
+        lines += ["", *cli.sent_lines(attacker, settings, away)]
     if attacker and when != "before":
         lines += [cli.STORE_NOTE]
     return "\n".join([*lines, ""])
@@ -2023,13 +2030,14 @@ class _Screen:
                 plan = replace(plan, settings=replace(plan.settings, batch_repeats=False),
                                merged={**plan.merged, **off}, overrides={**plan.overrides, **off})
             settings = plan.settings
-            attacker, workers = None, plan.merged.get("SNITCH_ATTACK_WORKERS") or cli.SCAN_WORKERS
+            attacker, workers, away = None, None, ""
             if kind == "full":
                 try:
                     if settings.agent_url:
                         raise cli.CliError(cli.FULL_NEEDS_FILE)
+                    workers = cli.scan_workers(None, plan.merged, settings)
                     attacker = cli.scan_attacker(plan.merged, settings, workers)
-                except cli.CliError as e:
+                except (cli.CliError, ConfigError) as e:
                     self._say(f"Not started: {e}", plan.keys)
                     return
             try:
@@ -2058,7 +2066,9 @@ class _Screen:
                 self._say("Not started: the HTTP agent is not this machine. Use `snitch run "
                           "--allow-remote-agent` yourself.")
                 return
-            if not hosted and not settings.agent_url and not _is_local(settings.ollama_url):
+            local_attacker = attacker is not None and attacker.provider == "ollama"
+            ollama_used = local_attacker or (not hosted and not settings.agent_url)
+            if ollama_used and not _is_local(settings.ollama_url):
                 self._say(command)
                 self._say("Not started: the Ollama address is not this machine. Run the command yourself.")
                 return
@@ -2068,6 +2078,12 @@ class _Screen:
                     self.brief = True
                     advice = "\nStart Ollama, or choose another provider with the left and right arrows"
                     self._say(f"Not ready: {now.hint}{advice if now.deferred else ''}", plan.keys)
+                    return
+            if local_attacker:
+                try:
+                    away = cli.attacker_away(attacker, self.fetch)
+                except cli.CliError as e:
+                    self._say(f"Not started: {e}", plan.keys)
                     return
             benign = load_benign_tasks(cli.shipped_folder("benign"))
             probes = cli._load_probes(None) if attacker else []
@@ -2080,8 +2096,8 @@ class _Screen:
             else:
                 counted, tasks = attacks, benign
                 parts = cli.scan_parts(kind, when, settings, steps, attacks, benign, probes, DEFAULT_BUDGET,
-                                       workers, ["--out", "reports"])
-            card = _card(settings, attacker, "" if smoke else when, cases, parts, DEFAULT_BUDGET)
+                                       workers, ["--out", "reports"], local_attacker=local_attacker)
+            card = _card(settings, attacker, "" if smoke else when, cases, parts, DEFAULT_BUDGET, away)
             if not self.arrows:
                 self._say(card, plan.keys)
             # only the last change's refusal: any other message would take the rows kept for the card
@@ -2130,7 +2146,7 @@ class _Screen:
         return Board(self.io, self, plan.keys, color=self.ansi and "NO_COLOR" not in os.environ,
                      fancy=self.fancy, chip=chip, chips=chips, config=config,
                      summary=f"Config: {strategy} | env: {env_file} | cases: {cases}",
-                     hosted=hosted or attacker is not None)
+                     hosted=hosted or (attacker is not None and attacker.provider != "ollama"))
 
     def _start(self, argv: list[str], keys, scan: _Scan) -> None:
         board = scan.board
