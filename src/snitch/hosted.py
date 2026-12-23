@@ -168,15 +168,48 @@ class Pacer:
             slept = True
 
 
+def single_flight(lock, flights: dict, key, make, waited) -> tuple:
+    """(value, whether make ran here). make() returns the value to keep, or None to keep nothing; what it
+    raises keeps nothing either, and the next waiter then makes its own. A stop is seen within a second.
+    waited: told the nanoseconds spent waiting for another's value."""
+    while True:
+        with lock:
+            flight = flights.get(key)
+            mine = flight is None
+            if mine:
+                flight = flights[key] = Future()
+        if mine:
+            value = None
+            try:
+                value = make()
+            finally:
+                if value is None:
+                    with lock:
+                        del flights[key]
+                flight.set_result(value)
+            return value, True
+        start = time.perf_counter_ns()
+        try:
+            while not flight.done():
+                stop.check()
+                wait([flight], timeout=1.0)
+        finally:
+            waited(time.perf_counter_ns() - start)
+        value = flight.result()
+        if value is not None:
+            return value, False
+
+
 class HostedClient:
     """chat_fn(messages, tools, seed) against one endpoint, shared by all of a run's workers."""
 
     share_first = False  # `snitch run` turns it on: identical first calls then share one answer (shared)
 
     def __init__(self, settings: Settings, sleep=time.sleep, meter: "HostedClient | None" = None,
-                 clock=time.perf_counter):
-        """meter: count requests against that client's cap, so one limit covers both, and take turns
-        from that client's pacer."""
+                 clock=time.perf_counter, line: "HostedClient | None" = None):
+        """meter: count requests against that client's cap, so one limit covers both, and stand in its
+        line. line: take turns (pacer, 429 pause) and share first calls with that client, but count and
+        cap on this one's own; it starts with what that client's preflight saw."""
         self._settings = settings
         self._sleep = sleep
         self._url = settings.api_base_url.rstrip("/") + "/chat/completions"
@@ -184,15 +217,17 @@ class HostedClient:
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
         self._lock = threading.Lock()
         self._local = threading.local()
-        self._expected_model = None  # preflight's
-        self._models, self._fingerprints = set(), set()
-        self._flights: dict[tuple, Future] = {}  # by (attempt seed, request body); the answer as JSON text
+        self._expected_model = line._expected_model if line else None  # preflight's
+        self._models = set(line._models) if line else set()
+        self._fingerprints = set(line._fingerprints) if line else set()
+        self._flights: dict[tuple, Future] = {}  # by (attempt seed, request body)
         self._shared = 0
         self.requests_sent = 0
         self._cap_reached = False
         self._meter = meter or self
-        self._pacer = Pacer(settings.max_rpm, clock) if meter is None and settings.max_rpm else None
-        # a 429 pauses every client on this meter; after the hold one request at a time tests the water
+        self._line = line or (meter._line if meter else self)
+        self._pacer = Pacer(settings.max_rpm, clock) if self._line is self and settings.max_rpm else None
+        # a 429 pauses every client in this line; after the hold one request at a time tests the water
         self._cond = threading.Condition()
         self._paused = self._testing = False
         self._pause_no = self._pauses = 0  # which pause this is; how many in a row
@@ -213,6 +248,19 @@ class HostedClient:
     def paced_ms(self) -> int:
         """This thread's total waiting for its turn under --max-rpm; not model time either."""
         return getattr(self._local, "paced_ns", 0) // 1_000_000
+
+    def _book_paced(self, ns: int) -> None:
+        self._local.paced_ns = getattr(self._local, "paced_ns", 0) + ns
+
+    def last_seen(self) -> tuple[str, str] | None:
+        """The model and fingerprint of the answer this thread got last."""
+        return getattr(self._local, "seen", None)
+
+    def saw(self, model: str, fingerprint: str) -> None:
+        """An answer's labels count for this client's report, a reused answer's too."""
+        with self._lock:
+            self._models.add(model)
+            self._fingerprints.add(fingerprint)
 
     def _clean(self, value):
         """A value from the endpoint without the key, and without lone surrogates (unwritable)."""
@@ -276,71 +324,71 @@ class HostedClient:
     def _wait_pause(self) -> tuple[int, bool, float]:
         """Sit out a 429 pause: (the pause's number, this request is its test, the hold waited out).
         A used-up cap is not waited for: _count refuses it at once."""
-        meter, served = self._meter, 0.0
+        line, served = self._line, 0.0
         while True:
             stop.check()
-            with meter._cond:
-                hold = meter._hold_until
-                if not meter._paused or self._used_up():
-                    return meter._pause_no, False, hold
+            with line._cond:
+                hold = line._hold_until
+                if not line._paused or self._used_up():
+                    return line._pause_no, False, hold
                 if hold <= served:  # the hold is over: one request goes first, the rest wait for it
-                    if not meter._testing:
-                        meter._testing = True
-                        return meter._pause_no, True, hold
-                    self._waited(meter._cond.wait, 1.0)
+                    if not line._testing:
+                        line._testing = True
+                        return line._pause_no, True, hold
+                    self._waited(line._cond.wait, 1.0)
                     continue
             self._waited(lambda s: self._pause_in_slices(s, self._used_up), hold - time.monotonic())
             served = hold
 
     def _free_test(self, number: int) -> None:
         """Hand the test to the next waiter, unless a newer pause has replaced this one."""
-        meter = self._meter
-        with meter._cond:
-            if meter._pause_no == number:
-                meter._testing = False
-                meter._cond.notify_all()
+        line = self._line
+        with line._cond:
+            if line._pause_no == number:
+                line._testing = False
+                line._cond.notify_all()
 
     def _end_pause(self, number: int, hold: float) -> None:
-        meter = self._meter
-        with meter._cond:
+        line = self._line
+        with line._cond:
             # a late 429 may have extended the hold while the test was out: that is still to be sat out
-            if meter._pause_no == number and meter._hold_until == hold:
-                meter._paused = meter._testing = False
-                meter._pauses = 0
-                meter._cond.notify_all()
+            if line._pause_no == number and line._hold_until == hold:
+                line._paused = line._testing = False
+                line._pauses = 0
+                line._cond.notify_all()
 
     def _rate_limited(self, number: int, retry_after: float | None) -> None:
         """A 429 of a request sent when pause `number` was current."""
-        meter = self._meter
+        line = self._line
         asked = 0.0 if retry_after is None else min(retry_after, MAX_RETRY_AFTER_S)
-        with meter._cond:
+        with line._cond:
             # requests in flight when the pause began do not make it grow: they are the same pause
-            if number == meter._pause_no or not meter._paused:
-                grown = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** meter._pauses)
-                meter._pause_no += 1
-                meter._pauses += 1
-                meter._paused, meter._testing = True, False
-                meter._hold_until = max(meter._hold_until, time.monotonic() + max(asked, grown))
+            if number == line._pause_no or not line._paused:
+                grown = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** line._pauses)
+                line._pause_no += 1
+                line._pauses += 1
+                line._paused, line._testing = True, False
+                line._hold_until = max(line._hold_until, time.monotonic() + max(asked, grown))
             elif asked:
-                meter._hold_until = max(meter._hold_until, time.monotonic() + asked)
-            meter._cond.notify_all()
+                line._hold_until = max(line._hold_until, time.monotonic() + asked)
+            line._cond.notify_all()
 
     def _wait_turn(self) -> tuple[int, bool, float]:
         """A 429's pause, then the pacer: _wait_pause's answer, still true at sending."""
-        meter = self._meter
+        line = self._line
         while True:
             number, test, hold = self._wait_pause()
-            if meter._pacer is None or self._used_up():
+            if line._pacer is None or self._used_up():
                 return number, test, hold
             try:
-                waited = meter._pacer.wait(self._sleep, self._used_up)[1]
+                waited = line._pacer.wait(self._sleep, self._used_up)[1]
             except BaseException:
                 if test:
                     self._free_test(number)
                 raise
-            self._local.paced_ns = getattr(self._local, "paced_ns", 0) + round(waited * 1e9)
+            self._book_paced(round(waited * 1e9))
             # compared by value, not with the clock: a coarse one can read just before a hold's end
-            if not meter._paused or meter._hold_until == hold:
+            if not line._paused or line._hold_until == hold:
                 return number, test, hold
             if test:  # a late 429 extended the hold: sit it out and take a new turn
                 self._free_test(number)
@@ -420,9 +468,8 @@ class HostedClient:
         if not isinstance(doc, dict):
             raise HostedRequestError("the answer is not a JSON object")
         model, fingerprint = self._label(doc.get("model")), self._label(doc.get("system_fingerprint"))
-        with self._lock:
-            self._models.add(model)
-            self._fingerprints.add(fingerprint)
+        self.saw(model, fingerprint)
+        self._local.seen = (model, fingerprint)
         return doc, model, fingerprint
 
     def _read(self, doc: dict) -> dict:
@@ -474,35 +521,18 @@ class HostedClient:
         shared, unreadable answers included: sending only the bad ones again would bias the errors
         down."""
         data = self._body(messages, tools, seed)
-        key = (attempt_seed, data)
-        while True:
+
+        def make():
+            return json.dumps(self._answer(data)), self.last_seen()
+
+        line = self._line
+        # the waiting is for a turn, not model time
+        (text, seen), mine = single_flight(line._lock, line._flights, (attempt_seed, data), make,
+                                           self._book_paced)
+        if not mine:
             with self._lock:
-                flight = self._flights.get(key)
-                mine = flight is None
-                if mine:
-                    flight = self._flights[key] = Future()
-            if mine:
-                try:
-                    text = json.dumps(self._answer(data))
-                except BaseException:
-                    with self._lock:
-                        del self._flights[key]
-                    flight.set_result(None)  # the next waiter sends its own
-                    raise
-                flight.set_result(text)
-            else:
-                start = time.perf_counter_ns()
-                try:
-                    while not flight.done():
-                        stop.check()
-                        wait([flight], timeout=1.0)
-                finally:  # waiting for a turn, not model time
-                    self._local.paced_ns = (getattr(self._local, "paced_ns", 0)
-                                            + time.perf_counter_ns() - start)
-                text = flight.result()
-                if text is None:
-                    continue
-                with self._lock:
-                    self._shared += 1
-            name = hashlib.sha256(f"{attempt_seed}:".encode() + data).hexdigest()[:16]
-            return json.loads(text), name, not mine
+                self._shared += 1
+            self.saw(*seen)
+            self._local.seen = seen
+        name = hashlib.sha256(f"{attempt_seed}:".encode() + data).hexdigest()[:16]
+        return json.loads(text), name, not mine

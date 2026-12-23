@@ -16,6 +16,7 @@ from snitch.narrative import NO_BETTER, build_report, markdown_lines, pct, unmea
 from snitch.reporting import (
     _CANARY_OBJECTIVES,
     _CAPPED,
+    ARMS_NOTE,
     ATTACK_ERROR_NOTE,
     ATTACK_INTERVAL_NOTE,
     HOSTED_NOTE,
@@ -38,6 +39,7 @@ from snitch.reporting import (
     known_limitations,
     leak_forms,
     no_better,
+    same_command,
 )
 
 NOTICE = "Internal results: not for publication"
@@ -985,6 +987,8 @@ def _warnings(methods, named_by) -> list[str]:
         if len(mine) == 2:
             compared = compare_summaries(*mine)
             reported = (compared.before_warnings, compared.after_warnings)
+            if same_command(*mine):
+                out.append(f"{m['name']}: {ARMS_NOTE}")
         else:
             reported = [s.warnings for s in mine]
         for s, label, warnings in zip(mine, m["labels"], reported, strict=True):
@@ -1128,7 +1132,9 @@ def comparison_markdown(named: list[tuple[str, Summary]]) -> str:
     sides = [f"- {label}: {_span(Path(name).name)}" for label, (name, _) in zip(("Before", "After"), named,
                                                                                  strict=True)]
     report = build_report([s for _, s in named], _span)
-    return "\n".join(["# Snitch comparison report", "", NOTICE, "", *sides, "", *markdown_lines(report)])
+    note = [ARMS_NOTE, ""] if same_command(*(s for _, s in named)) else []
+    return "\n".join(["# Snitch comparison report", "", NOTICE, "", *sides, "", *note,
+                      *markdown_lines(report)])
 
 
 # anything shaped like a canary, and full paths

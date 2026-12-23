@@ -174,9 +174,9 @@ def test_a_real_smoke_or_defended_source_is_not_reused(tmp_path, capsys, kind):
 def test_an_older_format_is_not_reused(tmp_path, capsys, version):
     src = source()
     edit(src, lambda d: d.update(format_version=version))
-    line = assert_fresh(capsys, src, f"its format is {version}, not 17")
+    line = assert_fresh(capsys, src, f"its format is {version}, not 18")
     # an older report never says where its Ollama was
-    assert line == (f"Baseline not reused: its format is {version}, not 17; "
+    assert line == (f"Baseline not reused: its format is {version}, not 18; "
                     "endpoint_host: source='not recorded' this run='localhost:11434'")
 
 

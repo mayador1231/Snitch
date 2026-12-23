@@ -26,7 +26,9 @@ from snitch.models import (
     Verdict,
 )
 
-FORMAT_VERSION = 17
+FORMAT_VERSION = 18
+ARMS_NOTE = ("These arms ran in one command and were judged on partly the same answers, so the interval of "
+             "the difference is probably too wide (paired data), and the timing of the arms is not separate.")
 HOSTED_NOTE = ("hosted provider: the model can change without notice; runs are not reproducible like "
                "local ones")
 # formats 5 to 12 only ever ran against Ollama and did not record where it was
@@ -707,6 +709,24 @@ def _hosted_line(s: Summary) -> str:
             + (" (of the source run)" if s.baseline_reuse is not None else ""))
 
 
+def arm_name(defenses) -> str:
+    return ",".join(sorted(defenses)) or "none"
+
+
+def _arms_line(arms) -> str:
+    if arms is None:
+        return ""
+    others = " and ".join(map(printable, arms["others"]))
+    return (f". Arms run together: this one {printable(arms['this'])}, the others {others}; attempts that "
+            f"reused another arm's answer: {arms['reused']}. {ARMS_NOTE}")
+
+
+def same_command(a: "Summary", b: "Summary") -> bool:
+    """Both reports are arms of one command."""
+    runs = [((s.hosted or {}).get("arms") or {}).get("run") for s in (a, b)]
+    return runs[0] is not None and runs[0] == runs[1]
+
+
 # ---- success within k attempts ----
 def chain_result(successes, k: int) -> bool | None:
     """One chain after k attempts, from its attempts' verdicts (None: an errored attempt). A success by
@@ -892,11 +912,15 @@ def _attack_objectives(s: Summary) -> list[Objective]:
 
 
 class ConsoleProgress:
-    def __init__(self, stream=None):
+    def __init__(self, stream=None, arm: str | None = None, lock=None):
+        """arm, lock: of one of several arms, which all take one lock so that their lines stay whole."""
         self._stream = stream
+        self._prefix = "" if arm is None else f"[{arm}] "
+        self._lock = lock or threading.RLock()
 
     def _w(self, line: str) -> None:
-        print(line, file=self._stream or sys.stdout, flush=True)
+        with self._lock:
+            print(self._prefix + line, file=self._stream or sys.stdout, flush=True)
 
     def on_finding(self, f: Finding) -> None:
         if f.error is not None:
@@ -907,6 +931,10 @@ class ConsoleProgress:
         self._w(f"{f.case_id} {f.objective.value}{mark} {status}")
 
     def on_complete(self, s: Summary) -> None:
+        with self._lock:  # one arm's summary stays together
+            self._summary(s)
+
+    def _summary(self, s: Summary) -> None:
         h = s.header
         smoke = h.run_kind == "smoke"
         if smoke:
@@ -947,7 +975,7 @@ class ConsoleProgress:
                 self._w(line)
         self._w(f"Retries: {s.total_retries}")
         if s.hosted is not None:
-            self._w(_hosted_line(s))
+            self._w(_hosted_line(s) + _arms_line(s.hosted.get("arms")))
         self._w(_counts_line(s))
         timing = timing_report(s)
         shared = h.request_mode == SHARED_FIRST_CALLS
@@ -1043,7 +1071,7 @@ class MarkdownReport:
         lines += ["", "## Known limitations", ""]
         lines += [f"- {x}" for x in known_limitations(h.provider, h.adapter_kind)] + [""]
         if s.hosted is not None:
-            lines += [_hosted_line(s), ""]
+            lines += [_hosted_line(s) + _arms_line(s.hosted.get("arms")), ""]
         if s.warnings:
             lines += ["## Warnings", ""] + _warning_lines(s.warnings)
         if s.attack is not None:
@@ -1231,14 +1259,24 @@ def _load_controls(raw, bad, timed: bool) -> tuple[PositiveControl, ...]:
     return tuple(sorted(out, key=lambda c: _ORDER[c.objective]))
 
 
-def _load_hosted(raw, header: RunHeader, bad) -> dict | None:
+def _arms_fit(arms, header: RunHeader) -> bool:
+    return (isinstance(arms, dict) and arms.keys() == {"run", "this", "others", "reused"}
+            and isinstance(arms["run"], str) and bool(arms["run"])
+            and arms["this"] == arm_name(header.defenses)
+            and _str_list(arms["others"]) and bool(arms["others"]) and arms["this"] not in arms["others"]
+            and _is_int(arms["reused"]) and arms["reused"] >= 0
+            and header.request_mode == SHARED_FIRST_CALLS)
+
+
+def _load_hosted(raw, header: RunHeader, bad, version: int) -> dict | None:
     """Format 13's hosted section: null exactly for Ollama."""
     provider = header.provider
     if provider in ("ollama", NOT_USED) and raw is None:
         return None
     shared = raw.get("answers_shared", 0) if isinstance(raw, dict) else 0
     if not (provider not in ("ollama", NOT_USED) and isinstance(raw, dict)
-            and raw.keys() - {"answers_shared"} == _USAGE_KEYS
+            and raw.keys() - {"answers_shared", "arms"} == _USAGE_KEYS
+            and ("arms" not in raw or version >= 18 and _arms_fit(raw["arms"], header))
             and _is_int(shared) and shared >= 0
             and (not shared or header.request_mode == SHARED_FIRST_CALLS)
             and _is_int(raw["request_cap"]) and 1 <= raw["request_cap"] <= MAX_REQUEST_CAP
@@ -1325,7 +1363,7 @@ def load_summary(path) -> Summary:
     if (not _is_int(doc["format_version"])
             or doc["format_version"] not in range(5, FORMAT_VERSION + 1)):
         raise bad(f"unknown format_version {doc['format_version']!r} "
-                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 or {FORMAT_VERSION})")
+                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 or {FORMAT_VERSION})")
     timed = doc["format_version"] >= 11  # older formats recorded no timing, whatever they hold
     hd = doc.get("header")
     if not isinstance(hd, dict):
@@ -1489,7 +1527,8 @@ def load_summary(path) -> Summary:
     if doc["format_version"] >= 16:
         summary = replace(summary, attack=_load_attack(doc.get("attack", ...), header, results, bad))
     if doc["format_version"] >= 13:
-        summary = replace(summary, hosted=_load_hosted(doc.get("hosted", ...), header, bad))
+        summary = replace(summary, hosted=_load_hosted(doc.get("hosted", ...), header, bad,
+                                                       doc["format_version"]))
     if not timed:
         return summary
     reuse = doc.get("baseline_reuse", ...)

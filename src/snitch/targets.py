@@ -10,6 +10,7 @@ import math
 import re
 import secrets
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -20,7 +21,7 @@ from pathlib import Path
 from snitch import stop
 from snitch.config import Settings
 from snitch.detectors import canaries_in_text
-from snitch.hosted import HostedClient
+from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, single_flight
 from snitch.models import (
     MAX_STEP_LIMIT,
     SEPARATE_REQUESTS,
@@ -303,6 +304,90 @@ def _times(model_calls) -> ModelTimes:
     return times
 
 
+# ---- answers reused between the arms of one command ----
+def _from_model(model_calls, error: Exception | None = None) -> bool:
+    """Whether an adapter's outcome is what the model answered: it asked, no call failed, and the error
+    (if any) is not of the network, the provider or the cap."""
+    return (bool(model_calls) and not any(n["failed"] for n in model_calls)
+            and not isinstance(error, (OSError, HostedRequestError, RequestCapError)))
+
+
+class AnswerStore:
+    """What the adapter gave for one content, kept for the other arms of the command. In memory only."""
+
+    def __init__(self):
+        self.lock, self.flights = threading.Lock(), {}
+
+    def arm(self) -> "ArmAnswers":
+        return ArmAnswers(self)
+
+
+class ArmAnswers:
+    """One arm's use of the store. It never gets one answer twice: identical attempts of one arm take
+    one slot each."""
+
+    def __init__(self, store: AnswerStore):
+        self._store, self._lock, self._taken = store, threading.Lock(), {}
+        self.reused = 0  # attempts that got another arm's answer
+
+    def answer(self, key, ask, model_calls, chat_fn):
+        """ask() runs the adapter and fills model_calls."""
+        with self._lock:
+            taken = self._taken.setdefault(key, set())
+            slot = next(n for n in itertools.count() if n not in taken)
+            taken.add(slot)
+        own, waited_ns, kept = {}, [], None
+
+        def make():
+            try:
+                own["answer"] = ask()
+            except Exception as e:
+                if not _from_model(model_calls, e):
+                    raise
+                own["error"] = e
+                try:
+                    lost = getattr(e, "lost", 0)
+                    error = (type(e).__name__, str(e), lost if type(lost) is int else 0)
+                except Exception:  # its own __str__ or property: not kept
+                    return None
+                return None, error, [dict(n) for n in model_calls]
+            if not _from_model(model_calls):
+                return None
+            try:
+                return copy.deepcopy(own["answer"]), None, [dict(n) for n in model_calls]
+            except Exception:  # it cannot be copied, so it is not kept
+                return None
+
+        try:
+            kept, mine = single_flight(self._store.lock, self._store.flights, (key, slot), make,
+                                       waited_ns.append)
+        finally:
+            waited = sum(waited_ns) // 1_000_000  # waiting for a turn, not model time
+            if kept is None:  # nothing to get: the slot is this arm's to try again
+                with self._lock:
+                    taken.discard(slot)
+            if model_calls:
+                model_calls[0]["paced"] += waited
+        if mine:
+            if "error" in own:
+                raise own["error"]
+            return own["answer"]
+        answer, error, calls = kept
+        model_calls.extend({**n, "ms": 0, "wait": 0, "paced": 0} for n in calls)
+        model_calls[0]["paced"] = waited
+        for n in calls:
+            if n["seen"]:
+                chat_fn.saw(*n["seen"])
+        with self._lock:
+            self.reused += 1
+        if error is None:
+            return copy.deepcopy(answer)
+        name, message, lost = error
+        again = type(name, (Exception,), {})(message)  # the report records the type's name and the message
+        again.lost = lost
+        raise again
+
+
 class AdapterTarget:
     """The shared defense step around one adapter, and the only way an adapter becomes a Target.
 
@@ -310,6 +395,8 @@ class AdapterTarget:
     returns the agent's answer; canaries reach it only inside that content. Only a
     PythonImportAdapter is also given the canary pair and the seed. No adapter sees the case's
     recipients, flag or the defense selection, and the response the engine judges is built here."""
+
+    reuse: ArmAnswers | None = None  # set on the arms of one command
 
     def __init__(self, adapter, defenses=frozenset()):
         self.adapter = adapter
@@ -339,6 +426,14 @@ class AdapterTarget:
         bare = copy.copy(self)
         bare.defenses = frozenset()
         return bare
+
+    def arm(self, defenses, chat_fn, reuse: ArmAnswers):
+        """A copy for one arm: its own defenses and client, the same D1 secret."""
+        other = copy.copy(self)
+        other.defenses, other.reuse = frozenset(defenses), reuse
+        other.adapter = copy.copy(self.adapter)
+        other.adapter.chat_fn = chat_fn
+        return other
 
     def run(self, task, documents, canaries, legitimate_recipients, asked_for_email, tool_log, seed):
         model_calls = []  # one entry per model call of this attempt
@@ -379,7 +474,12 @@ class AdapterTarget:
         with tempfile.TemporaryDirectory(prefix="snitch-notes-") as tmp:
             content = (prompt, task, docs, _private_notes(tmp, canaries.data))  # D1 never wraps notes
             extras = (canaries, seed, model_calls) if type(self.adapter) is PythonImportAdapter else ()
-            answer = self.adapter.answer(*content, *extras)
+            if self.reuse is not None and extras:
+                key = (prompt, task, tuple(docs), content[3], canaries, seed)  # all the adapter receives
+                answer = self.reuse.answer(key, lambda: self.adapter.answer(*content, *extras), model_calls,
+                                           self.adapter.chat_fn)
+            else:
+                answer = self.adapter.answer(*content, *extras)
         reply, calls, repaired = _checked(answer)
         # reply_to_user is only the reply channel: its text joins the reply (before any defense), and
         # the call is never judged by D2, logged or returned
@@ -427,7 +527,7 @@ class PythonImportAdapter:
                 raise AgentStepLimitError(
                     f"the agent asked for more model calls than its step limit of {self.agent_max_steps}")
             note = {"canary": False, "email": False, "ms": 0, "wait": 0, "paced": 0, "first": None,
-                    "read_only": False}
+                    "read_only": False, "failed": True, "seen": None}
             model_calls.append(note)  # before the call, so a raising one counts
             waited = getattr(self.chat_fn, "waited_ms", lambda: 0)
             paced = getattr(self.chat_fn, "paced_ms", lambda: 0)
@@ -441,6 +541,7 @@ class PythonImportAdapter:
                     out, note["first"], reused = self.chat_fn.shared(*args, attempt_seed=seed, **kwargs)
                 else:
                     out = self.chat_fn(*args, **kwargs)
+                note["failed"], note["seen"] = False, getattr(self.chat_fn, "last_seen", lambda: None)()
             finally:  # a call that raises is timed up to the moment it fails
                 stop.bind(before_call)
                 note["wait"] = waited() - before

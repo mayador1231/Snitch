@@ -197,11 +197,12 @@ def _positive_result(objective, findings, detector) -> PositiveControl:
 def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, base_document,
                model_version, defenses, sleep=time.sleep, listener_failures=None,
                ollama_version="unknown", run_kind="full", system_fingerprint="not used",
-               hosted_usage=None, control=None, probes=(), adaptive=None):
+               hosted_usage=None, control=None, probes=(), adaptive=None, canaries=None):
     """listener_failures: optional list that receives the hub's ListenerFailure records.
     run_kind "smoke": one repeat of one case per objective, positive controls as in a full run.
     adaptive: the attacker loop (attacker.AdaptiveRun). The attacks then only give each objective's
     task, recipients, placement and positive control, and each attack job becomes one chain of attempts.
+    canaries: given when several runs must send the same content (--arms); else fresh.
     hosted_usage: for a hosted provider, returns the report's request totals once all is done.
     control: a stop.Control; once stopped, RunStopped is raised with what had finished and no listener
     is told that the run completed."""
@@ -218,7 +219,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                             ollama_version, run_kind, system_fingerprint)
     if adaptive:
         header = replace(header, run_kind="attack", **adaptive.header())
-    canaries = CanaryPair.generate()
+    canaries = canaries or CanaryPair.generate()
     all_paced = []  # every attempt's: an attack chain reports only one of its attempts
     hub = ReportHub(listeners)
     control = control or stop.Control()  # so that the engine can stop its own run
