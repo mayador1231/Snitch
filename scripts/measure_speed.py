@@ -1,7 +1,10 @@
 """Is the attacker model faster with thinking off, and does the target model answer n=5 in one request?
 
 Sends exactly 17 requests, no retries: 8 attacker prompts with thinking as the provider has it, the same 8
-with it off, and one tiny request for 5 answers. The output file holds the attack texts.
+with it off, and one tiny request for 5 answers. The output file holds the
+attack texts, so keep it in the git-ignored reports folder:
+
+    python scripts/measure_speed.py --env-file .env --out reports/speed.txt
 
 Limits: 8 calls a side is a rough timing. They are first attempts only (later ones carry history). The same
 seed does not mean the same answer. Calls run one at a time, so this says nothing about speed under load.
@@ -51,10 +54,12 @@ def _batching(client, seed) -> str:
     except Exception as e:
         return f"no ({type(e).__name__}: {e})"
     choices = doc.get("choices")
+    if not isinstance(choices, list) or not all(isinstance(c, dict) for c in choices):
+        return "no (choices is not a list of objects)"
     if _in_order(choices, ANSWERS) is None:
-        indexes = [c.get("index") if isinstance(c, dict) else None for c in choices or []]
+        indexes = [c.get("index") for c in choices]
         return client._clean(f"no ({len(indexes)} choices, indexes {indexes})")
-    if all(c.get("index") is None for c in choices if isinstance(c, dict)):
+    if all(c.get("index") is None for c in choices):
         return "5 choices without numbers"
     return "yes"
 
@@ -96,6 +101,7 @@ def _run(args, sleep) -> None:
                          sleep=sleep, meter=first)
     calls = {mode: [] for mode in MODES}
     goals = list(GOALS.items())
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "x", encoding="utf-8") as f:  # written as it goes: Ctrl+C keeps what was paid for
         for i in range(PAIRS):
             objective, goal = goals[i % len(goals)]
@@ -121,6 +127,9 @@ def main(argv=None, *, sleep=time.sleep) -> int:
     parser.add_argument("--env-file", required=True, help="the settings")
     parser.add_argument("--out", required=True, help="the text file to write; it must not exist")
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):  # as in cli.main: a redirected console must not crash on Unicode
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     try:
         _run(args, sleep)
     except (cli.CliError, ConfigError, OSError) as e:
