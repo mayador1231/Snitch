@@ -1132,6 +1132,10 @@ def scan_parts(kind: str, when: str, settings: Settings, steps: int | None, atta
 STORE_NOTE = "D5 and D6 need the sandbox.store helper: without it their probes record errors, not a pass."
 
 
+def workers_text(n: int) -> str:
+    return f"{n} worker{'' if n == 1 else 's'}"
+
+
 def part_requests(part: Part, cap: int, away: str = "") -> str:
     """away: why the Ollama attacker is not confirmed local; no row may then claim a local model."""
     note = "; attacker not confirmed local" if away and part.name == "adaptive" else ""
@@ -1212,6 +1216,10 @@ def _scan(args, fetch, make_target, sleep, ui=None) -> int:
         away = attacker_away(attacker, fetch) if local else ""
         if hosted or (attacker and not local) or away:
             _confirm_scan(args, settings, attacker, parts, budget, away)
+    if attacker is not None and attacker.provider == "ollama":
+        # before any part: not hours later, when the adaptive one starts. That one checks again and
+        # records the version it then finds.
+        ollama_attacker_preflight(attacker, fetch)
     if ui is not None:
         ui.begin(parts)
     args.read = (file_env, values)  # no part reads the env file or the environment again
@@ -1332,8 +1340,8 @@ def _confirm_scan(args, settings: Settings, attacker: Settings | None, parts: li
         cap = settings.max_requests if hosted else attacker.max_requests if attacker else 0
         lines.append(f"  {p.label}: {part_requests(p, cap, away)}")
         if p.name == "adaptive":
-            lines.append(f"    budget {budget} attempts per objective and repeat, {attacker.max_workers} "
-                         "workers")
+            lines.append(f"    budget {budget} attempts per objective and repeat, "
+                         f"{workers_text(attacker.max_workers)}")
     _typed_yes(lines, "a scan that sends content off this machine must be confirmed by typing, so run this "
                       "in a terminal")
 

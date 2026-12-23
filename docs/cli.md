@@ -30,7 +30,7 @@ snitch scan full --when both --env-file .env        # also the adaptive attacker
 - Flags: `--env-file`, `--attacks`, `--out`, `--auto-rpm`, `--max-rpm`, `--no-open`; `full` only: `--budget` and `--workers` (default: `SNITCH_ATTACK_WORKERS`, else 1 with Ollama as target or attacker, else 10).
 - The menu calls the two sides undefended and defended (`--when before` and `after`), runs the case set `All` or the built-in set, and has no case question.
 - Settings (the env file and the environment) are read once; a file edited during a scan changes nothing.
-- Everything is checked before the first request. If anything goes to a hosted provider, or the Ollama attacker is not confirmed to run on this machine, one summary is shown and you type `yes` once; outside a terminal the scan is refused.
+- Everything is checked before the first request; with an Ollama attacker that includes its refusal of an over-long prompt, asked before any part runs. If anything goes to a hosted provider, or the Ollama attacker is not confirmed to run on this machine, one summary is shown and you type `yes` once; outside a terminal the scan is refused.
 - With a hosted target, `both` injections are one `run --arms none D1,D2,D3`: the two reports are paired, not independent. `SNITCH_BATCH_REPEATS` applies to the injections only.
 - At the end one dashboard is written from the reports and opened, and the `snitch view` line that opens it again is printed. The dashboard and `compare` decide what may be compared, by their usual rules.
 - If a part fails, is stopped, reaches its request limit, or the agent file or cases change, later parts do not start, finished reports stay, and the exit code is not 0. A changed agent file also means no dashboard.

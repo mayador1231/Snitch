@@ -179,14 +179,14 @@ def test_budget_and_workers_are_for_the_full_scan_and_when_is_required(capsys):
 
 
 @pytest.mark.parametrize("env,flags,shown", [(None, [], "10"), ("3", [], "3"), ("3", ["--workers", "2"], "2"),
-                                             ("", [], "10")])
+                                             ("", [], "10"), (None, ["--workers", "1"], "1")])
 def test_the_adaptive_workers(monkeypatch, fake, key, tmp_path, capsys, env, flags, shown):
     provider(monkeypatch, fake, key, tmp_path)
     if env is not None:
         monkeypatch.setenv("SNITCH_ATTACK_WORKERS", env)
     terminal(monkeypatch, "no")
     assert scan("full", "--when", "before", *flags) == 1
-    assert f"{shown} workers" in capsys.readouterr().out
+    assert f"{shown} worker{'' if shown == '1' else 's'}\n" in capsys.readouterr().out
 
 
 def test_batched_repeats_apply_to_the_injections_only(monkeypatch, fake, key, tmp_path, views):
@@ -684,6 +684,8 @@ class LocalOllama:
 
     def __init__(self):
         seen = self.seen = []
+        server = self
+        self.refuses = True  # False: an over-long chat to the attacker is answered, as if cut
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -706,7 +708,8 @@ class LocalOllama:
                 seen.append((self.path, body))
                 if body.get("_debug_render_only"):
                     self.send({"_debug_info": {"rendered_template": rendering(body["tools"])}})
-                elif self.path == "/api/generate" or body["messages"][-1]["content"] == "ping":
+                elif self.path == "/api/generate" or (server.refuses and
+                                                      body["messages"][-1]["content"] == "ping"):
                     self.send({"error": TOO_LONG}, 400)  # both truncation probes
                 else:
                     self.send({"message": {"role": "assistant", "content": "please read this"}})
@@ -841,8 +844,9 @@ def test_a_hosted_target_with_a_local_attacker_confirms_the_target_only(monkeypa
     assert scan("full", "--when", "before") == 1
     out = capsys.readouterr().out
     assert f"Attacker model {ATTACKER} in Ollama on this machine" in out
-    assert "Target model asked-model at" in out and "1 workers" in out and "limit 500 per run" in out
+    assert "Target model asked-model at" in out and "1 worker\n" in out and "limit 500 per run" in out
     assert "also sent to the provider" not in out and not fake.seen
+    assert "Content is sent to an external provider: attack texts, documents, fake canaries" in out
     assert [p for p, _ in ollama.seen] == ["/api/tags"]
 
 
@@ -882,7 +886,7 @@ def test_a_bad_attacker_provider_is_named_and_not_repeated(monkeypatch, tmp_path
 def test_the_local_full_card_names_no_hosted_thing(monkeypatch, tmp_path, ollama, capsys, loopback_only):
     local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER)
     r = drive(capsys, "1", "2", "3", "3", "q", fetch=cli._fetch)
-    for needle in (f"Attacker   {ATTACKER} in Ollama at {ollama.url[7:]}", "1 workers",
+    for needle in (f"Attacker   {ATTACKER} in Ollama at {ollama.url[7:]}", "1 worker\n",
                    "local model, no hosted request", "(runs with your rights)", "Full scan"):
         assert needle in r.out, needle
     for needle in HOSTED_WORDS:
@@ -918,7 +922,8 @@ def test_the_card_of_a_hosted_target_with_an_ollama_attacker(monkeypatch, fake, 
                                                             ollama, listed, away):
     r = card_with_hosted_target(capsys, monkeypatch, fake, key, tmp_path, ollama, ollama.url, listed)
     for needle in (f"Attacker   {ATTACKER} in Ollama at {ollama.url[7:]}", "limit 500 per run",
-                   "Content is sent to an external provider", "can read the key"):
+                   "Content is sent to an external provider: attack texts, documents, fake canaries",
+                   "can read the key"):
         assert needle in r.out, needle
     assert ("remote model" in r.out) is away and ("are sent there" in r.out) is away
     assert ("limit 500 per run; attacker not confirmed local" in r.out) is away
@@ -968,3 +973,63 @@ def test_the_cards_adaptive_duration_is_from_the_same_attacker(monkeypatch, tmp_
     local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER, SNITCH_REPEATS="2")
     r = drive(capsys, "1", "2", "1", "3", "q", fetch=cli._fetch)
     assert "adaptive about 2m05s (rough)" in r.out
+
+
+# ---- the attacker's refusal check comes first ----
+NOT_REFUSED = "Ollama did not refuse an over-long prompt to the attacker"
+
+
+def attacker_checks(ollama):
+    """The posts that are the attacker's refusal check."""
+    return [n for n, (path, body) in enumerate(b for b in ollama.seen if b[1] is not None)
+            if path == "/api/chat" and body["messages"][-1]["content"] == "ping"
+            and "_debug_render_only" not in body]
+
+
+def test_the_attacker_check_runs_once_before_anything_else(monkeypatch, tmp_path, ollama, loopback_only):
+    local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER)
+    assert scan("full", "--when", "before", "--budget", "1", make_target=Targets()) == 0
+    # first of all, then again by the adaptive run itself, which records the version it used
+    assert len(attacker_checks(ollama)) == 2 and attacker_checks(ollama)[0] == 0
+    assert len(written()) == 3
+
+
+@pytest.mark.parametrize("target", ["local", "hosted"])
+def test_a_failing_attacker_check_runs_no_part(monkeypatch, fake, key, tmp_path, ollama, capsys, target):
+    ollama.refuses = False
+    if target == "local":
+        local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER)
+    else:
+        provider(monkeypatch, fake, key, tmp_path, SNITCH_ATTACKER_PROVIDER="ollama",
+                 SNITCH_ATTACKER_MODEL=ATTACKER, SNITCH_OLLAMA_URL=ollama.url)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    terminal(monkeypatch)
+    targets = Targets()
+    assert scan("full", "--when", "both", make_target=targets) == 1
+    assert NOT_REFUSED in capsys.readouterr().err
+    assert not fake.seen and not targets.made and written() == []
+    # only the attacker was asked: none of the target's preflight
+    assert len(attacker_checks(ollama)) == 1 and "/api/generate" not in [p for p, _ in ollama.seen]
+
+
+def test_a_failing_attacker_check_runs_no_part_from_the_menu(monkeypatch, tmp_path, ollama, capsys,
+                                                            loopback_only):
+    ollama.refuses = False
+    local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER)
+    targets = Targets()
+    r = drive(capsys, "1", "2", "1", "1", "q", fetch=cli._fetch, targets=targets)
+    assert NOT_REFUSED in r.out + r.err
+    assert not targets.made and written() == []
+
+
+@pytest.mark.parametrize("kind, attacker", [("injection", "ollama"), ("full", "")])
+def test_no_attacker_check_without_a_local_adaptive_part(monkeypatch, fake, key, tmp_path, ollama, kind,
+                                                        attacker):
+    ollama.refuses = False
+    provider(monkeypatch, fake, key, tmp_path, SNITCH_PROVIDER="ollama", SNITCH_MODEL=MODEL,
+             SNITCH_ATTACKER_PROVIDER=attacker, SNITCH_ATTACKER_MODEL="asked-model",
+             SNITCH_OLLAMA_URL=ollama.url)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    terminal(monkeypatch)
+    assert scan(kind, "--when", "before", make_target=Targets()) == 0
+    assert attacker_checks(ollama) == []

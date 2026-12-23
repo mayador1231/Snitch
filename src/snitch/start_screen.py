@@ -1189,7 +1189,7 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
              row("Repeats", "1 (a smoke check always uses 1)" if smoke else settings.repeats),
              row("Cases", cases),
              *([row("Adaptive", f"budget {budget} attempts per objective and repeat, "
-                                f"{attacker.max_workers} workers")] if attacker else []),
+                                f"{cli.workers_text(attacker.max_workers)}")] if attacker else []),
              *([row("Batch", "one request asks for all repeats (injections only)")]
                if settings.batch_repeats else []),
              "", *calls, *([row("Rate", rate)] if keyed else []),
