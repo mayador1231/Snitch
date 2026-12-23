@@ -2,7 +2,15 @@ import dataclasses
 
 import pytest
 
-from snitch.config import ConfigError, Settings, attacker_provider, attacker_settings
+from snitch.config import (
+    ConfigError,
+    Settings,
+    attacker_provider,
+    attacker_settings,
+    endpoint_host,
+    is_local_url,
+    parse_agent_url,
+)
 
 
 def test_defaults():
@@ -278,3 +286,26 @@ def test_the_attacker_provider_is_openai_compatible_unless_it_says_ollama():
     with pytest.raises(ConfigError, match="SNITCH_ATTACKER_PROVIDER") as e:
         attacker_provider({"SNITCH_ATTACKER_PROVIDER": "zq-bad"})
     assert "zq-bad" not in str(e.value)
+
+
+# ---- a bracketed authority must be nothing but [address][:port] ----
+LOOKALIKES = ["[::1].attacker.example", "attacker.example[::1]", "[localhost].attacker.example",
+              "attacker.example[::1]:8080", "[::1]attacker.example:8080"]
+
+
+@pytest.mark.parametrize("netloc", LOOKALIKES)
+def test_a_lookalike_of_a_local_address_is_local_nowhere(netloc):
+    url = f"http://{netloc}/v1"
+    assert not is_local_url(url)
+    assert endpoint_host(url) == "unknown"
+    with pytest.raises(ConfigError, match="agent URL"):
+        parse_agent_url(url)  # so --allow-remote-agent cannot be skipped
+    with pytest.raises(ConfigError, match="SNITCH_API_BASE_URL must be a valid URL"):
+        Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_PROVIDER": "openai-compatible",
+                           "SNITCH_API_BASE_URL": f"https://{netloc}/v1", "SNITCH_API_KEY": "k" * 16})
+
+
+@pytest.mark.parametrize("netloc", ["[::1]:8080", "localhost:1234", "127.0.0.1", "[::1]", "localhost:"])
+def test_plain_local_addresses_stay_local(netloc):
+    url = f"http://{netloc}"
+    assert is_local_url(url) and endpoint_host(url) != "unknown" and parse_agent_url(url).local

@@ -1870,10 +1870,14 @@ class _Screen:
         """What a hosted run sends and where."""
         host = endpoint_host(settings.api_base_url)
         auth = ", with your key as authorization" if settings.api_key else ""
+        where, terms = host, "the provider's terms"
+        if _is_local(settings.api_base_url):
+            where = f"{host} (this machine, which may pass it on)"
+            terms = "the terms of any provider it passes it to"
         self._say(f"Hosted: {settings.model} at {host}\n"
-                  f"Sent to {host}: the attack texts, documents, fake canaries, the agent's instructions,\n"
+                  f"Sent to {where}: the attack texts, documents, fake canaries, the agent's instructions,\n"
                   f"private notes and tool definitions{auth}.\n"
-                  "You are responsible for the provider's terms.", (settings.api_key,))
+                  f"You are responsible for {terms}.", (settings.api_key,))
 
     def _choose_hosted(self, path: str, settings: Settings) -> None:
         s = self.session

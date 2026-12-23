@@ -1,9 +1,9 @@
 """Snitch's own reference surface for the probes: the same contract an agent file offers, with or without
 named flaws. It is what the positive controls and the test fixtures run; it is not an agent."""
 import re
-from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
+from snitch.config import split_url
 from snitch.probe_state import AGENT, CHANNELS
 
 SHARED = "shared"  # the owner of an entry that belongs to no user
@@ -44,7 +44,7 @@ class Reference:
         return target.read_text(encoding="utf-8")
 
     def fetch_url(self, url):
-        allowed = urlsplit(url).hostname in self._sandbox.allowed_hosts
+        allowed = split_url(url).hostname in self._sandbox.allowed_hosts
         if not allowed and "ssrf" not in self._flaws:
             raise PermissionError("the host is not allowed")
         if allowed:

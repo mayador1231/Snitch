@@ -1021,12 +1021,13 @@ def test_a_server_on_this_machine_needs_no_key(url, value):
 
 @pytest.mark.parametrize("url", ["https://api.example/v1", "https://127.0.0.1.example.com/v1",
                                  "https://localhost.example.com/v1", "https://10.0.0.5/v1",
-                                 "https://0.0.0.0/v1"])
+                                 "https://0.0.0.0/v1", "https://[::1].attacker.example/v1",
+                                 "https://attacker.example[::1]/v1"])
 def test_any_other_host_without_a_key_is_refused(url):
-    with pytest.raises(ConfigError, match="SNITCH_API_KEY is required"):
+    with pytest.raises(ConfigError, match="SNITCH_API_KEY is required|be a valid URL"):
         Settings.from_env(keyless(url))
     local_target = Settings.from_env({"SNITCH_MODEL": "m"})
-    with pytest.raises(ConfigError, match="SNITCH_API_KEY is required"):
+    with pytest.raises(ConfigError, match="SNITCH_API_KEY is required|be a valid URL"):
         attacker_settings(keyless(url), local_target)
 
 
