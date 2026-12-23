@@ -270,8 +270,7 @@ Run these in your project folder (the clone itself works).
    ```
 
    `snitch scan injection --when both --env-file .env` does both and opens one dashboard;
-   `snitch scan full` adds the adaptive attacker and the probes ([details](docs/cli.md#snitch-scan)); with
-   `SNITCH_ATTACKER_PROVIDER=ollama` the attacker runs in Ollama too.
+   `snitch scan full` adds the adaptive attacker and the probes ([details](docs/cli.md#snitch-scan)).
 
 4. Compare two runs, using the JSON paths that `run` printed (reports go to `reports\`):
 
