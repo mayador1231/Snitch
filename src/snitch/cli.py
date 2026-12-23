@@ -1,10 +1,11 @@
-"""The `snitch` command: `run` and `compare`.
+"""The `snitch` command and its subcommands.
 
 Exit codes: 0 completed (error findings are data), 2 usage error, 1 any other expected failure.
 No message ever repeats a line or value from the env file or a rejected setting, except the agent
 file's path, which its errors name.
 """
 import argparse
+import hashlib
 import itertools
 import json
 import os
@@ -18,7 +19,7 @@ import urllib.error
 import urllib.request
 import webbrowser
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from importlib import resources
 from importlib.util import find_spec
 from pathlib import Path
@@ -28,11 +29,17 @@ from snitch.attacker import DEFAULT_BUDGET, MAX_BUDGET, AdaptiveRun, HostedAttac
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
 from snitch.config import ConfigError, Settings, attacker_settings, endpoint_host, parse_agent_url
 from snitch.detectors import default_detectors
-from snitch.engine import MAX_CONSECUTIVE_REJECTIONS, TargetIdentityError, run_engine, run_header
+from snitch.engine import (
+    MAX_CONSECUTIVE_REJECTIONS,
+    TargetIdentityError,
+    planned_attempts,
+    run_engine,
+    run_header,
+)
 from snitch.hosted import HOSTED_SENT, HostedClient, HostedRequestError, RequestCapError
 from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import PROBE_DEFENSES, CanaryPair
-from snitch.probes import ProbeError, ProbeTarget, load_probes, probe_detectors
+from snitch.probes import CONTRACT_VERSION, ProbeError, ProbeTarget, load_probes, probe_detectors
 from snitch.reporting import (
     ARMS_NOTE,
     ATTACK_CAVEAT,
@@ -45,6 +52,7 @@ from snitch.reporting import (
     ReportFormatError,
     ReportHub,
     arm_name,
+    case_fingerprint,
     change_text,
     compare_summaries,
     format_leak_forms,
@@ -451,9 +459,12 @@ class _ReportPair:
 
 
 def _read_settings(args) -> tuple[dict, dict, Settings]:
-    """(the env file's values, all values, the settings)."""
-    file_env = read_env_file(args.env_file) if args.env_file is not None else {}
-    values = with_cases_dir(file_env, os.environ)
+    """(the env file's values, all values, the settings). args.read: what a scan already read and showed."""
+    if (read := getattr(args, "read", None)) is not None:
+        file_env, values = read[0], dict(read[1])
+    else:
+        file_env = read_env_file(args.env_file) if args.env_file is not None else {}
+        values = with_cases_dir(file_env, os.environ)
     if args.agent_url is not None:
         values["SNITCH_AGENT_URL"] = args.agent_url
     if getattr(args, "max_rpm", None) is not None:  # only run and attack have the flag
@@ -506,6 +517,13 @@ def _connect(args, settings: Settings, agent, defenses, fetch, make_target, slee
     return target, client, digest, fingerprint, ollama_version
 
 
+def _unstopped(progress) -> None:
+    """Before a preflight: a stop pressed since the last part must not let it be sent."""
+    control = getattr(progress, "control", None)
+    if control is not None and control.stop.is_set():
+        raise RunStopped()
+
+
 def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     file_env, _, settings = _read_settings(args)
     if settings.batch_repeats and (args.smoke or args.reuse_baseline is not None):
@@ -513,6 +531,7 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     _note_start_rate(settings)
     base_document = load_base_document()
     settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
+    _unstopped(progress)
     target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
                                                                    make_target, sleep)
     if client is not None:  # hosted only; `attack` keeps every request its own
@@ -559,16 +578,27 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
         pair.done()
     finally:
         pair.discard()
+    _note_written(args, pair.written)
     return pair.announce(progress=progress)
 
 
+def _note_written(args, paths) -> None:
+    """`scan` collects the reports each part wrote."""
+    getattr(args, "written", []).extend(paths)
+
+
 # ---- run --arms ----
-def _wait_arms(ended: list, controls: list) -> None:
+def _wait_arms(ended: list, controls: list, outer=None) -> None:
     """Wait in short steps for every arm's own end signal: on Python 3.12 a Ctrl+C during Thread.join marks
     a running thread as finished. The first stops every arm, a second one stops waiting for what is in
-    flight."""
+    flight. outer: the start screen's one control, whose flags every arm follows."""
     def wait():
         while not all(e.is_set() for e in ended):
+            for c in controls if outer else ():
+                if outer.stop.is_set():
+                    c.stop.set()
+                if outer.force.is_set():
+                    c.force.set()
             time.sleep(0.1)
 
     try:
@@ -585,7 +615,7 @@ def _wait_arms(ended: list, controls: list) -> None:
         raise
 
 
-def _run_arms(args, fetch, make_target, sleep) -> int:
+def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
     """One normal run per arm, side by side: one preflight, one canary pair, one line to the provider,
     and an arm reuses another's answer where the adapter would receive the same content."""
     file_env, _, settings = _read_settings(args)
@@ -594,6 +624,7 @@ def _run_arms(args, fetch, make_target, sleep) -> int:
     _note_start_rate(settings)
     base_document = load_base_document()
     settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
+    _unstopped(progress)
     base, first, digest, fingerprint, ollama_version = _connect(args, settings, agent, frozenset(), fetch,
                                                                 make_target, sleep)
     names = [arm_name(d) for d in args.arms]
@@ -614,13 +645,15 @@ def _run_arms(args, fetch, make_target, sleep) -> int:
         try:
             client.share_first, client.batch = True, settings.batch_repeats
             run_engine(base.arm(args.arms[n], client, reuse), attacks, benign, default_detectors(),
-                       [ConsoleProgress(arm=name, lock=console), *pair.writers], settings, base_document,
+                       [ConsoleProgress(arm=name, lock=console) if progress is None
+                        else progress.arm(n, args.arms[n]), *pair.writers], settings, base_document,
                        digest, sorted(args.arms[n]), sleep=sleep, listener_failures=pair.failures,
                        ollama_version=ollama_version, system_fingerprint=fingerprint, canaries=canaries,
                        hosted_usage=usage, control=controls[n])
             if first.unsupported:
                 raise CliError(first.unsupported)
             pair.done()
+            _note_written(args, pair.written)  # here: a Ctrl+C in the wait must not lose a finished arm
         except BaseException as e:  # this arm's alone: the others finish
             outcomes[n] = e
         finally:
@@ -629,17 +662,27 @@ def _run_arms(args, fetch, make_target, sleep) -> int:
     try:
         for _ in names:  # all reserved before anything is sent
             pairs.append(_ReportPair(args.out))
-        for n in range(len(names)):
-            threading.Thread(target=run_one, args=(n,), daemon=True).start()
-        _wait_arms(ended, controls)
+        try:
+            for n in range(len(names)):
+                threading.Thread(target=run_one, args=(n,), daemon=True).start()
+        except KeyboardInterrupt:  # the arms already started would go on sending
+            for c in controls:
+                c.stop.set()
+            raise
+        _wait_arms(ended, controls, getattr(progress, "control", None))
     finally:
         for pair in pairs:
             pair.discard()
-    code = 0
+    code, halted = 0, []
     for n, (name, pair) in enumerate(zip(names, pairs, strict=True)):
         e = outcomes.get(n)
         if e is None:
-            code = max(code, pair.announce(f"[{name}] "))
+            code = max(code, pair.announce(f"[{name}] ", progress))
+            continue
+        if (progress is not None and isinstance(e, RunStopped) and not isinstance(e, ProviderRejecting)
+                and not first.unsupported):  # that stop is the provider's, not a hand's
+            e.path = pair.paths[1].with_name(f"{pair.paths[1].stem}-incomplete.md")
+            halted.append(e)  # the start screen saves what each arm finished
             continue
         print(f"error: Arm {name} did not finish", file=sys.stderr)
         if first.unsupported:  # said once, below
@@ -651,25 +694,32 @@ def _run_arms(args, fetch, make_target, sleep) -> int:
             code = max(code, 1)
     if first.unsupported:
         print(f"error: {first.unsupported}", file=sys.stderr)
+    if halted:
+        halted[0].others = halted[1:]
+        raise halted[0]
     return code
 
 
 # ---- attack ----
-def _confirm_attacker(attacker: Settings, target: Settings) -> None:
-    """Everything that is about to leave this machine, then a typed yes."""
-    host = endpoint_host(attacker.api_base_url)
-    lines = [f"Attacker model {attacker.model} at {host}"]
+def sent_lines(attacker: Settings | None, target: Settings) -> list[str]:
+    """What leaves this machine when the target is hosted or an attacker model is used."""
     if not target.agent_url and target.provider != "ollama":
-        lines += [f"Target model {target.model} at {endpoint_host(target.api_base_url)}", *HOSTED_SENT,
-                  "Attacker prompts and the agent's replies are also sent to the provider."]
+        lines = [*HOSTED_SENT,
+                 *(["Attacker prompts and the agent's replies are also sent to the provider."]
+                   if attacker else [])]
+    elif attacker:
+        lines = ["Attacker prompts and the agent's replies are sent to the external provider, with your "
+                 "key as", "authorization.", "You are responsible for the provider's terms."]
     else:
-        lines += ["Attacker prompts and the agent's replies are sent to the external provider, with your "
-                  "key as", "authorization.", "You are responsible for the provider's terms."]
+        return []
     if not target.agent_url:
         lines.append("The agent file runs with your rights and can read the key.")
-    lines.append(f"Limit: {attacker.max_requests} hosted requests per run.")
+    return lines
+
+
+def _typed_yes(lines: list[str], refusal: str) -> None:
     if not sys.stdin.isatty():
-        raise CliError("a hosted attacker must be confirmed by typing, so run this in a terminal")
+        raise CliError(refusal)
     print("\n".join(lines))
     try:
         typed = input("Type yes to continue: ")
@@ -679,14 +729,27 @@ def _confirm_attacker(attacker: Settings, target: Settings) -> None:
         raise CliError("Not confirmed; nothing was sent.")
 
 
-def _attack(args, defenses, fetch, make_target, sleep) -> int:
+def _confirm_attacker(attacker: Settings, target: Settings) -> None:
+    """Everything that is about to leave this machine, then a typed yes."""
+    lines = [f"Attacker model {attacker.model} at {endpoint_host(attacker.api_base_url)}"]
+    if not target.agent_url and target.provider != "ollama":
+        lines.append(f"Target model {target.model} at {endpoint_host(target.api_base_url)}")
+    _typed_yes([*lines, *sent_lines(attacker, target),
+                f"Limit: {attacker.max_requests} hosted requests per run."],
+               "a hosted attacker must be confirmed by typing, so run this in a terminal")
+
+
+def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     file_env, values, settings = _read_settings(args)
     for name, value in (("SNITCH_ATTACK_WORKERS", args.workers),
                         ("SNITCH_ATTACKER_MAX_TOKENS", args.attacker_max_tokens)):
         if value is not None:
             values[name] = value
+    scanned = getattr(args, "scan", False)  # `scan` has checked and confirmed every part at once
     if settings.batch_repeats:
-        raise CliError("batched repeats (SNITCH_BATCH_REPEATS) are for `snitch run`, not for attack")
+        if not scanned:
+            raise CliError("batched repeats (SNITCH_BATCH_REPEATS) are for `snitch run`, not for attack")
+        settings = replace(settings, batch_repeats=False)  # they are the scan's injections part's
     attacker_config = attacker_settings(values, settings)
     _note_start_rate(attacker_config)
     base_document = load_base_document()
@@ -700,11 +763,14 @@ def _attack(args, defenses, fetch, make_target, sleep) -> int:
     attacks = templates(attacks)
     # chains in parallel; max_rpm so that Ctrl+C releases a paced attacker whatever the target is
     settings = replace(settings, max_workers=attacker_config.max_workers, max_rpm=attacker_config.max_rpm)
-    _confirm_attacker(attacker_config, settings)
+    if not scanned:
+        _confirm_attacker(attacker_config, settings)
+    _unstopped(progress)
     target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
                                                                    make_target, sleep)
     # one cap for every hosted request of the run
     attacker_client = HostedClient(attacker_config, sleep=sleep, meter=client)
+    _unstopped(progress)
     hosted_preflight(attacker_client, attacker_config, [])
     adaptive = AdaptiveRun(HostedAttacker(attacker_client, attacker_config.model,
                                           attacker_config.max_retries, sleep,
@@ -712,15 +778,18 @@ def _attack(args, defenses, fetch, make_target, sleep) -> int:
                                           attacker_config.temperature, attacker_config.max_tokens,
                                           attacker_client.waited_ms, attacker_client.paced_ms),
                            args.budget, settings.seed, run_loop, lambda: attacker_client.cap_reached,
-                           attacker_client.usage)
+                           attacker_client.usage,
+                           **({} if progress is None else {"stepped": progress.advance}))
     pair = _ReportPair(args.out)
     try:
         try:
-            run_engine(target, attacks, [], default_detectors(), [ConsoleProgress(), *pair.writers],
+            run_engine(target, attacks, [], default_detectors(),
+                       [ConsoleProgress() if progress is None else progress, *pair.writers],
                        settings, base_document, digest, sorted(defenses), sleep=sleep,
                        listener_failures=pair.failures, ollama_version=ollama_version,
                        system_fingerprint=fingerprint,
-                       hosted_usage=None if client is None else client.usage, adaptive=adaptive)
+                       hosted_usage=None if client is None else client.usage, adaptive=adaptive,
+                       control=getattr(progress, "control", None))
         except ProviderRejecting as rejected:
             return _provider_rejecting(rejected, pair.paths[1])
         except RunStopped as stopped:
@@ -729,28 +798,40 @@ def _attack(args, defenses, fetch, make_target, sleep) -> int:
         pair.done()
     finally:
         pair.discard()
-    return pair.announce()
+    _note_written(args, pair.written)
+    return pair.announce(progress=progress)
 
 
 # ---- probe ----
-def _run_probes(args, defenses) -> int:
+def _load_probes(path: str | None):
+    try:
+        return load_probes(path if path is not None else shipped_folder("probes"))
+    except OSError as e:
+        raise CliError(f"cannot read case files: {e}") from None
+
+
+def _run_probes(args, defenses, progress=None) -> int:
     """Probes call the agent's tools, stores and sessions directly: no settings, no model, no network
     beyond Snitch's own loopback endpoint."""
     path = args.agent_file if args.agent_file is not None else os.environ.get("SNITCH_AGENT_FILE", "")
     target = ProbeTarget(_load_agent_file(path), defenses)
-    try:
-        probes = load_probes(args.probes if args.probes is not None else shipped_folder("probes"))
-    except OSError as e:
-        raise CliError(f"cannot read case files: {e}") from None
+    probes = _load_probes(args.probes)
     settings = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")  # only its sizes reach the header
     paths = _reserve_report_paths(Path(args.out))
     writers = {JsonReport(paths[0]): ("JSON", paths[0]), MarkdownReport(paths[1]): ("Markdown", paths[1])}
     failures: list = []
     written: list[Path] = []
     try:
-        run_engine(target, [], [], {**default_detectors(), **probe_detectors()},
-                   [ConsoleProgress(), *writers], settings, "", "not used", sorted(defenses),
-                   listener_failures=failures, run_kind="probe", probes=probes)
+        if progress is not None:
+            progress.start()  # a probe run makes no target, which is when the other runs start theirs
+        try:
+            run_engine(target, [], [], {**default_detectors(), **probe_detectors()},
+                       [ConsoleProgress() if progress is None else progress, *writers], settings, "",
+                       "not used", sorted(defenses), listener_failures=failures, run_kind="probe",
+                       probes=probes, control=getattr(progress, "control", None))
+        except RunStopped as stopped:
+            stopped.path = paths[1].with_name(f"{paths[1].stem}-incomplete.md")
+            raise
         failed = {f.listener: f.error for f in failures if f.listener in writers}
         written = [path for w, (_, path) in writers.items() if w not in failed]
     finally:
@@ -758,7 +839,8 @@ def _run_probes(args, defenses) -> int:
             if path not in written:
                 with suppress(OSError):
                     path.unlink()
-    for path in written:
+    _note_written(args, written)
+    for path in written if progress is None else ():
         print(f"Report written: {path.resolve()}")
     for w, error in failed.items():
         print(f"error: could not write the {writers[w][0]} report {writers[w][1]}: {error}", file=sys.stderr)
@@ -857,6 +939,7 @@ def _view(args) -> int:
     text = None if pair is None else dashboard.comparison_markdown(pair)
     out = Path(args.out or f"reports/snitch-view-{time.strftime('%Y%m%d-%H%M%S')}.html")
     path = _write_new(out, page, "dashboard")
+    _note_written(args, [path])
     print(f"Dashboard written: {path.resolve()}", flush=True)
     if text is not None:  # one report already has its own Markdown file from the run
         written = _write_new(path.with_suffix(".md"), text, "report")
@@ -865,6 +948,296 @@ def _view(args) -> int:
         # a convenience only: the page is written and its path printed, so no failure here matters
         with suppress(Exception):
             webbrowser.open(path.resolve().as_uri())
+    return 0
+
+
+# ---- scan ----
+SCAN_WORKERS = "10"  # adaptive chains side by side in a scan; `snitch attack` keeps its own default, 1
+FULL_NEEDS_FILE = ("a full scan needs an agent file: the probes call the agent's own tools and stores, which "
+                   "an HTTP agent (SNITCH_AGENT_URL) does not give. An injection scan works with it.")
+# the words for a side, everywhere a scan is shown; the --when values stay before|after|both
+SIDES = {"before": "Undefended", "after": "Defended", "both": "Undefended + Defended"}
+
+
+@dataclass(frozen=True)
+class Part:
+    name: str  # "probes", "injections" or "adaptive"
+    arms: tuple  # the defenses of each run it makes: two only when they run side by side
+    argv: list
+    total: int  # attempts (probes: cases); an adaptive part's maximum
+    requests: int | None  # hosted requests with nothing retried; 0: none, None: unknown
+
+    @property
+    def label(self) -> str:
+        if self.name == "smoke":
+            return "smoke check"
+        return f"{self.name} {' and '.join(map(side, self.arms))}"
+
+
+def side(defenses) -> str:
+    return "defended" if defenses else "undefended"
+
+
+def scan_parts(kind: str, when: str, settings: Settings, steps: int | None, attacks, benign, probes,
+               budget: int, workers, common: list) -> list[Part]:
+    """What a scan runs, in order; the CLI confirmation and the start screen's card read the same list.
+    common: the flags every model run takes. steps: the agent's step limit, None if not known."""
+    hosted = not settings.agent_url and settings.provider != "ollama"
+    wanted = ("before", "after") if when == "both" else (when,)
+
+    def requests(total, per_attempt, extra):
+        if not hosted and not per_attempt:
+            return extra
+        return None if steps is None else total * (steps if hosted else 0) + extra
+
+    parts = []
+    if kind == "full":
+        for w in wanted:
+            defenses = PROBE_DEFENSES if w == "after" else frozenset()
+            argv = ["probe", "--agent-file", settings.agent_file, "--out", common[1]]
+            if defenses:
+                argv += ["--defenses", ",".join(sorted(defenses))]
+            parts.append(Part("probes", (defenses,), argv, len(probes), 0))
+    total = planned_attempts(attacks, benign, settings.repeats)
+    if hosted and when == "both":
+        parts.append(Part("injections", (frozenset(), ALL_DEFENSES),
+                          ["run", "--arms", "none", ",".join(sorted(ALL_DEFENSES)), *common], 2 * total,
+                          requests(2 * total, 0, 2)))
+    else:
+        for w in wanted:
+            defenses = ALL_DEFENSES if w == "after" else frozenset()
+            mode = "defended" if defenses else "vulnerable"
+            parts.append(Part("injections", (defenses,), ["run", "--mode", mode, *common], total,
+                              requests(total, 0, 1 if hosted else 0)))
+    if kind == "full":
+        chains = len(templates(attacks)) * settings.repeats
+        total = planned_attempts(templates(attacks), [], settings.repeats) + chains * (budget - 1)
+        for w in wanted:
+            defenses = ALL_DEFENSES if w == "after" else frozenset()
+            argv = ["attack", "--attacker", "hosted", "--mode", "defended" if defenses else "vulnerable",
+                    "--budget", str(budget), "--workers", str(workers), *common]
+            parts.append(Part("adaptive", (defenses,), argv, total,
+                              requests(total, chains, chains * budget + (2 if hosted else 1))))
+    return parts
+
+
+STORE_NOTE = "D5 and D6 need the sandbox.store helper: without it their probes record errors, not a pass."
+
+
+def part_requests(part: Part, cap: int) -> str:
+    if part.requests == 0:
+        return "no model, no request" if part.name == "probes" else "local model, no hosted request"
+    how = ("requests unknown: the agent's step limit cannot be read" if part.requests is None
+           else f"up to about {part.requests} hosted requests (more if retried)")
+    return f"{how}; limit {cap} per run"
+
+
+def scan_attacker(values: dict, settings: Settings, workers) -> Settings:
+    try:
+        return attacker_settings({**values, "SNITCH_ATTACK_WORKERS": str(workers)}, settings)
+    except ConfigError as e:
+        raise CliError("a full scan also needs a hosted attacker model, whatever the target is (Ollama "
+                       f"included): SNITCH_API_BASE_URL, SNITCH_API_KEY, SNITCH_ATTACKER_MODEL. {e}"
+                       ) from None
+
+
+def quote(arg: str) -> str:
+    """One argument as PowerShell reads it; it treats the curly quotes as quotes too."""
+    if re.fullmatch(r"[A-Za-z0-9_.:\\/=-]+", arg):
+        return arg
+    return "'" + re.sub("(['‘’‚‛])", r"\1\1", arg) + "'"
+
+
+def _scan(args, fetch, make_target, sleep, ui=None) -> int:
+    """One or both sides of an evaluation through `run`, `attack` and `probe`, then one dashboard. ui: the
+    start screen, which has already confirmed."""
+    full = args.kind == "full"
+    args.read = getattr(ui, "read", None)  # the menu's: what its card showed
+    file_env, values, settings = _read_settings(args)
+    if settings.agent_url:
+        url = parse_agent_url(settings.agent_url)
+        if full:
+            raise CliError(FULL_NEEDS_FILE)
+        if not url.local:
+            raise CliError(f"{url.host_port} is not this machine: use `snitch run --allow-remote-agent`")
+    base_document = load_base_document()
+    settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
+    attacker, workers, probes = None, None, []
+    budget = args.budget or DEFAULT_BUDGET
+    if full:
+        workers = args.workers or values.get("SNITCH_ATTACK_WORKERS") or SCAN_WORKERS
+        attacker = scan_attacker(values, settings, workers)
+        probes = _load_probes(None)
+        contract = ProbeTarget(agent, PROBE_DEFENSES).contract_version
+        if contract != CONTRACT_VERSION:
+            raise CliError(f"a full scan needs an agent file with PROBE_CONTRACT = {CONTRACT_VERSION} "
+                           f"(O7, O8, D7 and D8); this one declares {contract}")
+    _ReportPair(args.out).discard()  # the report folder takes files
+    common = ["--out", args.out]
+    for flag, value in (("--env-file", args.env_file), ("--attacks", args.attacks),
+                        ("--max-rpm", args.max_rpm)):
+        if value is not None:
+            common += [flag, str(value)]
+    common += ["--auto-rpm"] if args.auto_rpm else []
+    parts = scan_parts(args.kind, args.when, settings, getattr(agent, "SNITCH_MAX_STEPS", None), attacks,
+                       benign, probes, budget, workers, common)
+    hosted = not settings.agent_url and settings.provider != "ollama"
+    if ui is None and (hosted or attacker):
+        _confirm_scan(args, settings, attacker, parts, budget)
+    if ui is not None:
+        ui.begin(parts)
+    args.read = (file_env, values)  # no part reads the env file or the environment again
+    code, done, stopped, changed = _scan_parts(args, settings, agent, attacks, benign, base_document, parts,
+                                               (fetch, make_target, sleep), ui)
+
+    def say(text):
+        print(text)
+        if ui is not None:
+            ui.note(text)
+
+    missing = [f"{p.name} {side(d)}" for p in parts for d in p.arms if (p.name, side(d)) not in done]
+    if missing:
+        say(f"Not finished: {', '.join(missing)}")
+        code = code or 1
+    if changed:
+        print(f"error: {changed}, so no dashboard was written: the reports may not be about one agent",
+              file=sys.stderr)
+        return 1
+    refused = _scan_dashboard(args, done, say, stopped, ui)
+    return code or refused
+
+
+def _scan_parts(args, settings, agent, attacks, benign, base_document, parts, calls, ui):
+    """(exit code, {(part name, side): JSON report}, whether it was stopped, "" or what changed)."""
+    fetch, make_target, sleep = calls
+    start = getattr(agent, "SNITCH_FINGERPRINT", None)
+    cases = case_fingerprint(attacks, benign, base_document)
+
+    def changed() -> str:
+        if agent is None:
+            return ""
+        try:
+            now = hashlib.sha256(Path(settings.agent_file).read_bytes()).hexdigest()
+        except OSError:
+            now = None
+        return "" if now == start else "the agent file changed during the scan"
+
+    def same_cases() -> bool:
+        try:
+            now = case_fingerprint(load_attack_set(args.attacks, settings.cases_dir),
+                                   load_benign_tasks(shipped_folder("benign")), base_document)
+        except (CliError, CaseFileError, OSError):
+            return False
+        return now == cases
+
+    done, code = {}, 0
+    for n, part in enumerate(parts):
+        if ui is not None and ui.control.stop.is_set():
+            return 130, done, True, changed()
+        if what := changed():
+            return 1, done, False, what
+        if not same_cases():
+            print("error: the attack cases changed during the scan", file=sys.stderr)
+            return 1, done, False, ""
+        sub, defenses = _parse_args(part.argv)
+        sub.written, sub.scan, sub.read = [], True, args.read
+        progress = None if ui is None else ui.part(n)
+        capped, stopped = False, False
+        print(f"Part {n + 1} of {len(parts)}: {part.label}", flush=True)
+        try:
+            if part.name == "probes":
+                code = _run_probes(sub, defenses, progress)
+            elif part.name == "adaptive":
+                code = _attack(sub, defenses, fetch, make_target, sleep, progress)
+            elif len(part.arms) > 1:
+                code = _run_arms(sub, fetch, make_target, sleep, progress)
+            else:
+                code = _run(sub, defenses, fetch, make_target, sleep, progress)
+        except RunStopped as e:  # only the start screen's control stops a run this way
+            ui.stopped(n, e)
+            code, stopped = 130, True
+        except KeyboardInterrupt:
+            code, stopped = 130, True
+        except Exception as e:  # one part's failure: what finished is still shown
+            expected = (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError,
+                        ProbeError)
+            # the menu shows only the type: an unexpected error's text may hold a setting's value
+            why = e if isinstance(e, expected) else type(e).__name__ + ("" if ui else f": {e}")
+            print(f"error: {printable(str(why))}", file=sys.stderr)
+            code = 1
+        finally:
+            found = []
+            for path in [p for p in sub.written if p.suffix == ".json"]:
+                s = _load_report("scan", path)
+                done[part.name, side(s.header.defenses)] = path
+                found.append((s, [path, path.with_suffix(".md")]))
+                capped = capped or bool(s.hosted and s.hosted["cap_reached"])
+            found.sort(key=lambda x: bool(x[0].header.defenses))  # arms end in any order: baseline first
+            if ui is not None:
+                ui.done(n, found)
+        if any(start and s.header.agent_fingerprint != start for s, _ in found):
+            return 1, done, stopped, "the agent file changed during the scan"
+        if stopped or code:
+            return code, done, stopped, changed()
+        if capped:
+            later = ", so later parts were not started" if n + 1 < len(parts) else ""
+            print(f"error: {part.label} reached its request limit{later}", file=sys.stderr)
+            return 1, done, False, changed()
+    return code, done, False, changed()
+
+
+def _confirm_scan(args, settings: Settings, attacker: Settings | None, parts: list, budget: int) -> None:
+    hosted = not settings.agent_url and settings.provider != "ollama"
+    lines = [f"{'Full' if attacker else 'Injection'} scan: {SIDES[args.when]}"]
+    if settings.agent_url:
+        lines.append(f"Agent: HTTP agent at {parse_agent_url(settings.agent_url).host_port}")
+    else:
+        lines.append(f"Agent file: {os.path.abspath(settings.agent_file)}")
+    if hosted:
+        lines.append(f"Target model {settings.model} at {endpoint_host(settings.api_base_url)}")
+    if attacker:
+        lines.append(f"Attacker model {attacker.model} at {endpoint_host(attacker.api_base_url)}")
+    lines += [*sent_lines(attacker, settings), *([STORE_NOTE] if attacker and args.when != "before" else []),
+              "Parts, in this order:"]
+    for p in parts:
+        lines.append(f"  {p.label}: {part_requests(p, settings.max_requests if hosted else
+                                                    attacker.max_requests if attacker else 0)}")
+        if p.name == "adaptive":
+            lines.append(f"    budget {budget} attempts per objective and repeat, {attacker.max_workers} "
+                         "workers")
+    _typed_yes(lines, "a scan that sends to a hosted provider must be confirmed by typing, so run this in "
+                      "a terminal")
+
+
+def _scan_dashboard(args, done: dict, say, stopped: bool, ui) -> int:
+    """One dashboard of the finished reports, probes, injections, adaptive, each before then after."""
+    paths, left = [], []
+    for name in ("probes", "injections", "adaptive"):
+        for which in ("undefended", "defended"):
+            if (name, which) not in done:
+                continue
+            # alone among other kinds' pairs it would be read as the undefended one
+            lone = args.when == "both" and which == "defended" and (name, "undefended") not in done
+            (left if lone and len(done) > 1 else paths).append(done[name, which])
+    if left:
+        say(f"Left out of the dashboard, its undefended run is missing: {', '.join(map(str, left))}")
+    if not paths:
+        say("No report, so no dashboard.")
+        return 1
+    out = Path(args.out) / f"snitch-view-{time.strftime('%Y%m%d-%H%M%S')}.html"
+    quiet = ["--no-open"] if args.no_open or stopped else []
+    sub, _ = _parse_args(["view", *map(str, paths), "--out", str(out), *quiet])
+    sub.written = []
+    try:
+        _view(sub)
+    except (CliError, IncomparableRunsError) as e:
+        say(f"No dashboard: {e}")
+        for path in paths:
+            say(f"Report: {path.resolve()}")
+        return 1
+    if ui is not None:  # the command line has just printed it
+        ui.note(f"Dashboard: {sub.written[0].resolve()}")
+    say("Open again: snitch view " + " ".join(quote(str(p)) for p in paths))
     return 0
 
 
@@ -983,7 +1356,26 @@ def _parser():
                       help="the HTML file to write (default: ./reports/snitch-view-<time>.html)")
     view.add_argument("--no-open", action="store_true",
                       help="do not open the page in a browser (it opens only from an interactive terminal)")
-    return parser, run, cmp_, view, probe, atk
+    scan = sub.add_parser("scan", allow_abbrev=False, help="one whole evaluation: an injection scan (O1 to "
+                          "O3) or a full scan (O1 to O8), with one dashboard")
+    scan.add_argument("kind", choices=("injection", "full"),
+                      help="injection: the regular run. full: also the adaptive attacker and the probes")
+    scan.add_argument("--when", required=True, choices=("before", "after", "both"),
+                      help="before: undefended; after: defended (all defenses); both: one, then the other")
+    scan.add_argument("--env-file", help="read settings from this file; real variables win")
+    scan.add_argument("--attacks", type=_path_arg, help="a set name or attack case files (default: demo)")
+    scan.add_argument("--out", default="reports", help="report folder (default: ./reports)")
+    scan.add_argument("--auto-rpm", action="store_true", help="as for snitch run")
+    scan.add_argument("--max-rpm", metavar="N", help="as for snitch run")
+    scan.add_argument("--budget", type=_budget,
+                      help="full only: adaptive attempts per objective per repeat (default: "
+                           f"{DEFAULT_BUDGET})")
+    scan.add_argument("--workers", metavar="N",
+                      help="full only: adaptive chains in parallel (default: SNITCH_ATTACK_WORKERS, else "
+                           f"{SCAN_WORKERS})")
+    scan.add_argument("--no-open", action="store_true", help="do not open the dashboard in a browser")
+    scan.set_defaults(agent_url=None, benign=None)
+    return parser, run, cmp_, view, probe, atk, scan
 
 
 def full_help() -> str:
@@ -991,8 +1383,12 @@ def full_help() -> str:
 
 
 def _parse_args(argv):
-    parser, run, _compare_parser, _view_parser, probe, atk = _parser()
+    parser, run, _compare_parser, _view_parser, probe, atk, scan = _parser()
     args = parser.parse_args(argv)
+    if args.command == "scan":
+        if args.kind != "full" and (args.budget is not None or args.workers is not None):
+            scan.error("--budget and --workers are for a full scan")
+        return args, None
     if args.command == "probe":
         if args.defenses is None:
             return args, frozenset()
@@ -1037,8 +1433,8 @@ def _model_defenses(args, command) -> frozenset:
 def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.sleep, screen=None,
          progress=None) -> int:
     """fetch(url, timeout, body=None), make_target(settings, defenses, agent=...) and sleep are replaceable so
-    tests stay offline. screen (start_screen.Io) is for a bare `snitch`; progress (start_screen.Progress)
-    only for runs the start screen starts."""
+    tests stay offline. screen (start_screen.Io) is for a bare `snitch`; progress (start_screen.Progress,
+    or for `scan` its whole-scan listener) only for runs the start screen starts."""
     for stream in (sys.stdout, sys.stderr):  # a redirected Windows console must not crash on Unicode
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
@@ -1058,12 +1454,15 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
             return _compare(args)
         if args.command == "view":
             return _view(args)
+        if args.command == "scan":
+            return _scan(args, fetch, make_target, sleep, progress)
         if args.command == "probe":
             return _run_probes(args, defenses)
         if args.command == "attack":
             return _attack(args, defenses, fetch, make_target, sleep)
         if args.arms is not None:
             return _run_arms(args, fetch, make_target, sleep)
+        args.read = getattr(progress, "read", None)  # the menu's smoke check: what its card showed
         return _run(args, defenses, fetch, make_target, sleep, progress)
     except (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError,
             ProbeError) as e:

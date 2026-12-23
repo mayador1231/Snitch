@@ -50,18 +50,16 @@ def _named_sets(root: Path) -> dict[str, list[Path]]:
     return sets
 
 
-def local_sets(cases_dir: str, named_only: bool = False) -> dict[str, list[Path]]:
+def local_sets(cases_dir: str) -> dict[str, list[Path]]:
     """Set name -> its folders. Sets named in sets.yaml come first, in file order and winning over a
-    folder of the same name; then every other direct subfolder with case files, alphabetically.
-    named_only (the menu): just the sets of sets.yaml, when there is that file."""
+    folder of the same name; then every other direct subfolder with case files, alphabetically."""
     if not cases_dir:
         return {}
     root = Path(cases_dir)
     if not root.is_dir():
         raise CaseFileError(f"SNITCH_CASES_DIR {root}: not a folder")
     sets = _named_sets(root)
-    listed = named_only and (root / SETS_FILE).is_file()
-    for folder in [] if listed else sorted(root.iterdir(), key=lambda p: p.name):
+    for folder in sorted(root.iterdir(), key=lambda p: p.name):
         inside = folder.resolve().is_relative_to(root.resolve())  # a link pointing outside is not a set
         if folder.name != ".git" and folder.name not in sets and inside and _has_cases(folder):
             sets[folder.name] = [folder]

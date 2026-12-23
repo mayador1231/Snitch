@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from snitch import cli, start_screen, stop
+from snitch import cli, stop
 from snitch.config import ConfigError, Settings, attacker_settings
 from snitch.hosted import HostedClient, Pacer, RequestCapError
 from snitch.models import ModelTimes, Response
@@ -255,7 +255,6 @@ def test_the_setting(fake, key):
     for bad in ("-1", "1.5", "many", "100001"):
         with pytest.raises(ConfigError, match="SNITCH_MAX_RPM"):
             Settings.from_env(hosted_env(SNITCH_MAX_RPM=bad))
-    assert start_screen._pins(settings)["SNITCH_MAX_RPM"] == "30"
 
 
 @pytest.mark.parametrize("command", ["run", "attack"])

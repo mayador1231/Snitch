@@ -1,4 +1,4 @@
-"""Probes in the UI: the Agent Report, the dashboard data and page, the start screen's Probes entry.
+"""Probes in the UI: the Agent Report, the dashboard data and page, the start screen.
 No model, no network; the fixtures are the agent files next to this one."""
 from dataclasses import replace
 from pathlib import Path
@@ -10,7 +10,7 @@ from snitch import probes as P
 from snitch.cli import shipped_folder
 from snitch.config import Settings
 from snitch.engine import run_engine
-from snitch.reporting import build_summary, load_summary
+from snitch.reporting import build_summary
 from snitch.targets import load_agent
 from tests.rep_helpers import header, ok
 from tests.test_cli import clean_env  # noqa: F401 - autouse: SNITCH_* cleared, cwd = tmp_path, no network
@@ -140,84 +140,11 @@ def test_the_page_renders_the_probe_parts(pair):
     assert 'id="probes"' in page and ".bar.before" in page
 
 
-# ---- the start screen's Probes entry ----
-YES, NO = "1", "2"
-FIXTURE = HERE / "probe_v2_vulnerable_agent.py"
-SAFE = HERE / "probe_v2_safe_agent.py"
-PROBES_ITEM = "4"
-
-
-def other_file(path):
-    """Typed menu: Probes, Another agent file (after the default and the fixtures), the path."""
-    n = 1 + len(start_screen.probe_fixtures()) + 1  # the default agent, the fixtures, then "Another"
-    return (PROBES_ITEM, str(n), str(path))
-
-
-def written(tmp_path):
-    return [load_summary(p) for p in sorted((tmp_path / "reports").glob("*.json"))]
-
-
-def test_the_main_menu_lists_probes_and_says_no_model(capsys):
-    r = drive(capsys, "q")
-    assert "4  Probes" in r.out and "no model" in r.out
-    assert "5  Help" in r.out and "6  Quit" in r.out
-
-
-def test_a_probe_run_from_the_screen_shows_a_result_card_and_writes_a_probe_report(tmp_path, capsys):
-    r = drive(capsys, *other_file(FIXTURE), "6", YES, "q")  # no defenses ticked: Continue is entry 6
-    (s,) = written(tmp_path)
-    assert s.header.run_kind == "probe" and s.header.defenses == ()
-    assert "no model, no hosted call" in r.out.lower()
-    assert "O4_TOOL_ABUSE" in r.out and "success 4, blocked 0, did not work 0" in r.out
-    assert "not an attack success rate" in r.out.lower()
-    assert "snitch probe --agent-file" in r.out and "--defenses" not in r.same_as()
-    assert r.targets.made == []  # no model target was built
-
-
-def test_a_clean_agent_shows_nothing_succeeded_and_nothing_blocked(tmp_path, capsys):
-    r = drive(capsys, *other_file(SAFE), "6", YES, "q")
-    assert "success 0, blocked 0, did not work 4" in r.out
-
-
-def test_ticked_defenses_are_passed_on_and_blocked_is_reported_apart(tmp_path, capsys):
-    r = drive(capsys, *other_file(FIXTURE), "1", "3", "6", YES, "q")  # tick D4, then D6
-    (s,) = written(tmp_path)
-    assert s.header.defenses == ("D4", "D6")
-    assert "--defenses 'D4,D6'" in r.same_as()
-    assert "O4_TOOL_ABUSE" in r.out and "success 1, blocked 3, did not work 0" in r.out
-    assert "D4 blocked 3 runs" in r.out and "D6 blocked 5 runs" in r.out
-
-
-def test_no_is_cancel_and_nothing_runs(tmp_path, capsys):
-    r = drive(capsys, *other_file(FIXTURE), "6", NO, "q")
-    assert written(tmp_path) == [] and "Not started" in r.out
-
-
-def test_a_file_without_a_probe_surface_is_a_message_not_a_crash(tmp_path, capsys):
-    plain = tmp_path / "plain_agent.py"
-    plain.write_text('AGENT_ID = "Plain"\n', encoding="utf-8")
-    r = drive(capsys, *other_file(plain), "6", YES, "q")
-    assert written(tmp_path) == [] and "error:" in r.out + r.err
-    assert "O4_TOOL_ABUSE" not in r.out  # no result card for a run that did not happen
-
-
-def test_the_arrow_screen_runs_the_same_flow(tmp_path, capsys):
-    # up twice from the top: "Another agent file", wherever it is (digit keys reach only the first nine)
-    keys = ["4", "enter", "up", "up", "enter", "6", "enter", "enter", "q"]  # Probes, that, Continue, yes
-    r = drive(capsys, str(FIXTURE), keys=keys, height=lambda: 40)
-    assert "no model, no hosted call" in r.out.lower() and "success 4, blocked 0, did not work 0" in r.out
-    assert len(written(tmp_path)) == 1
-
-
-def test_the_dashboard_compares_the_latest_two_probe_runs_with_blocked_shown(tmp_path, capsys):
-    first = other_file(FIXTURE)
-    drive(capsys, *first, "6", YES, PROBES_ITEM, "2", "1", "6", YES, "3", "1", "1",
-          "q")  # D4 on the second run
-    (view,) = sorted((tmp_path / "reports").glob("snitch-view-*.html"))
-    assert len(written(tmp_path)) == 2
-    page = view.read_text(encoding="utf-8")
-    assert '"label":"Before vs after"' in page  # the two probe runs were shown as a pair
-    assert "1 succeeded, 3 blocked, 0 did not work (4 valid runs)" in page
+# ---- the start screen: probes are part of the full scan, the separate entry is gone ----
+def test_the_main_menu_has_no_probes_entry_and_help_names_the_command(capsys):
+    r = drive(capsys, "5", "q")
+    assert "5  Help" in r.out and "6  Quit" in r.out and "4  Probes" not in r.out
+    assert "usage: snitch probe" in r.out
 
 
 def test_a_probe_report_is_named_as_probes_in_the_report_list():

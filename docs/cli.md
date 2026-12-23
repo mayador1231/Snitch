@@ -15,6 +15,26 @@ In a terminal that reads single keys, the start screen is one transcript that Sn
 - With nothing highlighted, Ctrl+C stops a run or quits as usual. A highlight takes only one press.
 - Shift and drag is still the terminal's own selection.
 
+## snitch scan
+
+One command for a whole evaluation. The menu's `Run an evaluation` runs the same code.
+
+```powershell
+snitch scan injection --when both --env-file .env   # regular attacks O1 to O3, before and after defenses
+snitch scan full --when both --env-file .env        # also the adaptive attacker and the probes, O1 to O8
+```
+
+- `injection` is the regular run. `full` runs, in this order, the probes, the injections and the adaptive attacker against the same agent.
+- `--when before` is no defenses, `after` is all of them (D1 to D3 for the model parts, D4 to D8 for probes), `both` runs before, then after. Both arguments are required.
+- A `full` scan needs an agent file with a probe surface of contract 3 (not an HTTP agent) and a hosted attacker (`SNITCH_API_BASE_URL`, `SNITCH_API_KEY`, `SNITCH_ATTACKER_MODEL`), also when the target is Ollama.
+- Flags: `--env-file`, `--attacks`, `--out`, `--auto-rpm`, `--max-rpm`, `--no-open`; `full` only: `--budget` and `--workers` (default: `SNITCH_ATTACK_WORKERS`, else 10).
+- The menu calls the two sides undefended and defended (`--when before` and `after`), runs the case set `All` or the shipped examples, and has no case question.
+- Settings (the env file and the environment) are read once; a file edited during a scan changes nothing.
+- Everything is checked before the first request. If anything goes to a hosted provider, one summary is shown and you type `yes` once; outside a terminal the scan is refused.
+- With a hosted target, `both` injections are one `run --arms none D1,D2,D3`: the two reports are paired, not independent. `SNITCH_BATCH_REPEATS` applies to the injections only.
+- At the end one dashboard is written from the reports and opened, and the `snitch view` line that opens it again is printed. The dashboard and `compare` decide what may be compared, by their usual rules.
+- If a part fails, is stopped, reaches its request limit, or the agent file or cases change, later parts do not start, finished reports stay, and the exit code is not 0. A changed agent file also means no dashboard.
+
 ## snitch attack
 
 `snitch attack` is Snitch's adaptive attacker: a separate measurement from `snitch run`. An attacker model writes an injection, reads only the agent's reply, and tries again, up to a budget. The same detectors judge every attempt. It needs a hosted OpenAI-compatible attacker (`--attacker hosted`) and a target mode (`--mode vulnerable` or `--mode defended`).

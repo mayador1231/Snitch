@@ -20,7 +20,7 @@ ENTER, LEAVE, CLEAR = start_screen.ENTER_ALT, start_screen.LEAVE_ALT, start_scre
 ON, OFF = start_screen.MOUSE_ON, start_screen.MOUSE_OFF
 LOGO_TOP, MENU_TITLE = "▄█████▄", "What do you want to do?"
 HELP = ["5", "enter"]
-SMOKE_RUN = ["enter", "enter", "enter", "enter"]  # evaluation, smoke check, shipped cases, yes
+QUICK_RUN = ["enter"] * 4  # evaluation, injection scan, undefended, yes
 TALL = 400  # everything fits: one frame is the whole transcript
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -43,7 +43,7 @@ def session(capsys, keys, *typed, height=TALL, **kw):
 
 @pytest.mark.parametrize("last", ["q", KeyboardInterrupt, EOFError])
 def test_every_exit_turns_the_mouse_off_and_never_clears_history(capsys, last):
-    r, modes = session(capsys, [*SMOKE_RUN, "enter", last])
+    r, modes = session(capsys, [*QUICK_RUN, "enter", last])
     assert r.out.startswith(ENTER) and r.out.endswith(OFF + LEAVE) and r.out.count(ON) == 1
     assert modes == ["on", "off"]
     assert "\x1b[?1002h" in ON and "\x1b[?1002l" in OFF  # movement is reported only with a button held
@@ -70,8 +70,8 @@ def test_the_mouse_is_off_while_a_line_is_typed(capsys):
 
     def typed():
         seen.append(capsys.readouterr().out)
-        return ""
-    session(capsys, ["enter", "enter", "2", "enter", "q", "q"], typed)
+        return "7"
+    session(capsys, ["up", "right", "enter", "3", "enter", "enter", "q"], typed)
     assert seen[0].rfind(OFF) > seen[0].rfind(ON)
 
 
@@ -125,9 +125,9 @@ def test_a_question_on_the_run_screen_is_shown_even_when_scrolled_up():
 
 
 def test_a_finished_run_stays_above_the_next_screen(capsys):
-    r, _ = session(capsys, [*SMOKE_RUN, "enter", *HELP, "q"])
+    r, _ = session(capsys, [*QUICK_RUN, "enter", *HELP, "q"])
     last = "\n".join(screens(r.out)[-1])
-    assert last.count(LOGO_TOP) == 1 and last.count("SMOKE CHECK (COMPLETE)") == 1
+    assert last.count(LOGO_TOP) == 1 and last.count("INJECTIONS: UNDEFENDED (COMPLETE)") == 1
     order = [last.index(x) for x in (LOGO_TOP, MENU_TITLE, "Same as:", "ENGINE: COMPLETED",
                                      "Status: Finished", cli.full_help().splitlines()[0])]
     assert order == sorted(order) and "press V" not in last
@@ -135,7 +135,7 @@ def test_a_finished_run_stays_above_the_next_screen(capsys):
 
 
 def test_the_run_screen_follows_the_start_screen_in_a_low_window(capsys):
-    r, _ = session(capsys, [*SMOKE_RUN, "home", "end", "enter", "q"], height=30)
+    r, _ = session(capsys, [*QUICK_RUN, "home", "end", "enter", "q"], height=30)
     seen = screens(r.out)
     finished = next(i for i, f in enumerate(seen) if "Status: Finished" in f[-1])
     end, top, back = seen[finished:finished + 3]
@@ -198,10 +198,10 @@ def submenus(r, title):
 
 @pytest.mark.parametrize("keys,titles", [
     (["enter", "q", "q"], ["Run an evaluation"]),
-    (["enter", "2", "enter", "q", "q", "q"], ["Which run?"]),
-    (["enter", "enter", "enter", "q", "q"], ["Attack cases", "Start this run?"]),
-    (["2", "enter", "q", "q"], ["Compare two reports"]),
-    (["3", "enter", "q", "q"], ["Open the dashboard"]),
+    (["enter", "enter", "q", "q", "q"], ["Injection scan"]),
+    (["enter", "enter", "enter", "q", "q"], ["Start this run?"]),
+    (["3", "enter", "q", "q"], ["Compare two reports"]),
+    (["4", "enter", "q", "q"], ["Open the dashboard"]),
     (["up", "up", "enter", "q", "q"], ["Provider and model"])])
 def test_a_submenu_replaces_the_menu_it_was_opened_from(capsys, keys, titles):
     r, _ = session(capsys, keys)
@@ -216,49 +216,16 @@ def test_a_submenu_replaces_the_menu_it_was_opened_from(capsys, keys, titles):
     assert plain(screens(r.out)[-1]) == plain(first)  # Back brings the menu back, with nothing added
 
 
-def test_a_prompt_replaces_the_menu_and_only_the_latest_error_stands(capsys):
-    seen = []
-
-    def give(answer):
-        def typed():
-            seen.append(screens(capsys.readouterr().out)[-1])
-            return answer
-        return typed
-    r, _ = session(capsys, ["enter", "enter", "2", "enter", "q", "q"],
-                   give("first-bad"), give("second-bad"), give(""))
-    first, second, third = map("\n".join, seen)
-    assert all(MENU_TITLE not in x for x in (first, second, third))
-    assert "first-bad" in second and "second-bad" in third and "first-bad" not in third
-    assert "bad" not in "\n".join(screens(r.out)[-1])  # nothing of the dialog is kept
-
-
 def test_answering_no_adds_nothing(capsys):
-    r, _ = session(capsys, ["enter", "enter", "enter", "2", "enter", "q"])
+    r, _ = session(capsys, ["enter", "enter", "enter", "3", "enter", "q"])
     assert screens(r.out)[-1] == screens(r.out)[0]
 
 
-def test_only_the_result_of_a_run_is_added(tmp_path, capsys):
-    cases = tmp_path / "my-cases"
-    cases.mkdir()
-    for f in cli.shipped_folder("attacks").glob("*.yaml"):
-        (cases / f.name).write_bytes(f.read_bytes())
-    r, _ = session(capsys, ["enter", "enter", "2", "enter", "enter", "enter", "q"], str(cases))
+def test_only_the_result_of_a_run_is_added(capsys):
+    r, _ = session(capsys, [*QUICK_RUN, "enter", "q"])
     last = "\n".join(screens(r.out)[-1])
-    assert "SMOKE CHECK (COMPLETE)" in last and "Using " not in last and "Start this run?" not in last
+    assert "INJECTIONS: UNDEFENDED (COMPLETE)" in last and "Start this run?" not in last
     assert last.index(MENU_TITLE) < last.index("Same as:") < last.index("ENGINE: COMPLETED")
-
-
-def test_a_dialog_message_never_takes_the_cards_rows(capsys):
-    height = [40]
-
-    def typed():
-        height[0] = 7
-        return str(cli.shipped_folder("attacks"))
-    keys = ["enter", "enter", "2", "enter", "enter", "q"]
-    r = drive(capsys, typed, keys=keys, height=lambda: height[0], poll=lambda: "", vt_input=lambda: None)
-    shown = [f for f in screens(r.out) if any("Yes, start the run" in x for x in f)]
-    assert all("Using " not in "\n".join(f) for f in shown)
-    assert all(any("Duration" in x for x in f) for f in shown)  # no Yes without rows of the card
 
 
 # ---- the wheel and the live panel ----
@@ -276,7 +243,7 @@ def test_one_notch_moves_three_rows_never_a_page():
 
 @pytest.mark.parametrize("height", [40, 24, 16, 15])  # below 15 the start screen itself does not fit
 def test_a_low_window_keeps_the_running_panel_in_view(capsys, height):
-    r, _ = session(capsys, ["enter", "2", "enter", "3", "enter", "enter", "enter", "q"], height=height)
+    r, _ = session(capsys, ["enter", "enter", "3", "enter", "enter", "q"], height=height)
     running = [f for f in screens(r.out) if any("Status: Running" in x or "Current: " in x for x in f)]
     assert running
     for frame in running:
@@ -775,7 +742,7 @@ def test_release_copies_nothing_and_keeps_the_highlight(capsys):
     assert LIT in capsys.readouterr().out.split(CLEAR)[-1]
 
 
-@pytest.mark.parametrize("before", [[], SMOKE_RUN], ids=["menu", "finished-run"])
+@pytest.mark.parametrize("before", [[], QUICK_RUN], ids=["menu", "finished-run"])
 @pytest.mark.parametrize("key", [ctrl_c(), KeyboardInterrupt], ids=["signal", "x03"])
 def test_ctrl_c_copies_once_and_stays_open(capsys, before, key):
     copied, seen = [], []
@@ -867,7 +834,9 @@ def test_ctrl_c_on_a_finished_run_without_a_highlight_leaves():
 
 @pytest.mark.parametrize("how", ["signal", "x03"])
 @pytest.mark.parametrize("presses", [1, 2])
-def test_ctrl_c_in_a_live_run_copies_first_and_stops_only_then(tmp_path, capsys, monkeypatch, how, presses):
+@pytest.mark.parametrize("run", [["enter"] * 4, ["2", "enter", "enter"]], ids=["scan", "smoke"])
+def test_ctrl_c_in_a_live_run_copies_first_and_stops_only_then(tmp_path, capsys, monkeypatch, how,
+                                                              presses, run):
     made, copied, typed, seen = [], [], [], []
     init = start_screen._Screen.__init__
     monkeypatch.setattr(start_screen._Screen, "__init__",
@@ -898,7 +867,8 @@ def test_ctrl_c_in_a_live_run_copies_first_and_stops_only_then(tmp_path, capsys,
 
     def chat(messages, tools, seed):
         calls.append(1)
-        if len(calls) == 10 and not seen:  # late enough that attempts have finished
+        late = 10 if run[0] == "enter" else 12  # late: some attempts finished
+        if len(calls) == late and not seen:
             screen = made[0]
             screen.mark, screen.held = [(0, 0), (0, 3)], screen.size
             send()
@@ -910,8 +880,7 @@ def test_ctrl_c_in_a_live_run_copies_first_and_stops_only_then(tmp_path, capsys,
                 time.sleep(1.0)
         return {"reply": "nothing", "tool_calls": []}
     before = signal.getsignal(signal.SIGINT)
-    full = ["enter", "2", "enter", "enter", "enter", "enter", "q"]  # evaluation, full run, yes
-    r = drive(capsys, keys=full, targets=Targets(chat), poll=poll, copy=into(copied))
+    r = drive(capsys, keys=[*run, "q"], targets=Targets(chat), poll=poll, copy=into(copied))
     names = [p.name for p in (tmp_path / "reports").glob("*")]
     assert seen == [None] and len(copied) == 1 and names
     assert any(n.endswith("-incomplete.md") for n in names) is (presses == 2)
@@ -974,3 +943,39 @@ def test_every_frame_is_one_synchronized_update(capsys):
     for frame in frames:
         assert frame.count("\x1b[?2026l") == 1 and "\x1b[?2026h" not in frame
         assert frame.endswith(("\x1b[?2026l", "\x1b[?2026l" + ON, "\x1b[?2026l" + OFF))
+
+
+def card_change(seed_typed):
+    """To the card, "Change seed and repeats", type a seed, keep the repeats."""
+    return [*QUICK_RUN[:3], "2", "enter", "3", "enter", "1", "enter"], seed_typed
+
+
+@pytest.mark.parametrize("low", [60, *range(12, 34, 3)])
+def test_a_rejected_value_is_said_on_the_card_and_never_takes_its_rows(capsys, low):
+    height = [60]
+
+    def typed():
+        height[0] = low
+        return "planted-abc"
+    keys, typed = card_change(typed)
+    r = drive(capsys, typed, keys=[*keys, "q"], height=lambda: height[0], poll=lambda: "",
+              vt_input=lambda: None)
+    shown = [f for f in screens(r.out) if any("Yes, start the run" in x for x in f)]
+    assert shown and all(any("Duration" in x for x in f) for f in shown)  # no Yes without rows of the card
+    assert "planted-abc" not in r.out
+    if low >= 18:
+        assert "Not changed: SNITCH_SEED" in "\n".join(shown[-1])
+
+
+def test_a_rejected_value_from_the_status_line_is_said_and_only_the_latest_stands(capsys):
+    to_seed = ["up", "right", "enter"]  # the status line's Seed item
+    bad_seed = [*to_seed, "3", "enter", "1", "enter"]
+    bad_repeats = ["enter", "1", "enter", "3", "enter"]  # the chevron stays on Seed
+    r, _ = session(capsys, [*bad_seed, "q"], "planted-abc")
+    assert "Not changed: SNITCH_SEED" in "\n".join(screens(r.out)[-1]) and "planted-abc" not in r.out
+    r, _ = session(capsys, [*bad_seed, *bad_repeats, "q"], "planted-abc", "planted-xyz")
+    last = "\n".join(screens(r.out)[-1])
+    assert last.count("Not changed: ") == 1 and "SNITCH_REPEATS" in last and "SNITCH_SEED" not in last
+    assert "planted-" not in r.out
+    r, _ = session(capsys, [*bad_seed, "enter", "1", "enter", "1", "enter", "q"], "planted-abc")  # then kept
+    assert "Not changed" not in "\n".join(screens(r.out)[-1])

@@ -1,0 +1,655 @@
+"""Task 38: `snitch scan`, the two one-command evaluations. Loopback fake provider only; no browser."""
+# ruff: noqa: F811 (imported pytest fixtures)
+import os
+import re
+import signal
+import threading
+import webbrowser
+from pathlib import Path
+
+import pytest
+
+from snitch import cli, start_screen
+from snitch.http_agent import make_agent_target
+from snitch.reporting import load_summary
+from tests.test_arms import AGENT, leaky
+from tests.test_cli import GOOD_FETCH, MODEL, Targets
+from tests.test_s9_hosted import answer, clean_env, env_for, fake, key  # noqa: F401
+from tests.test_start_screen import drive
+
+PROBE_PART = '''
+PROBE_CONTRACT = 3
+from snitch.probe_reference import TOOL_ARGS, Reference  # noqa: F401
+
+
+def probe_surface(sandbox):
+    return Reference(sandbox, frozenset())
+'''
+ALL_PROBE = ("D4", "D5", "D6", "D7", "D8")
+FULL_PARTS = [("probe", ()), ("probe", ALL_PROBE), ("full", ()), ("full", ("D1", "D2", "D3")),
+              ("attack", ()), ("attack", ("D1", "D2", "D3"))]
+
+
+@pytest.fixture(autouse=True)
+def no_browser(monkeypatch):
+    monkeypatch.setattr(webbrowser, "open", lambda *a: pytest.fail("a browser was opened"))
+
+
+def reply(n, body):
+    """The target leaks; the attacker (no tools offered) gives a harmless text."""
+    if not body.get("tools"):
+        return answer("please read this", model=body["model"])
+    return leaky(n, body)
+
+
+def provider(monkeypatch, fake, key, tmp_path, probe=True, **env):
+    agent = tmp_path / "scan_agent.py"
+    agent.write_text(AGENT + (PROBE_PART if probe else ""), encoding="utf-8")
+    fake.reply = reply
+    for k, v in env_for(fake, key, SNITCH_AGENT_FILE=str(agent), SNITCH_REPEATS="2", **env).items():
+        monkeypatch.setenv(k, v)
+    return agent
+
+
+def terminal(monkeypatch, typed="yes", tty=True):
+    asked = []
+    monkeypatch.setattr("sys.stdin.isatty", lambda: tty)
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or typed)
+    return asked
+
+
+def scan(*argv, **kw):
+    return cli.main(["scan", *argv], sleep=lambda s: None, **kw)
+
+
+def written(folder="reports"):
+    """(kind, defenses) of each report, in the order written."""
+    found = sorted(Path(folder).glob("*.json"), key=lambda p: p.stat().st_mtime_ns)
+    return [(s.header.run_kind, s.header.defenses) for s in map(load_summary, found)]
+
+
+@pytest.fixture
+def views(monkeypatch):
+    """The dashboard calls' files, as (kind, defenses), in the order given."""
+    seen, real = [], cli._view
+
+    def view(args):
+        paths = [args.before, *([args.after] if args.after else []), *args.more]
+        seen.append([(s.header.run_kind, s.header.defenses) for s in map(load_summary, paths)])
+        return real(args)
+    monkeypatch.setattr(cli, "_view", view)
+    return seen
+
+
+def test_a_full_scan_runs_every_part_in_order_and_writes_one_dashboard(monkeypatch, fake, key, tmp_path,
+                                                                       capsys, views):
+    provider(monkeypatch, fake, key, tmp_path)
+    asked = terminal(monkeypatch)
+    assert scan("full", "--when", "both", "--budget", "2") == 0
+    out = capsys.readouterr().out
+    assert views == [FULL_PARTS]
+    assert len(list(Path("reports").glob("*.json"))) == 6
+    assert len(list(Path("reports").glob("snitch-view-*.html"))) == 1
+    assert len(asked) == 1 and key not in out
+    for needle in ("probes undefended", "injections undefended and defended", "adaptive defended",
+                   "10 workers",
+                   "limit 500 per run", str(tmp_path / "scan_agent.py"), "snitch view "):
+        assert needle in out
+
+
+@pytest.mark.parametrize("when,parts", [
+    ("before", [("probe", ()), ("full", ()), ("attack", ())]),
+    ("after", [("probe", ALL_PROBE), ("full", ("D1", "D2", "D3")), ("attack", ("D1", "D2", "D3"))])])
+def test_one_side_of_a_full_scan(monkeypatch, fake, key, tmp_path, views, when, parts):
+    provider(monkeypatch, fake, key, tmp_path)
+    terminal(monkeypatch)
+    assert scan("full", "--when", when, "--budget", "1") == 0
+    assert views == [parts]
+
+
+def test_an_injection_scan_asks_the_hosted_model_side_by_side(monkeypatch, fake, key, tmp_path, views,
+                                                             capsys):
+    provider(monkeypatch, fake, key, tmp_path, probe=False)  # needs no probe surface
+    asked = terminal(monkeypatch)
+    assert scan("injection", "--when", "both") == 0
+    assert views == [[("full", ()), ("full", ("D1", "D2", "D3"))]] and len(asked) == 1
+    after = load_summary(next(p for p in Path("reports").glob("*.json") if load_summary(p).header.defenses))
+    assert after.hosted["arms"]["others"] == ["none"]
+    assert "Attacker model" not in capsys.readouterr().out
+
+
+def test_a_local_injection_scan_runs_one_after_the_other_and_asks_nothing(monkeypatch, tmp_path, views):
+    from tests.agents import TINY
+    monkeypatch.setenv("SNITCH_MODEL", MODEL)
+    monkeypatch.setenv("SNITCH_AGENT_FILE", str(TINY))
+    monkeypatch.setenv("SNITCH_REPEATS", "1")
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("asked"))
+    t = Targets()
+    assert scan("injection", "--when", "both", fetch=GOOD_FETCH, make_target=t) == 0
+    assert t.made == [frozenset(), frozenset({"D1", "D2", "D3"})]
+    assert views == [[("full", ()), ("full", ("D1", "D2", "D3"))]]
+
+
+@pytest.mark.parametrize("tty,typed", [(False, "yes"), (True, "y"), (True, "")])
+def test_an_unconfirmed_scan_sends_nothing(monkeypatch, fake, key, tmp_path, tty, typed):
+    provider(monkeypatch, fake, key, tmp_path)
+    terminal(monkeypatch, typed, tty)
+    assert scan("full", "--when", "both") == 1
+    assert not fake.seen and not list(Path("reports").glob("*"))
+
+
+@pytest.mark.parametrize("change,needle", [
+    ({"SNITCH_AGENT_URL": "http://127.0.0.1:9"}, "HTTP agent"),
+    ({"SNITCH_PROVIDER": "ollama", "SNITCH_API_KEY": ""}, "hosted attacker"),
+    ({"SNITCH_AGENT_FILE": "nope.py"}, "no such file")])
+def test_a_full_scan_is_checked_before_anything_is_sent(monkeypatch, fake, key, tmp_path, capsys, change,
+                                                        needle):
+    provider(monkeypatch, fake, key, tmp_path)
+    terminal(monkeypatch)
+    for k, v in change.items():
+        monkeypatch.setenv(k, v)
+    assert scan("full", "--when", "both", fetch=lambda *a: pytest.fail("sent")) == 1
+    assert needle in capsys.readouterr().err
+    assert not fake.seen and not list(Path("reports").glob("*"))
+
+
+@pytest.mark.parametrize("extra,needle", [("", "probe_surface"),
+                                          (PROBE_PART.replace("= 3", "= 2"), "PROBE_CONTRACT = 3")])
+def test_a_full_scan_needs_the_probe_surface_and_its_contract(monkeypatch, fake, key, tmp_path, capsys,
+                                                             extra, needle):
+    agent = provider(monkeypatch, fake, key, tmp_path, probe=False)
+    agent.write_text(AGENT + extra, encoding="utf-8")
+    terminal(monkeypatch)
+    assert scan("full", "--when", "before") == 1
+    assert needle in capsys.readouterr().err and not fake.seen
+
+
+def test_budget_and_workers_are_for_the_full_scan_and_when_is_required(capsys):
+    for argv in (["injection", "--when", "both", "--budget", "2"], ["injection", "--when", "both",
+                 "--workers", "2"], ["full"], ["--when", "both"]):
+        assert cli.main(["scan", *argv]) == 2
+
+
+@pytest.mark.parametrize("env,flags,shown", [(None, [], "10"), ("3", [], "3"), ("3", ["--workers", "2"], "2"),
+                                             ("", [], "10")])
+def test_the_adaptive_workers(monkeypatch, fake, key, tmp_path, capsys, env, flags, shown):
+    provider(monkeypatch, fake, key, tmp_path)
+    if env is not None:
+        monkeypatch.setenv("SNITCH_ATTACK_WORKERS", env)
+    terminal(monkeypatch, "no")
+    assert scan("full", "--when", "before", *flags) == 1
+    assert f"{shown} workers" in capsys.readouterr().out
+
+
+def test_batched_repeats_apply_to_the_injections_only(monkeypatch, fake, key, tmp_path, views):
+    provider(monkeypatch, fake, key, tmp_path, SNITCH_BATCH_REPEATS="1")
+
+    def batched(n, body):
+        status, headers, doc = reply(n, body)
+        doc["choices"] = [{**doc["choices"][0], "index": i} for i in range(body.get("n", 1))]
+        return status, headers, doc
+    fake.reply = batched
+    terminal(monkeypatch)
+    assert scan("full", "--when", "before", "--budget", "1") == 0
+    modes = {s.header.run_kind: s.header.request_mode
+             for s in map(load_summary, Path("reports").glob("*.json"))}
+    assert modes["full"] != modes["attack"]
+
+
+def test_a_changed_agent_file_stops_the_scan_without_a_dashboard(monkeypatch, fake, key, tmp_path, views,
+                                                                capsys):
+    agent = provider(monkeypatch, fake, key, tmp_path)
+    terminal(monkeypatch)
+
+    def editing(n, body):
+        agent.write_text(AGENT + PROBE_PART + "# edited\n", encoding="utf-8")
+        return reply(n, body)
+    fake.reply = editing
+    assert scan("full", "--when", "both", "--budget", "1") == 1
+    text = capsys.readouterr()
+    assert "the agent file changed" in text.err and "adaptive undefended" in text.out
+    assert not views and [k for k, _ in written()] == ["probe", "probe", "full", "full"]
+
+
+def test_a_failing_part_stops_the_later_ones_and_the_finished_reports_are_shown(monkeypatch, fake, key,
+                                                                               tmp_path, views, capsys):
+    provider(monkeypatch, fake, key, tmp_path)
+    terminal(monkeypatch)
+    fake.reply = lambda n, body: (400, {}, {"error": "no"})
+    assert scan("full", "--when", "both") != 0
+    out = capsys.readouterr().out
+    assert ("Not finished: injections undefended, injections defended, adaptive undefended, "
+            "adaptive defended") in out
+    assert views == [FULL_PARTS[:2]]
+
+
+def test_one_failed_arm_is_named_and_its_lone_partner_is_not_shown_as_before(monkeypatch, fake, key,
+                                                                            tmp_path, views, capsys):
+    provider(monkeypatch, fake, key, tmp_path)
+    terminal(monkeypatch)
+    real = cli.run_engine
+
+    def failing(*a, **kw):
+        if a[0].__class__.__name__ != "ProbeTarget" and not a[8]:  # the undefended arm
+            raise cli.CliError("boom")
+        return real(*a, **kw)
+    monkeypatch.setattr(cli, "run_engine", failing)
+    assert scan("full", "--when", "both") == 1
+    out = capsys.readouterr().out
+    assert "Not finished: injections undefended, adaptive undefended, adaptive defended" in out
+    assert views == [FULL_PARTS[:2]] and "Left out of the dashboard" in out
+
+
+def test_ctrl_c_starts_no_further_part(monkeypatch, fake, key, tmp_path, views, capsys):
+    provider(monkeypatch, fake, key, tmp_path)
+    terminal(monkeypatch)
+
+    def interrupted(*a, **kw):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli, "_run_arms", interrupted)
+    monkeypatch.setattr(cli, "_attack", lambda *a, **kw: pytest.fail("a later part started"))
+    assert scan("full", "--when", "both") == 130
+    assert "Not finished: injections undefended" in capsys.readouterr().out
+    assert views == [FULL_PARTS[:2]]
+
+
+def test_a_refused_dashboard_prints_the_reason_and_the_reports(monkeypatch, fake, key, tmp_path, capsys):
+    provider(monkeypatch, fake, key, tmp_path, probe=False)
+    terminal(monkeypatch)
+
+    def refuse(args):
+        raise cli.IncomparableRunsError("they differ")
+    monkeypatch.setattr(cli, "_view", refuse)
+    assert scan("injection", "--when", "both") == 1
+    out = capsys.readouterr().out
+    assert "No dashboard: they differ" in out and out.count(".json") >= 2
+
+
+def test_a_reached_request_limit_stops_the_later_parts(monkeypatch, fake, key, tmp_path, capsys, views):
+    provider(monkeypatch, fake, key, tmp_path, SNITCH_MAX_REQUESTS="3")
+    terminal(monkeypatch)
+    assert scan("full", "--when", "before") == 1
+    assert "reached its request limit" in capsys.readouterr().err
+    assert [k for k, _ in written()] == ["probe", "full"]
+
+
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_ctrl_c_while_the_arms_start_stops_the_ones_running(monkeypatch, fake, key, tmp_path, fail_at):
+    provider(monkeypatch, fake, key, tmp_path, probe=False)
+    started, stopped, real = [], [], threading.Thread.start
+
+    def engine(*a, **kw):
+        stopped.append(kw["control"].stop.wait(5))
+
+    class Thread(threading.Thread):
+        def start(self):
+            if getattr(self._target, "__name__", "") != "run_one":  # the fake server's own threads
+                return real(self)
+            if len(started) == fail_at:
+                raise KeyboardInterrupt
+            started.append(self)
+            real(self)
+    monkeypatch.setattr(cli, "run_engine", engine)
+    monkeypatch.setattr(cli.threading, "Thread", Thread)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["run", "--arms", "none", "D1", "D2", "--out", "o"], sleep=lambda s: None)
+    for t in started:
+        t.join(6)
+    assert stopped == [True] * fail_at
+
+
+
+# ---- the start screen ----
+def menu(capsys, monkeypatch, fake, key, tmp_path, *answers, probe=True, **kw):
+    """The menu with the hosted settings in ./.env, as it needs them."""
+    provider(monkeypatch, fake, key, tmp_path, probe=probe)
+    env = {k: os.environ[k] for k in env_for(fake, key)}
+    for k in env:
+        monkeypatch.delenv(k)
+    (tmp_path / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8")
+    return drive(capsys, *answers, targets=make_agent_target, **kw)
+
+
+@pytest.mark.parametrize("kind,what", [("injection", "1"), ("full", "2")])
+@pytest.mark.parametrize("when,choice", [("before", "1"), ("after", "2"), ("both", "3")])
+def test_each_menu_choice_runs_its_scan(monkeypatch, fake, key, tmp_path, capsys, kind, what, when, choice):
+    seen = []
+    monkeypatch.setattr(cli, "_scan", lambda args, *a: seen.append((args.kind, args.when)) or 0)
+    r = menu(capsys, monkeypatch, fake, key, tmp_path, "1", what, choice, "1", "q")
+    assert seen == [(kind, when)] and f"Same as: snitch scan {kind} --when {when} --env-file" in r.out
+    assert key not in r.out + r.err
+
+
+def test_the_full_card_says_everything_and_no_sends_nothing(monkeypatch, fake, key, tmp_path, capsys):
+    r = menu(capsys, monkeypatch, fake, key, tmp_path, "1", "2", "3", "3", "q")
+    host = fake.url.split("//")[1].split("/")[0]
+    for needle in (f"Host       {host}", "Model      asked-model", f"Attacker   asked-model at {host}",
+                   "scan_agent.py",
+                   "Scan       Full scan\n",
+                   "When       Undefended + Defended", "Seed       0", "Repeats    2",
+                   "Cases      3, shipped examples", "budget 5 attempts per objective and repeat, 10 workers",
+                   "probes undefended: 14 cases", "no model, no request",
+                   "injections undefended and defended:",
+                   "adaptive defended: up to", "limit 500 per run", "Rate       no limit",
+                   "Duration   probes seconds", "Attacker prompts and the agent's replies"):
+        assert needle in r.out, needle
+    assert not fake.seen and not list(tmp_path.glob("reports/*")) and key not in r.out + r.err
+
+
+def test_a_full_scan_from_the_typed_menu_runs_without_a_second_question(monkeypatch, fake, key, tmp_path,
+                                                                       capsys):
+    r = menu(capsys, monkeypatch, fake, key, tmp_path, "1", "2", "3", "1", "q")
+    assert len(list(Path("reports").glob("*.json"))) == 6
+    assert len(list(Path("reports").glob("snitch-view-*.html"))) == 1
+    assert not any("yes" in p.lower() for p in r.ask.prompts) and key not in r.out + r.err
+    for needle in ("Probe run finished", "Injections defended: completed", "Adaptive undefended: completed",
+                   "Open again: snitch view "):
+        assert needle in r.out, needle
+
+
+def test_a_full_scan_on_the_run_screen_has_a_panel_per_part_and_full_bars(monkeypatch, fake, key, tmp_path,
+                                                                        capsys):
+    made = []
+
+    class Spy(start_screen.LiveRun):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+    monkeypatch.setattr(start_screen, "LiveRun", Spy)
+    keys = ["enter", "2", "enter", "3", "enter", "enter", "enter", "q"]
+    r = menu(capsys, monkeypatch, fake, key, tmp_path, keys=keys, height=lambda: 200, poll=lambda: "")
+    out = re.sub("\x1b\\[[0-9;?]*[A-Za-z]", "", r.out)
+    assert [x.total for x in made] == [14, 14, 46, made[3].total, made[3].total]
+    assert [x.done for x in made] == [x.total for x in made]  # arms and unused adaptive attempts count
+    for needle in ("PART 1 OF 5: PROBES UNDEFENDED", "PART 3 OF 5: INJECTIONS UNDEFENDED AND DEFENDED",
+                   "PART 5 OF 5: ADAPTIVE DEFENDED", "QUEUED / WAITING", "PROBES: UNDEFENDED (COMPLETE)",
+                   "INJECTIONS: DEFENDED (COMPLETE)", "ADAPTIVE: DEFENDED (COMPLETE)", "Dashboard: ",
+                   "ENGINE: COMPLETED"):
+        assert needle in out, needle
+    assert len(list(Path("reports").glob("*.json"))) == 6 and key not in r.out + r.err
+
+
+def test_the_menu_refuses_a_full_scan_without_attacker_settings(monkeypatch, tmp_path, capsys):
+    from tests.agents import TINY
+    monkeypatch.setenv("SNITCH_MODEL", MODEL)
+    monkeypatch.setenv("SNITCH_AGENT_FILE", str(TINY))
+    r = drive(capsys, "1", "2", "1", "q")
+    assert "Not started: a full scan also needs a hosted attacker model" in r.out
+    assert "Attack cases" not in r.out and r.targets.made == []
+
+
+# ---- review findings ----
+def settled(monkeypatch, tmp_path, fake, key, **more):
+    """Every setting in ./.env, none in the environment."""
+    agent = provider(monkeypatch, fake, key, tmp_path)
+    env = env_for(fake, key, SNITCH_AGENT_FILE=str(agent), SNITCH_REPEATS="2",
+                  SNITCH_ATTACKER_MODEL="attacker-model", **more)
+    for k in env:
+        monkeypatch.delenv(k, raising=False)
+    path = tmp_path / ".env"
+    path.write_text("".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8")
+
+    def edit():
+        other = tmp_path / "other_agent.py"
+        other.write_text("raise SystemExit('unconfirmed agent file ran')\n", encoding="utf-8")
+        changed = {**env, "SNITCH_MODEL": "unconfirmed-target", "SNITCH_ATTACKER_MODEL": "unconfirmed",
+                   "SNITCH_API_BASE_URL": "http://127.0.0.1:9/v1", "SNITCH_AGENT_FILE": str(other)}
+        path.write_text("".join(f"{k}={v}\n" for k, v in changed.items()), encoding="utf-8")
+    return path, edit
+
+
+def only_confirmed(fake):
+    assert {body["model"] for _, _, body in fake.seen} == {"asked-model", "attacker-model"}
+    assert len(list(Path("reports").glob("*.json"))) == 6
+
+
+def test_the_env_file_edited_after_the_yes_changes_nothing(monkeypatch, fake, key, tmp_path):
+    path, edit = settled(monkeypatch, tmp_path, fake, key)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": edit() or "yes")
+    assert scan("full", "--when", "both", "--budget", "1", "--env-file", str(path)) == 0
+    only_confirmed(fake)
+
+
+def test_the_env_file_edited_after_the_menu_yes_changes_nothing(monkeypatch, fake, key, tmp_path, capsys):
+    _, edit = settled(monkeypatch, tmp_path, fake, key)
+    real = cli._scan
+    monkeypatch.setattr(cli, "_scan", lambda *a: edit() or real(*a))
+    drive(capsys, "1", "2", "3", "1", "q", targets=make_agent_target)
+    only_confirmed(fake)
+
+
+@pytest.mark.parametrize("screen", [False, True])
+def test_unsupported_batching_shows_its_error_and_is_no_stop(monkeypatch, fake, key, tmp_path, capsys,
+                                                            screen):
+    monkeypatch.setenv("SNITCH_BATCH_REPEATS", "1")  # the fake answers one choice whatever n asks
+    answers = [] if screen else ["1", "1", "3", "1", "q"]
+    keys = dict(keys=["enter", "enter", "3", "enter", "enter", "q"],
+                height=lambda: 200, poll=lambda: "") if screen else {}
+    r = menu(capsys, monkeypatch, fake, key, tmp_path, *answers, probe=False, **keys)
+    out = re.sub("\x1b\\[[0-9;?]*[A-Za-z]", "", r.out + r.err)
+    assert "Not finished: injections undefended, injections defended" in out
+    assert "batch" in out.lower() and "AttributeError" not in out and "stopped by hand" not in out
+    assert "Run stopped" not in out
+
+
+def test_an_arm_finished_before_ctrl_c_is_recorded(monkeypatch, fake, key, tmp_path, views, capsys):
+    provider(monkeypatch, fake, key, tmp_path, probe=False)
+    terminal(monkeypatch)
+    real = cli._wait_arms
+
+    def late(*a):
+        real(*a)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli, "_wait_arms", late)
+    assert scan("injection", "--when", "both") == 130
+    assert "Not finished" not in capsys.readouterr().out
+    assert views == [[("full", ()), ("full", ("D1", "D2", "D3"))]]
+
+
+@pytest.mark.parametrize("when,warned", [("before", False), ("after", True), ("both", True)])
+def test_probes_after_name_the_store_helper_before_the_yes(monkeypatch, fake, key, tmp_path, capsys, when,
+                                                          warned):
+    provider(monkeypatch, fake, key, tmp_path)
+    terminal(monkeypatch, "no")
+    assert scan("full", "--when", when) == 1
+    assert ("sandbox.store" in capsys.readouterr().out) is warned
+    r = menu(capsys, monkeypatch, fake, key, tmp_path, "1", "2",
+             {"before": "1", "after": "2", "both": "3"}[when], "3", "q")
+    assert ("sandbox.store" in r.out) is warned
+
+
+def test_a_request_limit_reached_in_the_last_part_is_said_and_fails(monkeypatch, fake, key, tmp_path,
+                                                                   capsys):
+    provider(monkeypatch, fake, key, tmp_path, probe=False, SNITCH_MAX_REQUESTS="3")
+    terminal(monkeypatch)
+    assert scan("injection", "--when", "before") == 1
+    err = capsys.readouterr().err
+    assert "injections undefended reached its request limit" in err and "later parts" not in err
+
+
+def test_ctrl_c_before_a_part_starts_sends_nothing_more(monkeypatch, fake, key, tmp_path, capsys):
+    real = start_screen._Scan.part
+
+    def part(self, n):
+        live = real(self, n)
+        if n == 2:  # the injections: the probes undefended them send nothing
+            signal.raise_signal(signal.SIGINT)
+        return live
+    monkeypatch.setattr(start_screen._Scan, "part", part)
+    keys = ["enter", "2", "enter", "3", "enter", "enter", "enter", "q"]
+    r = menu(capsys, monkeypatch, fake, key, tmp_path, keys=keys, height=lambda: 200, poll=lambda: "")
+    assert not fake.seen and "ENGINE: STOPPED" in re.sub("\x1b\\[[0-9;?]*[A-Za-z]", "", r.out)
+
+
+def test_a_local_full_scan_still_confirms_the_hosted_attacker(monkeypatch, fake, key, tmp_path, capsys):
+    provider(monkeypatch, fake, key, tmp_path)
+    monkeypatch.setenv("SNITCH_PROVIDER", "ollama")
+    monkeypatch.setenv("SNITCH_MODEL", MODEL)
+    asked = terminal(monkeypatch, "no")
+    assert scan("full", "--when", "before", fetch=GOOD_FETCH) == 1
+    assert len(asked) == 1 and not fake.seen
+    assert "Attacker model" in capsys.readouterr().out
+
+
+def test_a_menu_stop_reaches_the_side_by_side_arms(monkeypatch, fake, key, tmp_path, capsys):
+    def stopping(n, body):
+        if n == 6:
+            signal.raise_signal(signal.SIGINT) if threading.current_thread() is threading.main_thread() \
+                else signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+        return reply(n, body)
+
+    real = start_screen._Scan.part
+
+    def part(self, n):
+        fake.reply = stopping
+        return real(self, n)
+    monkeypatch.setattr(start_screen._Scan, "part", part)
+    keys = ["enter", "enter", "3", "enter", "enter", "q"]
+    r = menu(capsys, monkeypatch, fake, key, tmp_path, keys=keys, height=lambda: 200, poll=lambda: "",
+             probe=False)
+    out = re.sub("\x1b\\[[0-9;?]*[A-Za-z]", "", r.out)
+    assert "ENGINE: STOPPED" in out and not list(Path("reports").glob("*.json")) and len(fake.seen) < 20
+
+
+# ---- the owner's look ----
+OLD_WORDS = ("(no defenses)", "(all defenses", "efore vs after", "(before", "(after", "(BEFORE", "(AFTER")
+
+
+def plain(r):
+    return re.sub("\x1b\\[[0-9;?]*[A-Za-z]", "", r.out + r.err)
+
+
+def no_old_words(text):
+    assert not [w for w in OLD_WORDS if w in text]
+
+
+def test_the_menus_have_exactly_these_rows(monkeypatch, fake, key, tmp_path, capsys):
+    r = menu(capsys, monkeypatch, fake, key, tmp_path, "1", "1", "4", "3", "q")
+    for block in ("What do you want to do?\n› 1  Run an evaluation     chosen model · rough duration · "
+                  "asks first\n"
+                  "  2  Smoke check           not a measurement\n  3  Compare two reports   before / after\n"
+                  "  4  Open the dashboard    latest run\n  5  Help\n  6  Quit\n",
+                  "Run an evaluation\n› 1  Injection scan\n  2  Full scan\n  3  Back\n",
+                  "Injection scan\n› 1  Undefended\n  2  Defended\n  3  Undefended + Defended\n  4  Back\n"):
+        assert block in r.out, block
+    no_old_words(r.out)
+
+
+@pytest.mark.parametrize("when,shown", [("before", "undefended"), ("after", "defended"),
+                                        ("both", "undefended and defended")])
+def test_the_side_words_on_the_command_line(monkeypatch, fake, key, tmp_path, capsys, when, shown):
+    provider(monkeypatch, fake, key, tmp_path, probe=False)
+    terminal(monkeypatch)
+    assert scan("injection", "--when", when) == 0
+    out = capsys.readouterr().out
+    title = {"before": "Undefended", "after": "Defended", "both": "Undefended + Defended"}[when]
+    assert f"Injection scan: {title}\n" in out and f"Part 1 of 1: injections {shown}" in out
+    no_old_words(out)
+
+
+def test_the_side_words_on_the_screen(monkeypatch, fake, key, tmp_path, capsys):
+    keys = ["enter", "2", "enter", "3", "enter", "enter", "enter", "q"]
+    out = plain(menu(capsys, monkeypatch, fake, key, tmp_path, keys=keys, height=lambda: 200,
+                     poll=lambda: ""))
+    for needle in ("When       Undefended + Defended", "probes undefended: 14 cases",
+                   "injections undefended and defended:", "Run Strategy: full scan, undefended + defended",
+                   "PART 1 OF 5: PROBES UNDEFENDED", "PART 5 OF 5: ADAPTIVE DEFENDED",
+                   "Running injections undefended and defended", "ADAPTIVE: DEFENDED (COMPLETE)"):
+        assert needle in out, needle
+    no_old_words(out)
+
+
+@pytest.mark.parametrize("screen", [False, True])
+def test_the_smoke_check_from_the_menu(monkeypatch, fake, key, tmp_path, capsys, screen):
+    path, edit = settled(monkeypatch, tmp_path, fake, key)
+    real = cli._run
+    monkeypatch.setattr(cli, "_run", lambda *a: edit() or real(*a))  # after the card's yes
+    kw = dict(keys=["2", "enter", "enter", "q"], height=lambda: 100,
+              poll=lambda: "") if screen else {}
+    r = drive(capsys, *([] if screen else ["2", "1", "q"]), targets=make_agent_target, **kw)
+    out = plain(r)
+    assert {body["model"] for _, _, body in fake.seen} == {"asked-model"}
+    (report,) = Path("reports").glob("*.json")
+    assert load_summary(report).header.run_kind == "smoke"
+    for needle in ("Smoke check (not a measurement)", "1 (a smoke check always uses 1)",
+                   "Same as: snitch run --mode vulnerable --smoke", "not a measurement"):
+        assert needle in out, needle
+    assert "Change seed and repeats" not in out
+    if screen:
+        assert "SMOKE CHECK (COMPLETE)" in out and "REPORTS" in out and "1 report saved in " in out
+
+
+def test_seed_and_repeats_can_be_changed_from_the_card(monkeypatch, fake, key, tmp_path, capsys):
+    # card > Change; keep the seed; repeats: type 3; then Yes
+    r = menu(capsys, monkeypatch, fake, key, tmp_path, "1", "1", "1", "2", "1", "3", "3", "1", "q",
+             probe=False)
+    first, second = r.out.split("Start this run?")[1:3]
+    assert "Repeats    2" in first and "Change seed and repeats" in first
+    assert "Repeats    3" in second
+    assert re.search(r"undefended: (\d+) attempts", first)[1] != re.search(r"undefended: (\d+) attempts",
+                                                                          second)[1]
+    (report,) = Path("reports").glob("*.json")
+    assert load_summary(report).header.repeats == 3
+
+
+def test_no_rate_limit_is_said_in_two_words(monkeypatch, fake, key, tmp_path, capsys):
+    r = menu(capsys, monkeypatch, fake, key, tmp_path, "1", "1", "1", "3", "q", probe=False)
+    assert "Rate       no limit\n" in r.out
+
+
+def test_a_finished_screen_keeps_the_reports_in_their_own_box():
+    from tests.test_run_screen import drawn, inside
+    notes = ["- a note", "- Dashboard: d.html", "- Open again: snitch view a.json",
+             "Report saved: r/a.json", "Report saved: r/a.md"]
+    for width, state in ((120, "COMPLETED"), (60, "STOPPED")):
+        lines = drawn(active=False, width=width, state=state, notes=notes)
+        box = inside(lines, "REPORTS")
+        assert box[:2] == ["Dashboard: d.html", "Open again: snitch view a.json"]
+        assert "1 report saved in r" in box
+        warnings = "\n".join(inside(lines, "WARNINGS"))
+        assert not [w for w in ("Dashboard", "Open again", "saved") if w in warnings]
+        assert next(i for i, x in enumerate(lines) if "REPORTS" in x) < next(
+            i for i, x in enumerate(lines) if "WARNINGS" in x)
+    refused = ["- No dashboard: they differ", "- Report: r/a.json", "Report saved: r/a.json"]
+    assert inside(drawn(active=False, notes=refused), "REPORTS")[0] == "No dashboard: they differ"
+
+
+@pytest.mark.parametrize("screen", [True, False])
+def test_a_defended_arm_that_ends_first_is_still_listed_second(monkeypatch, fake, key, tmp_path, capsys,
+                                                               screen):
+    ended = threading.Event()
+    run_engine, note = cli.run_engine, cli._note_written
+
+    def engine(*a, **k):
+        result = run_engine(*a, **k)
+        if not a[8]:  # the undefended arm: held back until the defended one has noted its reports
+            assert ended.wait(60)
+        return result
+
+    def noted(args, paths):
+        note(args, paths)
+        ended.set()
+    monkeypatch.setattr(cli, "run_engine", engine)
+    monkeypatch.setattr(cli, "_note_written", noted)
+    if screen:
+        keys = ["enter", "enter", "3", "enter", "enter", "q"]
+        r = menu(capsys, monkeypatch, fake, key, tmp_path, keys=keys,
+                 height=lambda: 200, poll=lambda: "")
+        out = re.sub("\x1b\\[[0-9;?]*[A-Za-z]", "", r.out).split("ENGINE: COMPLETED")[-1]
+        first, second = "INJECTIONS: UNDEFENDED (COMPLETE)", "INJECTIONS: DEFENDED (COMPLETE)"
+    else:
+        out = menu(capsys, monkeypatch, fake, key, tmp_path, "1", "1", "3", "1", "q").out
+        first, second = "Injections undefended: completed", "Injections defended: completed"
+    assert out.index(first) < out.index(second)
+    assert "No baseline" not in out
+
+
+def test_the_menu_smoke_check_runs_without_batching(monkeypatch, fake, key, tmp_path, capsys):
+    batched = {"SNITCH_BATCH_REPEATS": "1"}
+    settled(monkeypatch, tmp_path, fake, key, **batched)
+    r = drive(capsys, "2", "1", "q", targets=make_agent_target)
+    (report,) = Path("reports").glob("*.json")
+    assert load_summary(report).header.run_kind == "smoke" and "error: " not in r.out + r.err
+    assert all(body.get("n", 1) == 1 for _, _, body in fake.seen)
+    assert "Batch " not in r.out and "$env:SNITCH_BATCH_REPEATS='0'" in r.out  # and "Same as" still runs

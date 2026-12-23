@@ -11,7 +11,7 @@ from snitch import cli, start_screen
 from snitch.reporting import load_summary
 from tests.test_cli import GOOD_FETCH, clean_env, reports
 from tests.test_start_screen import (
-    SMOKE,
+    QUICK,
     HTargets,
     Script,
     dotenv,
@@ -24,9 +24,9 @@ from tests.test_start_screen import (
 assert clean_env  # the autouse fixture: SNITCH_* cleared, model and agent set, cwd = tmp_path, no network
 
 # typed menus: run an evaluation, full run, which run, shipped cases
-FULL = ("1", "2")
-UNDEFENDED, DEFENDED, BOTH = (*FULL, "1", "1"), (*FULL, "2", "1"), (*FULL, "3", "1")
-YES, NO = "1", "2"
+FULL = ("1", "1")  # run an evaluation; injection scan
+UNDEFENDED, DEFENDED, BOTH = (*FULL, "1"), (*FULL, "2"), (*FULL, "3")
+YES, NO = "1", "3"
 
 
 def saved(folder):
@@ -43,12 +43,11 @@ def final_bar(out):
 
 
 # ---- the mode menu and the pair ----
-def test_the_modes_are_a_menu(capsys):
-    r = drive(capsys, *FULL, "5", "4", "q")
-    entries = ("Undefended", "Defended", "Undefended + Defended", "Choose defenses", "Back")
-    for needle in (f"{n}  {e}" for n, e in enumerate(entries, 1)):
-        assert needle in r.out, needle
-    assert not any("Mode (" in p for p in r.ask.prompts)
+def test_the_menu_offers_exactly_two_scans_and_three_whens(capsys):
+    r = drive(capsys, "1", "1", "4", "3", "q")  # injection scan, Back, Back
+    assert "Run an evaluation\n› 1  Injection scan\n  2  Full scan\n  3  Back\n" in r.out
+    assert "› 1  Undefended\n  2  Defended\n  3  Undefended + Defended\n  4  Back\n" in r.out
+    assert r.targets.made == [] and "Start this run?" not in r.out
 
 
 def test_both_runs_share_one_confirmation_and_the_same_settings(tmp_path, capsys):
@@ -59,16 +58,15 @@ def test_both_runs_share_one_confirmation_and_the_same_settings(tmp_path, capsys
     for name in ("seed", "repeats", "case_fingerprint", "attack_ids", "benign_ids"):
         assert getattr(first.header, name) == getattr(second.header, name), name
     assert r.out.count("Start this run?") == 1
-    n = int(re.search(r"Calls +(\d+) attempts \(2 runs of (\d+)\)", r.out)[2])
-    assert f"Calls      {2 * n} attempts (2 runs of {n})" in r.out
-    assert "Run 1 of 2: Undefended" in r.out and "Run 2 of 2: Defended" in r.out
+    assert "injections undefended: " in r.out and "injections defended: " in r.out
+    assert "Part 1 of 2: injections undefended" in r.out and "Part 2 of 2: injections defended" in r.out
 
 
 def test_a_failed_first_run_stops_the_second(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(cli.JsonReport, "on_complete", lambda self, s: (_ for _ in ()).throw(OSError("full")))
     r = drive(capsys, *BOTH, YES, "q")
     assert len(r.targets.made) == 1
-    assert "Second run not started: the first run did not complete." in r.out
+    assert "Not finished: injections undefended, injections defended" in r.out
 
 
 def test_a_stopped_first_run_stops_the_second(tmp_path, capsys):
@@ -78,27 +76,15 @@ def test_a_stopped_first_run_stops_the_second(tmp_path, capsys):
             raise KeyboardInterrupt
     r = drive(capsys, *BOTH, YES, "q", targets=Stopping())
     assert len(r.targets.made) == 1 and reports(tmp_path / "reports") == ([], [])
-    assert "Second run not started: the first run did not complete." in r.out
-
-
-def test_a_reached_request_limit_stops_the_second_and_says_why(tmp_path, capsys, monkeypatch, hosted):  # noqa: F811
-    monkeypatch.delenv("SNITCH_MODEL")
-    dotenv(tmp_path, **hosted_values(SNITCH_MAX_REQUESTS="5"))
-    fake = cli.HostedClient
-    monkeypatch.setattr(fake, "usage", lambda self: {
-        "requests_sent": 5, "request_cap": 5, "cap_reached": True, "models_seen": [],
-        "system_fingerprints_seen": []})
-    r = drive(capsys, *BOTH, YES, "q")
-    assert len(r.targets.made) == 1
-    assert "Second run not started: the first run reached the request limit (5 requests)." in r.out
-    assert "WARNING: the request cap of 5 was reached" in r.out
+    assert "Not finished: injections undefended, injections defended" in r.out
 
 
 def test_changed_cases_stop_the_second(tmp_path, capsys):
-    mine = tmp_path / "mine"
-    mine.mkdir()
+    mine = tmp_path / "cases" / "All"
+    mine.mkdir(parents=True)
     for src in cli.shipped_folder("attacks").glob("*.yaml"):
         (mine / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    dotenv(tmp_path, SNITCH_CASES_DIR=tmp_path / "cases")
 
     class Editing(HTargets):
         def __call__(self, *a, **k):
@@ -106,37 +92,31 @@ def test_changed_cases_stop_the_second(tmp_path, capsys):
             victim.write_text(victim.read_text(encoding="utf-8").replace("<<PLACEHOLDER", "<<CHANGED"),
                               encoding="utf-8")
             return super().__call__(*a, **k)
-    r = drive(capsys, *FULL, "3", "2", str(mine), YES, "q", targets=Editing())
+    r = drive(capsys, *BOTH, YES, "q", targets=Editing())
     assert len(r.targets.made) == 1
-    assert "Second run not started: the attack cases changed during the first run." in r.out
-
-
-def test_chosen_defenses_are_ticked_in_a_menu(tmp_path, capsys):
-    r = drive(capsys, *FULL, "4", "1", "2", "3", "4", "2", "4", "1", YES, "q")
-    assert "Choose at least one defense." in r.out
-    assert saved(tmp_path)[0].header.defenses == ("D2",)
-    assert "[x] D1  Spotlighting" in r.out and "[ ] D1  Spotlighting" in r.out
+    assert "the attack cases changed during the scan" in r.err
+    assert "Not finished: injections defended" in r.out
 
 
 # ---- the confirmation ----
 def test_the_hosted_card_warns_before_a_yes_no_menu(tmp_path, capsys, monkeypatch, hosted):  # noqa: F811
     monkeypatch.delenv("SNITCH_MODEL")
     dotenv(tmp_path, **hosted_values(SNITCH_MAX_REQUESTS="321"))
-    r = drive(capsys, *SMOKE, NO, "q")
+    r = drive(capsys, *QUICK, NO, "q")
     card = r.out[r.out.index("Start this run?"):r.out.index("Not started.")]
     order = ["Provider   Hosted (OpenAI-compatible)", "Host       api.example", "Model      hosted-model",
-             "(runs with your rights and can read the key)", "Run        Smoke check, no defenses",
-             "Seed       0", "Repeats    1", "Cases      3, shipped examples", "Calls", "Limit      321",
+             "(runs with your rights and can read the key)", "Scan       Injection scan",
+             "Seed       0", "Repeats", "Cases      3, shipped examples", "Calls", "limit 321 per run",
              "Duration", "Content is sent to an external provider", "You are responsible for the provider",
-             "1  Yes, start the run", "2  No, cancel"]
+             "1  Yes, start the run", "2  Change seed and repeats", "3  No, cancel"]
     assert [card.index(x) for x in order] == sorted(card.index(x) for x in order)
     assert "Same as:" not in r.out and hosted == [] and r.targets.made == []
 
 
 def test_the_local_card_has_no_host_limit_or_external_notice(capsys):
-    r = drive(capsys, *SMOKE, NO, "q")
+    r = drive(capsys, *QUICK, NO, "q")
     assert "Provider   Local (Ollama)" in r.out and "Calls" in r.out
-    for needle in ("Host ", "Limit", "external provider"):
+    for needle in ("Host ", "limit", "external provider"):
         assert needle not in r.out, needle
 
 
@@ -146,37 +126,17 @@ def test_yes_is_selected_and_typed_ahead_keys_are_dropped(capsys):
     def last_choice():
         ahead.append("q")  # pressed before the card is there; it would answer No
         return "enter"
-    asked = Script("enter", "enter", last_choice, "enter", "q")  # run, smoke check, shipped, yes, quit
+    asked = Script("enter", "enter", "enter", last_choice, "enter", "q")  # run, scan, when, cases, yes, quit
     r = drive(capsys, key=lambda: ahead.pop() if ahead else asked(), ansi=lambda: True, flush=ahead.clear)
     assert len(r.targets.made) == 1
 
 
 # ---- attack cases ----
-def test_a_folder_without_yaml_names_the_subfolders_that_have_it(tmp_path, capsys):
-    (tmp_path / "cases" / "a").mkdir(parents=True)
-    (tmp_path / "cases" / "a" / "x.yaml").write_text("{}", encoding="utf-8")
-    (tmp_path / "cases" / "b").mkdir()
-    (tmp_path / "empty").mkdir()
-    r = drive(capsys, *FULL, "1", "2", "cases", "empty", "", "3", "q")
-    assert "No .yaml files in cases. These subfolders have them: a. Type one of those paths." in r.out
-    assert "No .yaml files in empty or its subfolders." in r.out
-
-
-def test_a_used_folder_is_offered_again(tmp_path, capsys):
-    mine = tmp_path / "mine"
-    mine.mkdir()
-    for src in cli.shipped_folder("attacks").glob("*.yaml"):
-        (mine / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
-    r = drive(capsys, *FULL, "1", "2", str(mine), NO, *FULL, "1", "2", NO, "q")
-    assert "2  Recent: mine (3 cases)" in r.out
-    assert r.out.count(f"Cases      3 from {mine}") == 2
-
-
 # ---- progress and summary ----
 def test_the_bar_counts_every_call_on_the_card(tmp_path, capsys):
     dotenv(tmp_path, SNITCH_REPEATS="2")
     r = drive(capsys, *UNDEFENDED, YES, "q", ansi=lambda: True)
-    total = re.search(r"Calls +(\d+) attempts", r.out)[1]
+    total = re.search(r"injections undefended: (\d+) attempts", r.out)[1]
     assert final_bar(r.out) == (total, total, "100")
     assert "latest: " in r.out
 
@@ -184,7 +144,7 @@ def test_the_bar_counts_every_call_on_the_card(tmp_path, capsys):
 def test_the_end_shows_a_table_and_warnings_but_no_attempts(tmp_path, capsys):
     r = drive(capsys, *UNDEFENDED, YES, "q")
     s = saved(tmp_path)[0]
-    after = r.out[r.out.index("Undefended: completed"):]
+    after = r.out[r.out.index("Injections undefended: completed"):]
     assert re.search(r"Objective +Successes +Not successes +Errors", after)
     for objective, result in s.results.items():
         row = rf"{objective.value} +{result.successes} +{result.valid - result.successes} +{result.errors}\n"
@@ -216,8 +176,8 @@ def test_the_bar_line_and_time_left():
 ENTER, LEAVE, CLEAR = start_screen.ENTER_ALT, start_screen.LEAVE_ALT, start_screen.CLEAR
 LOGO_TOP = "▄█████▄"
 # menu line by number, then Enter; the four choices up to the confirmation card
-RUN = ("enter", "2", "enter", "enter", "enter")
-SHOW = ("5", "enter")
+RUN = ("enter", "enter", "enter")
+SHOW = ("4", "enter")
 
 
 def frames(out):
@@ -284,7 +244,7 @@ def test_errors_of_a_menu_run_stay_on_screen(capsys, monkeypatch):
 
 
 def test_a_long_confirmation_is_read_by_scrolling_up(capsys):
-    r = drive(capsys, keys=[*RUN, "pageup", "end", "2", "enter", "q"], height=lambda: 16)
+    r = drive(capsys, keys=[*RUN, "pageup", "end", "3", "enter", "q"], height=lambda: 16)
     *_, opened, up, back, _moved, _menu = frames(r.out)
     assert "Duration" in opened and "Start this run?" not in opened and "Yes, start the run" in opened
     assert "Start this run?" in up and back == opened and r.targets.made == []
@@ -295,7 +255,7 @@ def test_the_dashboard_still_opens_the_browser(capsys, monkeypatch):
     opened = []
     monkeypatch.setattr(cli.webbrowser, "open", opened.append)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    drive(capsys, keys=["3", "enter", "enter", "enter", "q"])
+    drive(capsys, keys=["4", "enter", "enter", "enter", "q"])
     assert len(opened) == 1
 
 
@@ -317,8 +277,8 @@ def no_browser(monkeypatch):
 
 def test_latest_after_a_pair_is_the_comparison(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
-    r = drive(capsys, *BOTH, YES, "3", "1", "1", "q")
-    assert len(views(tmp_path)) == 1 and "No comparison:" not in r.out
+    r = drive(capsys, *BOTH, YES, "4", "1", "1", "q")
+    assert len(views(tmp_path)) == 2 and "No comparison:" not in r.out  # the scan's own and this one
     before, after = re.search(r"Same as: snitch view (\S+\.json) (\S+\.json)", r.out).groups()
     assert load_summary(before).header.defenses == () and load_summary(after).header.defenses
 
@@ -328,16 +288,9 @@ def test_latest_after_one_run_shows_it_alone(tmp_path, capsys, monkeypatch, run)
     no_browser(monkeypatch)
     assert cli.main(["run", "--mode", "vulnerable", "--out", "reports"], fetch=GOOD_FETCH,
                     make_target=HTargets(), sleep=lambda s: None) == 0  # an older one, not of this session
-    r = drive(capsys, *run, YES, "3", "1", "1", "q")
-    assert len(views(tmp_path)) == 1
+    r = drive(capsys, *run, YES, "4", "1", "1", "q")
+    assert len(views(tmp_path)) == 2
     assert re.search(r"Same as: snitch view \S+\.json\n", r.out)
-
-
-def test_latest_after_a_smoke_check_is_the_smoke_check_alone(tmp_path, capsys, monkeypatch):
-    no_browser(monkeypatch)
-    r = drive(capsys, *DEFENDED, YES, *SMOKE, YES, "3", "1", "1", "q")
-    (shown,) = re.findall(r"Same as: snitch view (.+)\n", r.out)
-    assert load_summary(shown).header.run_kind == "smoke" and "No comparison:" not in r.out
 
 
 def test_a_narrowed_window_leaves_no_old_bar_behind():
@@ -351,28 +304,31 @@ def test_a_narrowed_window_leaves_no_old_bar_behind():
 
 def test_two_of_a_kind_are_never_compared(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
-    r = drive(capsys, *UNDEFENDED, YES, *UNDEFENDED, YES, "3", "1", "1", "q")
-    assert len(views(tmp_path)) == 1 and re.search(r"Same as: snitch view \S+\.json\n", r.out)
+    r = drive(capsys, *UNDEFENDED, YES, *UNDEFENDED, YES, "4", "1", "1", "q")
+    assert len(views(tmp_path)) == 3 and re.search(r"Same as: snitch view \S+\.json\n", r.out)
 
 
 def test_reports_that_do_not_match_are_shown_alone_with_the_reason(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
-    seed = ("1", "3", "3", "5", "1")  # run an evaluation, seed and repeats: type seed 5, keep repeats
-    r = drive(capsys, *UNDEFENDED, YES, *seed, "2", "2", "1", YES, "3", "1", "1", "q")
-    assert len(views(tmp_path)) == 2
+    def reseed():  # the file changes between the two runs
+        dotenv(tmp_path, SNITCH_SEED="5")
+        return "1"
+    dotenv(tmp_path, SNITCH_SEED="0")
+    r = drive(capsys, *UNDEFENDED, YES, reseed, "1", "2", YES, "4", "1", "1", "q")
+    assert len(views(tmp_path)) == 4
     assert re.search(r"No comparison: .*seed.*\. Showing each report on its own\.", r.out)
 
 
 def test_without_a_run_the_newest_two_in_the_folder_are_paired(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
     drive(capsys, *BOTH, YES, "q")
-    r = drive(capsys, "3", "1", "1", "q")  # a new session
+    r = drive(capsys, "4", "1", "1", "q")  # a new session
     assert "No run in this session: showing the newest from the reports folder." in r.out
     assert re.search(r"Same as: snitch view \S+\.json \S+\.json", r.out)
 
 
 def test_latest_with_no_reports(tmp_path, capsys):
-    r = drive(capsys, "3", "1", "1", "q")
+    r = drive(capsys, "4", "1", "1", "q")
     assert "No reports yet. Run an evaluation first." in r.out and not (tmp_path / "reports").exists()
 
 
@@ -380,7 +336,7 @@ def test_the_picker_is_a_table_without_paths(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
     drive(capsys, *BOTH, YES, "q")
     (tmp_path / "reports" / "broken.json").write_text("{}", encoding="utf-8")
-    r = drive(capsys, "3", "1", "2", "q", "q")
+    r = drive(capsys, "4", "1", "2", "q", "q")
     table = r.out[r.out.index("Pick a report"):]
     table = table[:table.index("numbers jump")]
     assert re.search(r"Date and time +Mode +Model +Seed +Repeats", table)
@@ -399,15 +355,25 @@ def test_a_report_that_was_saved_is_named_even_if_the_other_failed(tmp_path, cap
 
 
 # ---- compare two reports ----
-LATEST, PICK = ("2", "1"), ("2", "2")
-SEED_5 = ("1", "3", "3", "5", "1")  # run an evaluation, seed and repeats: type seed 5, keep repeats
+LATEST, PICK = ("3", "1"), ("3", "2")
+SEED_5 = ("s", "3", "5", "1")  # seed and repeats: type seed 5, keep repeats
+
+
+SMOKE = ("smoke",)
 
 
 def make(tmp_path, capsys, *runs):
     """One report per run, oldest first, an hour apart so that "newest" never depends on the disk's clock."""
     paths = []
     for n, run in enumerate(runs):
-        drive(capsys, *run, YES, "q")
+        if run is SMOKE:  # the menu has no smoke check: the command line's report
+            assert cli.main(["run", "--mode", "vulnerable", "--smoke"], fetch=GOOD_FETCH,
+                            make_target=HTargets(), sleep=lambda s: None) == 0
+            capsys.readouterr()
+        else:
+            drive(capsys, *run, YES, "q")
+        for page in views(tmp_path):  # the scan's own dashboard is not what these tests open
+            page.unlink()
         (new,) = set((tmp_path / "reports").glob("*.json")) - set(paths)
         os.utime(new, (1_700_000_000 + n * 3600,) * 2)
         paths.append(new)
@@ -422,7 +388,7 @@ def compared(out):
 
 
 def test_latest_pair_compares_the_newest_two_that_match(tmp_path, capsys):
-    before, after, _ = make(tmp_path, capsys, UNDEFENDED, DEFENDED, (*SEED_5, "2", "2", "1"))
+    before, after, _ = make(tmp_path, capsys, UNDEFENDED, DEFENDED, (*SEED_5, *DEFENDED))
     r = drive(capsys, *LATEST, "q")  # the newest defended report has another seed: passed over
     assert compared(r.out) == (before.name, after.name)
     assert re.search(r"Before: \d{4}-\d\d-\d\d \d\d:\d\d Undefended, seed 0, repeats \d\n"
@@ -433,7 +399,7 @@ def test_latest_pair_compares_the_newest_two_that_match(tmp_path, capsys):
     ((), "No reports yet"),
     ((DEFENDED,), "No undefended report to compare."),
     ((UNDEFENDED,), "No defended report has the same seed, repeats and attack cases"),
-    ((DEFENDED, (*SEED_5, "2", "1", "1")), "No defended report has the same seed, repeats and attack cases"),
+    ((DEFENDED, (*SEED_5, *UNDEFENDED)), "No defended report has the same seed, repeats and attack cases"),
 ])
 def test_latest_pair_says_why_there_is_none(tmp_path, capsys, runs, why):
     make(tmp_path, capsys, *runs)
@@ -489,7 +455,7 @@ def test_each_mismatch_is_named(tmp_path, capsys, field, value, named):
 
 
 def test_a_mismatch_shows_no_number(tmp_path, capsys):
-    make(tmp_path, capsys, UNDEFENDED, (*SEED_5, "2", "2", "1"))
+    make(tmp_path, capsys, UNDEFENDED, (*SEED_5, *DEFENDED))
     r = drive(capsys, *PICK, "2", "1", "q")
     assert "Not compared: these differ: seed (0 and 5)." in r.out and compared(r.out) is None
 
@@ -535,54 +501,6 @@ def my_cases(tmp_path):
     return mine
 
 
-@MODES
-def test_a_typed_folder_goes_straight_to_the_card(tmp_path, capsys, mode):
-    mine = my_cases(tmp_path)
-    r = drive(capsys, *FULL, mode, "2", str(mine), NO, "q")
-    assert r.out.count(f"Cases      3 from {mine}") == 1
-    assert len([p for p in r.ask.prompts if "Attack cases folder" in p]) == 1
-
-
-@MODES
-@pytest.mark.parametrize("name", [".env", "snitch-hosted.env", ".env.local", "PROD.ENV", ".Env.local"])
-def test_an_env_file_typed_as_cases_is_named_and_never_read(tmp_path, capsys, monkeypatch, mode, name):
-    loaded, load = [], start_screen.load_attacks
-    monkeypatch.setattr(start_screen, "load_attacks", lambda p: loaded.append(str(p)) or load(p))
-    mine = my_cases(tmp_path)
-    env = tmp_path / "elsewhere" / name  # a .env in the working folder would be the project's own settings
-    env.parent.mkdir()
-    env.write_text("SNITCH_API_KEY: [key-do-not-print", encoding="utf-8")  # broken YAML: a parser quotes it
-    r = drive(capsys, *FULL, mode, "2", str(env), str(mine), NO, "q")
-    assert f"Cannot use {env}: it is an env file (settings), so it was not read." in r.out
-    assert "Expected a folder of attack case .yaml files, or one such file." in r.out
-    assert "key-do-not-print" not in r.out + r.err
-    assert str(env) not in loaded and str(mine) in loaded
-    assert f"Cases      3 from {mine}" in r.out  # asked again in place: no menu choice in between
-
-
-def test_a_bad_path_asks_again_and_enter_goes_back(tmp_path, capsys):
-    r = drive(capsys, *FULL, "1", "2", "nope", "nope2", "", "3", "q")
-    assert f"Cannot use {tmp_path / 'nope'}: " in r.out and "path does not exist" in r.out
-    prompts = [p for p in r.ask.prompts if "Attack cases folder" in p]
-    assert prompts == ["Attack cases folder (Enter = Back): "] * 3
-    assert r.out.count("Attack cases\n") == 2 and r.ask.left == []  # the menu: before, and after Back
-
-
 def test_ctrl_c_at_the_path_prompt_leaves(capsys):
     r = drive(capsys, *FULL, "1", "2", "nope", KeyboardInterrupt, "never asked")
     assert r.ask.left == ["never asked"] and r.targets.made == []
-
-
-def test_only_the_latest_path_error_stands_above_the_prompt(tmp_path, capsys):
-    seen = []
-
-    def snap(answer):
-        def give():
-            seen.append(capsys.readouterr().out.split("\x1b[H")[-1])
-            return answer
-        return give
-    keys = ["enter", "2", "enter", "enter", "2", "enter", "q", "q"]  # full run, undefended, type a path
-    drive(capsys, "first-bad", snap("second-bad"), snap(""), keys=keys)
-    assert "first-bad" in seen[0]
-    assert "second-bad" in seen[1] and "first-bad" not in seen[1]
-

@@ -333,8 +333,8 @@ def test_the_loader_still_refuses_not_used_for_a_python_agent(tmp_path, capsys):
 def test_the_target_menu_takes_an_http_agent_and_runs_it(tmp_path, capsys):
     dotenv(tmp_path, SNITCH_REPEATS="1", SNITCH_AGENT_KEY=KEY)
     with ref.serving(ref.vulnerable) as server:
-        # Target > HTTP agent > its URL; Run > Smoke check > demo cases > Yes; quit
-        r = drive(capsys, "t", "2", server.url, "1", "1", "1", "1", "q", targets=make_agent_target)
+        # Target > HTTP agent > its URL; Run > Injection scan > Before > demo cases > Yes; quit
+        r = drive(capsys, "t", "2", server.url, "1", "1", "1", "1", "1", "q", targets=make_agent_target)
     port = f"127.0.0.1:{server.server_port}"
     assert f"Target: {port} OK" in r.out and "Model: not used" in r.out
     assert f"$env:SNITCH_AGENT_URL='{server.url}'" in r.out  # a choice goes by setting, as others do
@@ -404,8 +404,8 @@ def test_the_copied_command_keeps_an_agent_file_chosen_over_a_url(tmp_path, caps
     with ref.serving(ref.safe) as server:
         dotenv(tmp_path, SNITCH_AGENT_URL=server.url, SNITCH_AGENT_FILE=str(TINY), SNITCH_MODEL=MODEL,
                SNITCH_REPEATS="1")
-        r = drive(capsys, "t", "1", "1", "1", "1", "2", "q")  # choose the file; smoke check; then "No"
-        r = drive(capsys, "t", "1", "1", "1", "1", "1", "q", targets=HTargets())  # and "Yes"
+        r = drive(capsys, "t", "1", "1", "1", "1", "1", "2", "q")  # choose the file; a scan; then "No"
+        r = drive(capsys, "t", "1", "1", "1", "1", "1", "1", "q", targets=HTargets())  # and "Yes"
     # PowerShell removes a variable set to '', so the URL from .env would come back
     assert "$env:SNITCH_AGENT_URL=' '" in r.out and not attempts(server)
     assert Settings.from_env({"SNITCH_AGENT_URL": " ", "SNITCH_MODEL": "m"}).agent_url == ""

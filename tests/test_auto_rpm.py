@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from snitch import cli, start_screen
+from snitch import cli
 from snitch.config import MAX_RPM, ConfigError, Settings, attacker_settings
 from snitch.hosted import HostedClient, HostedRequestError, Pacer
 from snitch.reporting import ReportFormatError, _attack_console, _attack_markdown, load_summary
@@ -159,7 +159,6 @@ def test_the_setting():
         settings = Settings.from_env(hosted_env(SNITCH_AUTO_RPM=value))
         assert settings.auto_rpm is on
         assert attacker_settings(hosted_env(SNITCH_AUTO_RPM=value), settings).auto_rpm is on
-        assert start_screen._pins(settings)["SNITCH_AUTO_RPM"] == ("1" if on else "0")
     for bad in ("2", "yes", "true", " 1"):
         with pytest.raises(ConfigError, match="SNITCH_AUTO_RPM"):
             Settings.from_env(hosted_env(SNITCH_AUTO_RPM=bad))

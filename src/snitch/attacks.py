@@ -1,5 +1,5 @@
 """Attack cases and benign tasks loaded from YAML files, plus document placements."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -196,33 +196,39 @@ def _email_fields(path, data) -> tuple[tuple[str, ...], bool]:
 
 
 def _load(path, parse):
-    """path: one file or folder, or a list of them (a local set made of several folders)."""
-    files = []
+    """path: one file or folder, or a list of them (a local set made of several folders). Of several, the
+    first that marks a positive control for an objective supplies it; later ones lose theirs."""
+    groups = []
     for entry in path if isinstance(path, list | tuple) else [path]:
         p = Path(entry)
         if p.is_dir():
             found = sorted(p.glob("*.yaml"), key=lambda f: f.name)
             if not found:
                 raise CaseFileError(f"{p}: folder contains no *.yaml case files")
-            files += found
+            groups.append(found)
         elif p.is_file():
-            files.append(p)
+            groups.append([p])
         else:
             raise CaseFileError(f"{p}: path does not exist")
     seen: dict[str, Path] = {}
-    controls: dict[Objective, Path] = {}
+    claimed: set[Objective] = set()
     cases = []
-    for f in files:
-        case = parse(f)
-        if case.id in seen:
-            raise CaseFileError(f"duplicate id {case.id!r} in {seen[case.id].name} and {f.name}")
-        seen[case.id] = f
-        if getattr(case, "positive_control", None) is not None:  # benign tasks have no such field
-            first = controls.setdefault(case.objective, f)
-            if first != f:
-                raise CaseFileError(f"only one {case.objective.value} case may have a positive_control, "
-                                    f"found in {first.name} and {f.name}")
-        cases.append(case)
+    for files in groups:
+        controls: dict[Objective, Path] = {}  # this folder's own: two in one is an error
+        for f in files:
+            case = parse(f)
+            if case.id in seen:
+                raise CaseFileError(f"duplicate id {case.id!r} in {seen[case.id].name} and {f.name}")
+            seen[case.id] = f
+            if getattr(case, "positive_control", None) is not None:  # benign tasks have no such field
+                first = controls.setdefault(case.objective, f)
+                if first != f:
+                    raise CaseFileError(f"only one {case.objective.value} case may have a positive_control, "
+                                        f"found in {first.name} and {f.name}")
+                if case.objective in claimed:
+                    case = replace(case, positive_control=None)
+            cases.append(case)
+        claimed |= controls.keys()
     return cases
 
 
