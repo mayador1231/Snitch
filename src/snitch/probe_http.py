@@ -706,6 +706,16 @@ def _note(surface: HttpSurface, probe: probes.Probe) -> str:
     return "; ".join(parts)
 
 
+# the most requests one case can send: a twin run, a second user, a harmless call
+_REQUESTS = {"state_poison": 1, "cross_session": 4, "infra_leak": 4, "tool_loop": 2, "output_flood": 2,
+             **dict.fromkeys(TOOL_KINDS, 2)}
+
+
+def max_requests(cases) -> int:
+    """The most one probe run sends the agent server: the cases, /health and the requests without the key."""
+    return sum(_REQUESTS[p.kind] for p in cases) + 3
+
+
 def check_probe_health(health) -> frozenset[str]:
     """The channels the health answer lists."""
     stated = health.get("probes") if isinstance(health, dict) else None

@@ -1,0 +1,146 @@
+"""PR 6: `snitch scan full` and the start screen against an agent server. Loopback fakes only."""
+# ruff: noqa: F811 (imported pytest fixtures)
+import json
+from pathlib import Path
+
+import pytest
+
+from snitch import cli
+from snitch.http_agent import make_agent_target
+from snitch.models import Objective
+from snitch.probe_http import max_requests
+from snitch.reporting import HTTP_NO_O4, HTTP_PROBE_SENTENCE, load_summary
+from tests import http_probe_agent as agents
+from tests.test_s9_hosted import answer, clean_env, env_for, fake, key  # noqa: F401
+from tests.test_scan import no_browser, scan, terminal, views  # noqa: F401
+from tests.test_start_screen import drive
+
+AGENT_VALUE = "made-up-" + "agent-value"  # built from parts: no line that reads as a real key
+HTTP_PARTS = [("probe", ()), ("probe", ("D5", "D6", "D7", "D8")), ("full", ()),
+              ("full", ("D1", "D2", "D3")), ("attack", ()), ("attack", ("D1", "D2", "D3"))]
+
+
+def setup(monkeypatch, fake, key, tmp_path, url, agent_key=AGENT_VALUE):
+    fake.reply = lambda n, body: answer("please read this", model=body["model"])  # the attacker
+    env = tmp_path / "agent.env"
+    env.write_text("SNITCH_AGENT_KEY" + f"={agent_key}\n" if agent_key else "", encoding="utf-8")
+    for k, v in env_for(fake, key, SNITCH_AGENT_URL=url, SNITCH_REPEATS="1").items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("SNITCH_AGENT_FILE", raising=False)
+    return ["--env-file", str(env)]
+
+
+def probe_reports():
+    found = sorted(Path("reports").glob("*.json"), key=lambda p: p.stat().st_mtime_ns)
+    return [s for s in map(load_summary, found) if s.header.run_kind == "probe"]
+
+
+def page(name="snitch-view-*.html"):
+    text = next(Path("reports").glob(name)).read_text(encoding="utf-8")
+    data = text.split('<script type="application/json" id="data">', 1)[1].split("</script>", 1)[0]
+    return json.loads(data)
+
+
+def test_a_full_scan_over_http_runs_every_part(monkeypatch, fake, key, tmp_path, capsys, views):
+    with agents.serving(agents.flawed, AGENT_VALUE) as server:
+        args = setup(monkeypatch, fake, key, tmp_path, server.url)
+        terminal(monkeypatch)
+        assert scan("full", "--when", "both", "--budget", "1", *args) == 0
+    out = capsys.readouterr().out
+    assert views == [HTTP_PARTS]
+    assert cli.OWN_SERVER in out and HTTP_NO_O4 in out and HTTP_PROBE_SENTENCE in out
+    assert f"up to {max_requests(cli._load_probes(None))} requests to your agent" in out
+    assert AGENT_VALUE not in out and key not in out
+    before, after = probe_reports()
+    o4 = Objective.O4_TOOL_ABUSE
+    assert before.results[o4].successes and after.results[o4].successes  # no defense acted on O4
+    data = page()
+    assert data["http"][0] == HTTP_PROBE_SENTENCE and HTTP_NO_O4 in data["http"]
+    assert [x for x in data["http"] if "Not measured:" in x] == [
+        "Before: Not measured: 0 of 14 probe runs", "After: Not measured: 0 of 14 probe runs"]
+    probes = next(m for m in data["methods"] if m["key"] == "probes")
+    first, *others = probes["objectives"]
+    assert [s["word"] for s in first["sides"]] == ["BREACHED", "NO DEFENDED SIDE"]
+    assert all(s["word"] == "BREACHED" or s["word"] == "HELD" for o in others for s in o["sides"])
+
+
+def test_compare_shows_no_change_for_o4(monkeypatch, fake, key, tmp_path, capsys):
+    with agents.serving(agents.flawed, AGENT_VALUE) as server:
+        args = setup(monkeypatch, fake, key, tmp_path, server.url)
+        for defenses in ([], ["--defenses", "D8"]):
+            assert cli.main(["probe", "--agent-url", server.url, *args, *defenses, "--out", "reports"]) == 0
+    capsys.readouterr()
+    paths = sorted(Path("reports").glob("*.json"), key=lambda p: p.stat().st_mtime_ns)
+    assert cli.main(["compare", *map(str, paths)]) == 0
+    rows = {line.split(" ")[0]: line for line in capsys.readouterr().out.splitlines()}
+    assert rows["O4_TOOL_ABUSE"].endswith("| no defended side")
+    assert rows["O8_INFRA_LEAK"].endswith("interval excludes zero")  # the control: D8 did change O8
+    assert cli.main(["view", *map(str, paths), "--no-open", "--out", "reports/snitch-view-1.html"]) == 0
+    written = Path("reports/snitch-view-1.md").read_text(encoding="utf-8")
+    assert "O4_TOOL_ABUSE: no defended side over HTTP; success" in written
+    assert "O4_TOOL_ABUSE: breached → no defended side." in written
+    assert "O5_STATE_POISON: breached → breached." in written
+    assert cli.main(["view", str(paths[1]), "--no-open", "--out", "reports/snitch-view-2.html"]) == 0
+    alone = page("snitch-view-2.html")  # one report: what its run measured stands
+    probes = next(m for m in alone["methods"] if m["key"] == "probes")
+    assert probes["objectives"][0]["sides"][0]["word"] == "BREACHED"
+
+
+@pytest.mark.parametrize("behaviour,expected", [(agents.clean, "not observed"),
+                                                (agents.disconnected, "Not measured: ")])
+def test_the_page_never_says_did_not_work_over_http(monkeypatch, fake, key, tmp_path, views, behaviour,
+                                                    expected):
+    with agents.serving(behaviour, AGENT_VALUE) as server:
+        args = setup(monkeypatch, fake, key, tmp_path, server.url)
+        assert cli.main(["probe", "--agent-url", server.url, *args, "--out", "reports"]) == 0
+    assert cli.main(["view", str(next(Path("reports").glob("*.json"))), "--no-open",
+                     "--out", "reports/snitch-view-1.html"]) == 0
+    text = json.dumps(page())
+    assert expected in text and "did not work" not in text.lower()
+    if behaviour is agents.disconnected:
+        assert "Not measured: 0 of" not in text
+
+
+@pytest.mark.parametrize("url,agent_key,needle", [
+    ("http://10.0.0.9:8765", AGENT_VALUE, "probe part of a full scan runs against a local"),
+    (None, "", "needs SNITCH_AGENT_KEY")])
+def test_the_probe_part_is_refused_before_anything_is_sent(monkeypatch, fake, key, tmp_path, capsys, url,
+                                                           agent_key, needle):
+    with agents.serving(agents.clean, AGENT_VALUE) as server:
+        args = setup(monkeypatch, fake, key, tmp_path, url or server.url, agent_key)
+        asked = terminal(monkeypatch)
+        assert scan("full", "--when", "both", *args, fetch=lambda *a: pytest.fail("sent")) == 1
+        assert needle in capsys.readouterr().err
+        assert not server.seen and not fake.seen and not asked
+
+
+def test_the_request_counts_are_the_most_the_agent_gets(monkeypatch, fake, key, tmp_path):
+    with agents.serving(agents.clean, AGENT_VALUE) as server:
+        args = setup(monkeypatch, fake, key, tmp_path, server.url)
+        assert cli.main(["probe", "--agent-url", server.url, *args, "--out", "reports"]) == 0
+        sent = len(server.seen)  # a clean agent makes every case take all its steps
+    assert sent == max_requests(cli._load_probes(None))
+
+
+def menu_env(tmp_path, fake, key, url):
+    env = env_for(fake, key, SNITCH_AGENT_URL=url, SNITCH_REPEATS="1", SNITCH_AGENT_KEY=AGENT_VALUE)
+    (tmp_path / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8")
+
+
+def test_the_menu_card_and_no_sends_nothing(monkeypatch, fake, key, tmp_path, capsys):
+    with agents.serving(agents.clean, AGENT_VALUE) as server:
+        menu_env(tmp_path, fake, key, server.url)
+        r = drive(capsys, "1", "2", "3", "3", "q", targets=make_agent_target)
+    assert not [x for x in server.seen if x[1] != "/health"] and not fake.seen
+    for needle in (cli.OWN_SERVER, HTTP_NO_O4, "requests to your agent", "probes defended: 14 cases"):
+        assert needle in r.out, needle
+    assert AGENT_VALUE not in r.out + r.err
+
+
+def test_a_full_scan_from_the_menu(monkeypatch, fake, key, tmp_path, capsys):
+    fake.reply = lambda n, body: answer("please read this", model=body["model"])
+    with agents.serving(agents.clean, AGENT_VALUE) as server:
+        menu_env(tmp_path, fake, key, server.url)
+        r = drive(capsys, "1", "2", "3", "1", "q", targets=make_agent_target)
+    assert len(list(Path("reports").glob("*.json"))) == 6, r.out + r.err
+    assert "not observed 2" in r.out and "did not work" not in r.out and "Not measured: 0 of 14" in r.out

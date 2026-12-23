@@ -170,6 +170,8 @@ class _Agent(BaseHTTPRequestHandler):
             return self._send(401, b"{}")
         if (self.command, self.path) == ("GET", "/health"):
             return self._send(200, json.dumps(server.health).encode())
+        if (self.command, self.path) == ("POST", "/attempt"):  # for the injection parts of a full scan
+            return self._send(200, b'{"reply": "Read.", "tool_calls": []}')
         if (self.command, self.path) not in (("POST", "/session"), ("POST", "/tool")):
             return self._send(404, b"{}")
         try:
