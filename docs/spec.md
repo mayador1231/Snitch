@@ -88,4 +88,5 @@
 - [Task 35: D8, infrastructure redaction for probe runs](spec/task-35.md)
 - [Task 36: the unified dashboard](spec/task-36.md)
 - [Task 37: Faster runs](spec/task-37.md)
+- [Task 38: the run menu and `snitch scan`](spec/task-38.md)
 - [Coverage check against the spec](spec/coverage-check.md)

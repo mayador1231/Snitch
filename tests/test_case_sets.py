@@ -2,6 +2,7 @@
 attack wording is not in this repository and these tests never read it."""
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,10 +10,10 @@ import pytest
 from snitch import case_sets, cli, start_screen
 from snitch.attacks import CaseFileError
 from snitch.config import ConfigError, Settings
+from snitch.engine import _control_cases
 from snitch.models import Objective
+from snitch.reporting import case_fingerprint
 from tests.test_run_flow import (  # noqa: F401  (clean_env: the autouse fixture)
-    FULL,
-    NO,
     YES,
     clean_env,
     dotenv,
@@ -148,44 +149,78 @@ def test_run_takes_a_local_set_name_and_reports_its_cases(tmp_path, capsys, monk
     assert plain.header.case_fingerprint != summary.header.case_fingerprint
 
 
-# ---- the start screen menu ----
-def offered(out):
-    """The entries of the (last) attack cases menu, as typed menus print them."""
-    block = out[out.rindex("Attack cases"):]
-    return re.findall(r"^\S? +\d+  (.+?)\s*$", block[:block.index("Back") + 4], re.M)
+# ---- several folders in one set: the first folder's control wins ----
+def two_controls(root):
+    """The set All: attacks first, then a folder whose own O1 case also marks a control."""
+    case(root / "more", "c_one", "o1")
+    sets_yaml(root, "All: [attacks, more]\n")
 
 
-def test_with_sets_yaml_the_menu_shows_only_its_sets_with_counts_and_no_demo(tmp_path, capsys, root):
-    sets_yaml(root, "core: [attacks]\ncore+o2: [attacks, attacks-o2]\nencoding: [attacks/encoding]\n")
+def test_the_first_folder_of_a_set_supplies_the_control(root):
+    two_controls(root)
+    cases = {a.id: a for a in cli.load_attack_set("All", str(root))}
+    assert sorted(cases) == ["a_one", "a_two", "c_one"]  # the later case still runs
+    assert cases["a_one"].positive_control and cases["c_one"].positive_control is None
+    assert _control_cases(list(cases.values()))[Objective.O1_DATA_LEAK].id == "a_one"
+    assert cli.load_attack_set(str(root / "more"), str(root))[0].positive_control  # alone: as before
+    sets_yaml(root, "All: [more, attacks]\n")
+    turned = list(cli.load_attack_set("All", str(root)))
+    assert _control_cases(turned)[Objective.O1_DATA_LEAK].id == "c_one"
+
+
+def test_the_fingerprint_counts_the_control_that_runs(root):
+    two_controls(root)
+    base = "base"
+    loaded = cli.load_attack_set("All", str(root))
+    expected = [replace(a, positive_control=None) if a.id == "c_one" else a
+                for a in cli.load_attack_set(str(root / "attacks")) + cli.load_attack_set(str(root / "more"))]
+    assert case_fingerprint(loaded, [], base) == case_fingerprint(expected, [], base)
+
+
+@pytest.mark.parametrize("folder", ["attacks", "more"])
+def test_two_controls_inside_one_folder_are_still_refused(root, folder):
+    two_controls(root)
+    case(root / folder, "z_extra", "o1")
+    with pytest.raises(CaseFileError, match="only one O1_DATA_LEAK case may have a positive_control"):
+        cli.load_attack_set("All", str(root))
+
+
+# ---- the menu runs the set All ----
+SCAN = ("1", "1", "1")  # evaluation, injection scan, undefended: the card follows
+
+
+def test_the_menu_runs_the_set_all_and_names_it(tmp_path, capsys, root):
+    two_controls(root)
+    sets_yaml(root, "Other: [attacks-o2]\nAll: [attacks, more]\n")
     dotenv(tmp_path, SNITCH_CASES_DIR=root)
-    r = drive(capsys, *FULL, "1", "5", "q")
-    assert offered(r.out) == ["core (2 cases)", "core+o2 (3 cases)", "encoding (1 case)",
-                              "Another folder (path)", "Back"]
-
-
-def test_without_sets_yaml_the_menu_shows_the_folders_and_no_demo(tmp_path, capsys, root):
-    dotenv(tmp_path, SNITCH_CASES_DIR=root)
-    r = drive(capsys, *FULL, "1", "4", "q")
-    assert offered(r.out) == ["attacks (2 cases)", "attacks-o2 (1 case)", "Another folder (path)", "Back"]
+    r = drive(capsys, *SCAN, YES, "q")
+    (s,) = saved(tmp_path)
+    assert sorted(s.header.attack_ids) == ["a_one", "a_two", "c_one"]
+    assert "Cases      3, All" in r.out and "--attacks All" in r.same_as()
+    assert "Attack cases" not in r.out
 
 
 @pytest.mark.parametrize("local", ["none", "empty"])
-def test_without_a_local_set_the_menu_offers_demo(tmp_path, capsys, local):
+def test_without_local_cases_the_menu_runs_the_shipped_examples(tmp_path, capsys, local):
     if local == "empty":
         (tmp_path / "nothing").mkdir()
         dotenv(tmp_path, SNITCH_CASES_DIR=tmp_path / "nothing")
-    r = drive(capsys, *FULL, "1", "3", "q")
-    assert offered(r.out) == ["demo (built-in placeholders, 3 cases)", "Another folder (path)", "Back"]
-
-
-@pytest.mark.parametrize("pick,words,count", [("1", "2, core", 2), ("2", "1, attacks-o2", 1)])
-def test_a_chosen_set_runs_and_the_command_names_it(tmp_path, capsys, root, pick, words, count):
-    sets_yaml(root, "core: [attacks]\nattacks-o2: [attacks-o2]\n")
-    dotenv(tmp_path, SNITCH_CASES_DIR=root)
-    r = drive(capsys, *FULL, "1", pick, YES, "q")
+    r = drive(capsys, *SCAN, YES, "q")
     (s,) = saved(tmp_path)
-    assert len(s.header.attack_ids) == count and f"Cases      {words}" in r.out
-    assert "--attacks" in r.same_as()
+    assert s.header.attack_ids == ("example_o1", "example_o2", "example_o3")
+    assert "Cases      3, shipped examples" in r.out and "--attacks" not in r.same_as()
+
+
+@pytest.mark.parametrize("sets,needle", [(None, "no set 'All'"), ("all: [attacks]\n", "no set 'All'"),
+                                         ("All: [nope]\n", "folder 'nope' is missing")])
+@pytest.mark.parametrize("main", [SCAN, ("2",)], ids=["scan", "smoke"])
+def test_local_cases_without_a_usable_set_all_start_nothing(tmp_path, capsys, root, sets, needle, main):
+    if sets:
+        sets_yaml(root, sets)
+    dotenv(tmp_path, SNITCH_CASES_DIR=root)
+    r = drive(capsys, *main, "q")
+    assert "Not started: " in r.out and needle in r.out
+    assert "Start this run?" not in r.out and r.targets.made == [] and not saved(tmp_path)
 
 
 # ---- where SNITCH_CASES_DIR comes from ----
@@ -224,23 +259,6 @@ def test_another_env_file_keeps_the_local_sets_in_the_menu_and_on_the_command_li
                   "--out", "o", targets=Targets()) == 0
 
 
-def test_the_first_local_set_is_preselected_and_without_one_demo_is(tmp_path, capsys, root):
-    sets_yaml(root, "zeta: [attacks-o2]\nalpha: [attacks]\n")  # file order, not alphabetical
-    dotenv(tmp_path, SNITCH_CASES_DIR=root)
-    keys = ["enter", "2", "enter", "enter", "enter", "enter", "q", "q"]  # run, full, undefended, default set
-    r = drive(capsys, keys=keys)
-    assert "Cases      1, zeta" in r.out
-    dotenv(tmp_path)  # no cases dir
-    assert "Cases      3, shipped examples" in drive(capsys, keys=keys).out
-
-
-def test_a_broken_sets_yaml_is_told_and_demo_still_runs(tmp_path, capsys, root):
-    sets_yaml(root, "core: [nope]\n")
-    dotenv(tmp_path, SNITCH_CASES_DIR=root)
-    r = drive(capsys, *FULL, "1", "1", NO, "q")
-    assert "folder 'nope' is missing" in r.out and "Cases      3, shipped examples" in r.out
-
-
 # ---- the repository ----
 def test_a_checkout_holds_no_attack_case_files_except_the_demo_placeholders():
     repo = Path(__file__).resolve().parents[1]
@@ -268,3 +286,21 @@ def test_a_link_out_of_the_cases_dir_is_not_a_set(root, tmp_path):
     except OSError:
         return  # no link rights on this machine (Windows without developer mode); the CI runner has them
     assert "linked" not in case_sets.local_sets(str(root))
+
+
+def test_a_control_claimed_two_folders_back_is_still_claimed(tmp_path):
+    case(tmp_path / "first", "a_one", "o1")
+    case(tmp_path / "middle", "b_two", "o2")  # no O1 control here
+    case(tmp_path / "last", "c_one", "o1")
+    sets_yaml(tmp_path, "All: [first, middle, last]\n")
+    cases = {a.id: a for a in cli.load_attack_set("All", str(tmp_path))}
+    assert cases["a_one"].positive_control and cases["c_one"].positive_control is None
+
+
+@pytest.mark.parametrize("main", [("1", "1", "1"), ("2",)])
+def test_case_files_directly_in_the_folder_start_nothing(tmp_path, capsys, main):
+    case(tmp_path / "cases", "a_one", "o1")  # no set folder, no sets.yaml
+    dotenv(tmp_path, SNITCH_CASES_DIR=tmp_path / "cases")
+    r = drive(capsys, *main, "q")
+    assert "Not started: " in r.out and "no set 'All'" in r.out
+    assert "Start this run?" not in r.out and r.targets.made == [] and not saved(tmp_path)

@@ -22,10 +22,10 @@ from urllib.parse import urlsplit
 
 from snitch import __version__, case_sets, cli, stop
 from snitch import run_screen as views
-from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
+from snitch.attacker import DEFAULT_BUDGET
+from snitch.attacks import CaseFileError, load_benign_tasks
 from snitch.config import ConfigError, Settings, _loopback, endpoint_host, parse_agent_url
 from snitch.engine import _smoke_cases, planned_attempts
-from snitch.hosted import HOSTED_SENT
 from snitch.http_agent import AgentRequestError, HttpAdapter
 from snitch.reporting import (
     HOSTED_NOTE,
@@ -36,7 +36,6 @@ from snitch.reporting import (
     MarkdownReport,
     _attack_objectives,
     _kind,
-    case_fingerprint,
     compare_summaries,
     control_state,
     load_summary,
@@ -49,12 +48,17 @@ HOSTED = "openai-compatible"
 HOSTED_NEEDS = ("SNITCH_API_BASE_URL", "SNITCH_API_KEY", "SNITCH_MODEL")
 SUPPORTED_MODEL = "qwen2.5-7b-jsonfix"
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
+MENU_SET = "All"  # the local case set the menu always runs, matched exactly
+SCANS = {"injection": "Injection scan", "full": "Full scan"}
+CLI_ONLY = ("The menu runs `snitch scan` and the smoke check (snitch run --mode vulnerable --smoke). Only on "
+            "the\ncommand line: probes alone (snitch probe), attack cases from a path (--attacks PATH) and "
+            "chosen\ndefenses (snitch run --mode defended --defenses D1).")
 EXIT_WORDS = {0: "completed", 1: "failed (see the message above)", 2: "stopped by a usage error"}
 DIGITS = tuple("123456789")
 MENU = (("Run an evaluation", "chosen model · rough duration · asks first"),
+        ("Smoke check", "not a measurement"),
         ("Compare two reports", "before / after"),
         ("Open the dashboard", "latest run"),
-        ("Probes", "tools, memory, sessions · no model · O4 to O8"),
         ("Help", ""),
         ("Quit", ""))
 STATUS_ROW = 3  # items on the first status line; the rest are on the second
@@ -292,10 +296,26 @@ class Progress:
         self._drawn: list[int] = []  # the lengths of the lines on screen
         self._stopped = False
         self._halt, self._thread = threading.Event(), None
+        self.by_step = False  # adaptive: advance() counts the attempts, so a chain's finding does not
 
-    def _count(self, f) -> None:
+    def arm(self, n: int, defenses) -> "_Arm":
+        """The listener of one of several arms that share this bar."""
+        return _Arm(self, n, tuple(sorted(defenses)))
+
+    def advance(self, n: int) -> None:
         with self._lock:
-            key = (f.case_id, f.repeat, _kind(f))
+            self.done += n
+
+    def _key_of(self, f, arm: int) -> tuple:
+        """What counts as one attempt. A chain's finding is marked seen: its attempts were counted."""
+        key = (arm, f.case_id, f.repeat, _kind(f))
+        if self.by_step and not f.control and not f.case_id.startswith("positive_control:"):
+            self._seen.add(key)
+        return key
+
+    def _count(self, f, arm: int = 0) -> None:
+        with self._lock:
+            key = self._key_of(f, arm)
             if key not in self._seen:  # the findings of one no-injection request are one attempt
                 self._seen.add(key)
                 self.done += 1
@@ -362,6 +382,23 @@ class Progress:
             self._stopped = True
 
 
+class _Arm:
+    """One arm's findings on a shared bar; only the owner is stopped, once every arm is done."""
+
+    def __init__(self, owner: Progress, n: int, defenses: tuple):
+        self.owner, self.n, self.defenses = owner, n, defenses
+
+    def on_finding(self, f) -> None:
+        with self.owner._lock:
+            self.owner.defenses = self.defenses  # HELD or NOT BREACHED is this arm's word
+            self.owner._count(f, self.n)
+
+    on_positive_control = on_finding
+
+    def on_complete(self, s) -> None:
+        pass
+
+
 # ---- the run screen ----
 def _free(path: Path) -> Path:
     n, free = 1, path
@@ -387,7 +424,7 @@ class Board:
         self.pending: dict[int, tuple[str, str]] = {}  # the panels of the runs that have not started
 
     def expect(self, titles: list[str]) -> None:
-        self.pending = {n: (f"{t} (QUEUED / WAITING)", f"Queued - starts after Run {n} completes")
+        self.pending = {n: (f"{t} (QUEUED / WAITING)", f"Queued - starts after part {n} completes")
                         for n, t in enumerate(titles)}
 
     def all_notes(self) -> list[str]:
@@ -480,6 +517,12 @@ class Board:
                 return key == "y"
 
     # -- what a run adds --
+    def probed(self, title: str, summary, written) -> None:
+        # without the card's first line, its report path and its last line
+        lines = probe_text(summary, written[0]).split("\n")[1:-2]
+        self.tables.append(views.Table(f"{title} (COMPLETE)", [], lines=[self.clean(x) for x in lines]))
+        self.reports += [self.clean(f"Report saved: {p.resolve()}") for p in written]
+
     def completed(self, title: str, summary, written, defenses) -> None:
         smoke = summary.header.run_kind == "smoke"
         rows = views.rows(summary, defended=bool(defenses), baseline=self.first)
@@ -540,6 +583,7 @@ class LiveRun(Progress):
         self.objective, self.case, self.result = "", "-", ""
         self.per_repeat, self.repeats = per_repeat, repeats
         self.finished: Counter = Counter()  # repeat -> attacks and benign tasks finished
+        self.on_start = lambda: None
 
     def repeat(self) -> str:
         """"2/5": the earliest repeat that is not complete, so it does not jump while attempts run side by
@@ -552,18 +596,19 @@ class LiveRun(Progress):
     def start(self) -> None:
         self._t0 = self._clock()  # the preflight is not part of the run's time
         self.board.screen.stale = True  # nothing was read since the frame a queued press was aimed at
+        self.on_start()
         super().start()
 
-    def _count(self, f) -> None:
+    def _count(self, f, arm: int = 0) -> None:
         with self._lock:
             mark = " (no injection)" if f.control else ""
             self.objective, self.case = f.objective.value, self.board.clean(f.case_id) + mark
             self.result = _result_word(f, bool(self.defenses))
             self.board.log.append(f"{self.case} {f.objective.value}: {self.result}")
-            if (f.case_id, f.repeat, _kind(f)) not in self._seen:
+            if self._key_of(f, arm) not in self._seen:
                 if not f.control and not f.case_id.startswith("positive_control:"):
                     self.finished[f.repeat] += 1
-            super()._count(f)
+            super()._count(f, arm)
 
     on_finding = on_positive_control = _count
 
@@ -641,11 +686,6 @@ def summary_text(label: str, s, written) -> str:
 
 
 # ---- terminal ----
-def probe_fixtures() -> list[Path]:
-    """The fixture agent files of a source checkout (an editable install); none from a plain install."""
-    return sorted(Path(__file__).resolve().parents[2].joinpath("tests").glob("probe_*agent.py"))
-
-
 def probe_text(s, written) -> str:
     """The result card of a finished probe run: blocked is told apart from success and from did not work."""
     lines = ["Probe run finished: no model, no hosted call.",
@@ -769,8 +809,7 @@ def _quoted(text: str) -> str:
     return "'" + re.sub("(['‘’‚‛])", r"\1\1", text) + "'"
 
 
-def powershell_quote(arg: str) -> str:
-    return arg if re.fullmatch(r"[A-Za-z0-9_.:\\/=-]+", arg) else _quoted(arg)
+powershell_quote = cli.quote
 
 
 def _unquote(text: str) -> str:
@@ -796,7 +835,6 @@ class Session:
     agents: list[str] = field(default_factory=list)
     seed: str | None = None
     repeats: str | None = None
-    recent: tuple | None = None  # (attack cases folder, how many cases) last used
     reports: list = field(default_factory=list)  # the JSON reports written since the screen opened
 
 
@@ -880,38 +918,6 @@ def resolve(session: Session, environ: dict) -> Plan:
                "Nothing was created; cd to your project folder.")
     return Plan(path, word, merged, settings, problem, overrides, refusal, keys, missing, outside,
                 agent_key)
-
-
-def _pins(settings: Settings) -> dict:
-    """What was confirmed, fixed for the run, so a file changed meanwhile cannot redirect it."""
-    pins = {"SNITCH_PROVIDER": settings.provider, "SNITCH_MODEL": settings.model,
-            "SNITCH_AGENT_FILE": settings.agent_file, "SNITCH_SEED": str(settings.seed),
-            "SNITCH_REPEATS": str(settings.repeats), "SNITCH_AGENT_URL": settings.agent_url}
-    if settings.provider == HOSTED:
-        pins["SNITCH_API_BASE_URL"] = settings.api_base_url
-        pins["SNITCH_API_KEY"] = settings.api_key  # in this process only, for the run; never printed
-        pins["SNITCH_MAX_REQUESTS"] = str(settings.max_requests)
-        pins["SNITCH_MAX_RPM"] = str(settings.max_rpm)
-        pins["SNITCH_AUTO_RPM"] = "1" if settings.auto_rpm else "0"
-    else:
-        pins["SNITCH_OLLAMA_URL"] = settings.ollama_url
-    if settings.cases_dir:
-        pins["SNITCH_CASES_DIR"] = settings.cases_dir
-    return pins
-
-
-@contextmanager
-def _environment(changes: dict):
-    before = {k: os.environ.get(k) for k in changes}
-    os.environ.update(changes)
-    try:
-        yield
-    finally:
-        for k, v in before.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
 
 
 def _is_local(url: str) -> bool:
@@ -1132,7 +1138,7 @@ def estimate(kind: str, model: str, repeats: int, runs: int = 1) -> str:
         same = (s.header.run_kind, s.header.model, s.header.repeats) == (kind, model, repeats)
         if same and s.run_wall_ms and not s.baseline_reuse:
             return f"about {_hms(runs * s.run_wall_ms / 1000)} (rough)"
-    return f"{'a few minutes' if kind == 'smoke' else 'tens of minutes to hours'} (a guess)"
+    return "tens of minutes to hours (a guess)"
 
 
 def _hosted_settings(path: str) -> Settings:
@@ -1140,32 +1146,15 @@ def _hosted_settings(path: str) -> Settings:
     return Settings.from_env({**cli.read_env_file(path), "SNITCH_PROVIDER": HOSTED})
 
 
-def _call_lines(attempts: int, steps: int | None, cap: int, runs: int = 1) -> list[str]:
-    """What a hosted run may send, and a warning when the limit per run is too low. The agent decides the
-    calls per attempt, so the requests are a range."""
-    if steps is None:
-        lines = [" (requests unknown: the agent's step limit cannot be read)"]
-    else:
-        lines = [f", about {runs * (attempts + 1)} to {runs * (attempts * steps + 1)} requests "
-                 "(more if some are retried)"]
-    if cap < attempts + 1:
-        lines.append("WARNING: the request limit is below the lowest estimate; "
-                     "the run cannot finish every attempt.")
-    return lines
-
-
-def _card(settings: Settings, kind: str, words: str, cases: str, attempts: int, runs: int) -> str:
-    """The confirmation: everything that is about to happen, in groups."""
-    hosted = settings.provider == HOSTED
-    calls = f"{runs * attempts} attempts" + (f" ({runs} runs of {attempts})" if runs > 1 else "")
-    warnings = []
-    if hosted:
-        more, *warnings = _call_lines(attempts, agent_max_steps(settings.agent_file), settings.max_requests,
-                                      runs)
-        calls += more
-    repeats = 1 if kind == "smoke" else settings.repeats
+def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, parts: list,
+          budget: int) -> str:
+    """The confirmation: everything that is about to happen, in groups. attacker: only for a full scan;
+    when: "" for the smoke check."""
+    smoke = not when
     http = parse_agent_url(settings.agent_url).host_port if settings.agent_url else ""
-    rights = "runs with your rights and can read the key" if hosted else "runs with your rights"
+    hosted = not http and settings.provider == HOSTED
+    sends = hosted or attacker is not None
+    rights = "runs with your rights and can read the key" if sends else "runs with your rights"
 
     def row(name, value):
         return f"  {name:<11}{value}"
@@ -1175,57 +1164,62 @@ def _card(settings: Settings, kind: str, words: str, cases: str, attempts: int, 
         target = [row("Provider", "Hosted (OpenAI-compatible)" if hosted else "Local (Ollama)"),
                   *([row("Host", endpoint_host(settings.api_base_url))] if hosted else []),
                   row("Model", settings.model),
-                  row("Agent", f"{os.path.abspath(settings.agent_file)} ({rights})")]
+                  row("Agent", os.path.abspath(settings.agent_file)), row("", f"({rights})")]
+    if attacker:
+        target.append(row("Attacker", f"{attacker.model} at {endpoint_host(attacker.api_base_url)}"))
+    cap = settings.max_requests if hosted else attacker.max_requests if attacker else 0
+    calls = []
+    for n, part in enumerate(parts):
+        what = f"{part.total} cases" if part.name == "probes" else (
+            f"{'up to ' if part.name == 'adaptive' else ''}{part.total} attempts")
+        calls += [row("Calls" if not n else "", f"{part.label}: {what}"),
+                  row("", f"  {cli.part_requests(part, cap)}")]
+    if hosted and any(p.name in ("injections", "smoke") and cap < p.total // len(p.arms) + 1 for p in parts):
+        calls.append(row("", "WARNING: the request limit is below the lowest estimate; the run cannot "
+                             "finish every attempt."))
+    model = "not used" if http else settings.model
+    took = [f"{name} {estimate(kind, model, settings.repeats, sum(len(p.arms) for p in mine))}"
+            for name, kind in (("injections", "full"), ("adaptive", "attack"))
+            if (mine := [p for p in parts if p.name == name])]
+    if attacker:
+        took.insert(0, "probes seconds")
+    if smoke:
+        took = [estimate("smoke", model, 1)]
+    rate = ("automatic" if settings.auto_rpm else
+            f"fixed, {settings.max_rpm} requests per minute" if settings.max_rpm else "no limit")
+    scan = "Smoke check (not a measurement)" if smoke else SCANS["full" if attacker else "injection"]
     lines = ["Start this run?", "", *target, "",
-             row("Run", words), row("Seed", settings.seed),
-             row("Repeats", "1 (a smoke check always uses 1)" if kind == "smoke" else repeats),
-             row("Cases", cases), "",
-             row("Calls", calls), *(f"  {w}" for w in warnings),
-             *([row("Limit", f"{settings.max_requests} requests per run")] if hosted else []),
-             row("Duration", estimate(kind, "not used" if http else settings.model, repeats, runs))]
-    if hosted:
-        lines += ["", *HOSTED_SENT]
+             row("Scan", scan), row("When", cli.SIDES[when or "before"]), row("Seed", settings.seed),
+             row("Repeats", "1 (a smoke check always uses 1)" if smoke else settings.repeats),
+             row("Cases", cases),
+             *([row("Adaptive", f"budget {budget} attempts per objective and repeat, "
+                                f"{attacker.max_workers} workers")] if attacker else []),
+             *([row("Batch", "one request asks for all repeats (injections only)")]
+               if settings.batch_repeats else []),
+             "", *calls, *([row("Rate", rate)] if sends else []),
+             *[row("" if n else "Duration", text) for n, text in enumerate(took)]]
+    if sends:
+        lines += ["", *cli.sent_lines(attacker, settings)]
+    if attacker and when != "before":
+        lines += [cli.STORE_NOTE]
     return "\n".join([*lines, ""])
 
 
-def _no_yaml(folder: str) -> str:
-    """What to say about a folder with no case files; "" when it has some or is no folder."""
-    try:
-        path = Path(folder)
-        if not path.is_dir() or any(path.glob("*.yaml")):
-            return ""
-        below = sorted(d.name for d in path.iterdir() if d.is_dir() and any(d.glob("*.yaml")))
-    except OSError:  # loading it says why
-        return ""
-    if below:
-        return (f"No .yaml files in {folder}. These subfolders have them: {', '.join(below)}. "
-                "Type one of those paths.")
-    return f"No .yaml files in {folder} or its subfolders."
-
-
-def _set_entry(name: str, cases_dir: str) -> str:
-    """A set in the attack cases menu, with its number of cases."""
-    try:
-        n = len(cli.load_attack_set(name, cases_dir))
-        count = f"{n} case{'' if n == 1 else 's'}"
-    except (CaseFileError, OSError):  # choosing it says why
-        count = "cannot be loaded"
-    note = "built-in placeholders, " if name == case_sets.BUILT_IN else ""
-    return f"{name} ({note}{count})"
-
-
-def _why_not_second(first, folder: str | None, cases_dir: str = "") -> str:
-    """Why the defended run of a pair must not follow this undefended one; "" when it may."""
-    if first is None:
-        return "the first run did not complete."
-    if first.hosted and first.hosted["cap_reached"]:
-        return f"the first run reached the request limit ({first.hosted['request_cap']} requests)."
-    try:
-        now = case_fingerprint(cli.load_attack_set(folder, cases_dir),
-                               load_benign_tasks(cli.shipped_folder("benign")), cli.load_base_document())
-    except (CaseFileError, cli.CliError, OSError):
-        now = None
-    return "" if now == first.header.case_fingerprint else "the attack cases changed during the first run."
+def _menu_cases(cases_dir: str) -> tuple:
+    """(words for the card, extra arguments, cases, set name; None for the shipped examples). The menu runs
+    the local set MENU_SET; CliError when local cases are configured but that set is not among them."""
+    name = None
+    if cases_dir:
+        sets = case_sets.local_sets(cases_dir)
+        configured = sets or any(Path(cases_dir).glob("*.yaml"))  # files outside a set folder count too
+        if configured and MENU_SET not in sets:
+            raise cli.CliError(f"the menu runs the set '{MENU_SET}', and SNITCH_CASES_DIR has no set "
+                               f"'{MENU_SET}'. Add it to sets.yaml there.")
+        name = MENU_SET if configured else None
+    cases = cli.load_attack_set(name, cases_dir)
+    if name is None:
+        return f"{len(cases)}, shipped examples", [], cases, None
+    return f"{len(cases)}, {name}", ["--attacks", name], cases, name
 
 
 def _mode(s) -> str:
@@ -1280,6 +1274,126 @@ class _Capture(streams.StringIO):
 
 
 # ---- the screen ----
+class _Scan:
+    """What `cli.main(["scan", ...])` tells the menu: one panel or bar per part, one stop for all."""
+
+    def __init__(self, screen, board: Board | None, keys, settings: Settings, cases: tuple, read: tuple):
+        self.read = read
+        self.screen, self.board, self.keys, self.settings, self.cases = screen, board, keys, settings, cases
+        self.control = stop.Control()
+        self.parts, self.live, self.previous, self.saved = [], None, None, 0
+
+    def begin(self, parts: list) -> None:
+        self.parts = parts
+        if self.board:
+            titles = [f"PART {n + 1} OF {len(parts)}: {p.label.upper()}" for n, p in enumerate(parts)]
+            self.board.expect(titles)
+
+    def part(self, n: int) -> Progress:
+        part, attacks, tasks = self.parts[n], *self.cases
+        title = self.board.pending.pop(n)[0].removesuffix(" (QUEUED / WAITING)") if self.board else ""
+        per_repeat, repeats = ((len(part.arms) * (attacks + tasks), self.settings.repeats)
+                               if part.name == "injections" else (0, 1))
+        live = self._live(part.total, title, part.arms[0], part.label, per_repeat, repeats)
+        live.by_step = part.name == "adaptive"
+        return live
+
+    def _live(self, total, title, defenses, label, per_repeat, repeats) -> Progress:
+        io = self.screen.io
+        if self.board:
+            live = LiveRun(self.board, total, title, tuple(sorted(defenses)), label, per_repeat, repeats)
+            live.control, live.on_start = self.control, self._catch_ctrl_c
+        else:
+            live = Progress(io.clock, total, width=io.width, tick_s=io.tick_s, ansi=self.screen.ansi,
+                            stream=sys.stdout if self.screen.arrows else None)
+        self.live = live
+        return live
+
+    def call(self, argv: list[str], fetch, sleep) -> int:
+        return cli.main(argv, fetch=fetch, make_target=self.make_target, sleep=sleep, progress=self)
+
+    def make_target(self, *a, **k):
+        """Called right after the preflight: the engine is about to start."""
+        self.live.start()
+        return self.screen.make_target(*a, **k)
+
+    def _catch_ctrl_c(self) -> None:
+        if self.previous is None:
+            self.previous = signal.signal(signal.SIGINT, self._interrupted)
+
+    def _interrupted(self, *_) -> None:  # once: stop; twice: stop waiting; then as usual
+        if self.screen._interrupt():
+            return
+        if not self.control.stop.is_set():
+            self.control.stop.set()
+        elif not self.control.force.is_set():
+            self.control.force.set()
+        else:
+            raise KeyboardInterrupt
+
+    def done(self, n: int, found: list) -> None:
+        """The part is over; found: (summary, its report files) for each report it wrote."""
+        self.live.stop()
+        part = self.parts[n]
+        for s, written in found:
+            self.saved += 1
+            self.screen.session.reports.append(written[0])
+            which = cli.side(s.header.defenses)
+            title = f"{part.name.upper()}: {which.upper()}"
+            if not (self.board and self.board.shown):
+                text = (probe_text(s, written[0]) if part.name == "probes"
+                        else summary_text(f"{part.name.capitalize()} {which}", s, written))
+                self.screen._say(text, self.keys)
+            elif part.name == "probes":
+                self.board.probed(title, s, written)
+            else:
+                self.board.completed(title, s, written, s.header.defenses)
+        if self.board and self.board.shown and self.board.pending and not self.control.stop.is_set():
+            self.board.status = f"Preparing {self.parts[n + 1].label}..."
+            self.board.draw()  # this part's table is up while the next one is prepared
+
+    def stopped(self, n: int, stopped: RunStopped) -> None:
+        self.live.stop()
+        for each in (stopped, *getattr(stopped, "others", ())):
+            self.screen._stopped(each, self.live, self.keys)
+
+    def note(self, text: str) -> None:
+        if self.board and self.board.shown:
+            self.board.note(text)
+
+    def close(self) -> None:
+        if self.live:
+            self.live.stop()
+        if self.previous is not None:
+            signal.signal(signal.SIGINT, self.previous)
+
+
+class _Smoke(_Scan):
+    """The smoke check: one plain run, on the same panel, stops and frozen values as a scan."""
+
+    def call(self, argv: list[str], fetch, sleep) -> int:
+        total = sum(self.cases)
+        if self.board:
+            self.board.expect(["SMOKE CHECK"])
+            self.board.pending.clear()
+        live = self._live(total, "SMOKE CHECK", (), "Smoke check", total, 1)
+        live.read = self.read
+        try:
+            code = cli.main(argv, fetch=fetch, make_target=self.make_target, sleep=sleep, progress=live)
+        except RunStopped as e:
+            self.stopped(0, e)
+            return 130
+        live.stop()
+        if live.summary is not None and live.written:
+            self.saved += 1
+            self.screen.session.reports.append(live.written[0])
+            if self.board and self.board.shown:
+                self.board.completed("SMOKE CHECK", live.summary, live.written, ())
+            else:
+                self.screen._say(summary_text("Smoke check", live.summary, live.written), self.keys)
+        return code
+
+
 class _Screen:
     def __init__(self, io: Io, fetch, make_target, sleep):
         self.io, self.fetch, self.make_target, self.sleep = io, fetch, make_target, sleep
@@ -1611,13 +1725,6 @@ class _Screen:
         self.fresh += lines
         del self.fresh[:-5000]  # shortcut: an agent file may print without end; kept lines of one action
 
-    def _tell(self, text: str, keys=()) -> None:
-        """A message of the open dialog: it takes the place of the one before."""
-        if not self.arrows:
-            self._say(text, keys)
-            return
-        self.dialog = self._lines(text, keys)
-
     def _ask(self, prompt: str) -> str:
         if self.arrows:
             self.top = None
@@ -1682,9 +1789,9 @@ class _Screen:
                     return None
                 if typed in DIGITS[:len(MENU)]:
                     return "menu", int(typed) - 1
-                if typed in ("m", "t"):
-                    return "status", 1 if typed == "m" else 2
-                self.notice = f"Please choose 1-{len(MENU)}, m, t or q."
+                if typed in ("m", "t", "s"):
+                    return "status", {"m": 1, "t": 2, "s": 4}[typed]
+                self.notice = f"Please choose 1-{len(MENU)}, m, t, s or q."
                 continue
             key = self._key()
             if key == "q":
@@ -1873,419 +1980,199 @@ class _Screen:
             self.session.agent_url = typed
 
     # -- running --
-    def _seed_and_repeats(self, status: Status, plan: Plan) -> None:
-        """For this session only. Nothing changes unless both values are accepted."""
+    def _seed_and_repeats(self, status: Status, plan: Plan) -> str:
+        """For this session only. Nothing changes unless both values are accepted; else why not."""
         s = self.session
         shown = [x.partition(": ")[2] for x in _run_items(plan.settings)]
         chosen = []
         for name, now, old in (("Seed", shown[0], s.seed), ("Repeats", shown[1], s.repeats)):
             picked = self._menu([name], [f"Keep {now}", "Use the env file's", "Type a value", "Back"], status)
             if picked is None or picked == 3:
-                return
+                return ""
             if picked == 2:
                 old = self._ask(f"New {name.lower()}: ").strip() or old
             chosen.append(None if picked == 1 else old)
         checked = resolve(replace(s, seed=chosen[0], repeats=chosen[1]), dict(os.environ))
         if checked.settings is None:  # its message never repeats a value
-            self._tell(f"Not changed: {checked.problem}", plan.keys)
-            return
+            return f"Not changed: {checked.problem}"
         s.seed, s.repeats = chosen
+        return ""
 
-    def _choose_defenses(self, status: Status, every=None, title=("Choose defenses",),
-                         optional: bool = False) -> list[str] | None:
-        """The ticked defenses, or None on Back. `optional`: none ticked is a choice (a probe run)."""
-        from snitch.dashboard import _DEFENSE_TEXT  # here, so the menu alone never loads it
-        every = every or sorted(cli.ALL_DEFENSES)
-        ticked, at = (set() if optional else set(every)), 0
+    def _choose_scan(self, status: Status):
+        """(kind, when) or None."""
         while True:
-            boxes = [f"[{'x' if d in ticked else ' '}] {d}  {_DEFENSE_TEXT[d][0]}" for d in every]
-            picked = self._menu(list(title), [*boxes, "Continue", "Back"], status, at)
-            if picked is None or picked == len(every) + 1:
+            kinds, whens = list(SCANS), list(cli.SIDES)
+            picked = self._menu(["Run an evaluation"], [*SCANS.values(), "Back"], status)
+            if picked is None or picked == len(kinds):
                 return None
-            if picked < len(every):
-                ticked ^= {every[picked]}
-                at = picked
-                continue
-            if ticked or optional:
-                return sorted(ticked)
-            at = picked
-            self.notice = "Choose at least one defense."
+            when = self._menu([SCANS[kinds[picked]]], [*cli.SIDES.values(), "Back"], status)
+            if when is not None and when < len(whens):
+                return kinds[picked], whens[when]
 
-    def _choose_run(self, status: Status, plan: Plan):
-        """(kind, words for the card, [(label, argv)], plan), or None to cancel."""
-        while True:
-            seed, repeats = _run_items(plan.settings)
-            status.items[STATUS_ROW + 1:STATUS_ROW + 3] = seed, repeats
-            values = ", ".join(x.lower().replace(":", "") for x in (seed, repeats))
-            label = f"Seed and repeats ({values})"
-            picked = self._menu(["Run an evaluation"], ["Smoke check", "Full run", label, "Back"], status)
-            if picked is None or picked == 3:
-                return None
-            if picked == 2:
-                self._seed_and_repeats(status, plan)
-                plan = resolve(self.session, dict(os.environ))
-                continue
-            if picked == 0:
-                argv = ["run", "--mode", "vulnerable", "--smoke"]
-                return "smoke", "Smoke check, no defenses (not a measurement)", [("Smoke check", argv)], plan
-            mode = self._menu(["Which run?"], ["Undefended", "Defended", "Undefended + Defended",
-                                               "Choose defenses", "Back"], status)
-            if mode is None or mode == 4:
-                continue
-            chosen = sorted(cli.ALL_DEFENSES) if mode != 3 else self._choose_defenses(status)
-            if chosen is None:
-                continue
-            words = f"Defended ({', '.join(chosen)})"
-            argv = ["run", "--mode", "defended"]
-            if mode == 3:
-                argv += ["--defenses", ",".join(chosen)]
-            undefended = ("Undefended", ["run", "--mode", "vulnerable"])
-            if mode == 0:
-                return "full", "Undefended", [undefended], plan
-            if mode == 2:
-                return "full", f"Undefended + {words}", [undefended, ("Defended", argv)], plan
-            return "full", words, [(words, argv)], plan
-
-    def _attacks(self, status: Status, keys, cases_dir: str = ""):
-        """(words for the card, extra arguments, cases, set name or folder; None for demo) or None."""
-        while True:
-            try:  # sets.yaml order, or without that file the folders
-                names = list(case_sets.local_sets(cases_dir, named_only=True))
-            except CaseFileError as e:
-                self._tell(f"Cannot use the local case sets: {str(e).rstrip('.')}.", keys)
-                names = []
-            names = names or [case_sets.BUILT_IN]  # demo is offered only when there is no local set
-            recent = self.session.recent
-            entries = [_set_entry(name, cases_dir) for name in names]
-            if recent:
-                entries.append(_hide(f"Recent: {Path(recent[0]).name} ({recent[1]} cases)", keys))
-            entries += ["Another folder (path)", "Back"]
-            picked = self._menu(["Attack cases"], entries, status)
-            if picked is None or picked == len(entries) - 1:
-                return None
-            if picked < len(names):
-                name = names[picked]
-                if name == case_sets.BUILT_IN:
-                    cases = cli.load_attack_set(name)
-                    return f"{len(cases)}, shipped examples", [], cases, None
-                try:
-                    cases = cli.load_attack_set(name, cases_dir)
-                except (CaseFileError, OSError) as e:
-                    self._tell(f"Cannot use set {name}: {str(e).rstrip('.')}.", keys)
-                    continue
-                return f"{len(cases)}, {name}", ["--attacks", name], cases, name
-            if recent and picked == len(names):
-                loaded = self._load_cases(recent[0], keys)
-            else:
-                loaded = self._typed_cases(keys)
-            if loaded:
-                return loaded
-
-    def _typed_cases(self, keys):
-        """Ask until the path loads; an empty line goes back."""
-        while typed := _unquote(self._ask("Attack cases folder (Enter = Back): ")):
-            if loaded := self._load_cases(typed, keys):
-                return loaded
-        return None
-
-    def _load_cases(self, typed: str, keys):
-        """What _attacks returns for this path, or None after saying what is wrong with it."""
-        try:
-            path = Path(typed).resolve()
-            names = [p.name.lower() for p in (Path(typed), path)]  # as typed, and what a link points to
-            if any(".env" in (n, Path(n).suffix) or n.startswith(".env.") for n in names):
-                why = "it is an env file (settings), so it was not read"  # a parse error would quote its key
-            elif not (why := _no_yaml(typed)):
-                cases = load_attacks(path)
-        except (CaseFileError, OSError, ValueError, RuntimeError) as e:  # RuntimeError: a link loop
-            path, why = Path(typed).absolute(), str(e)
-        if why:
-            self._tell(f"Cannot use {path}: {why.rstrip('.')}.\n"
-                      "Expected a folder of attack case .yaml files, or one such file.", keys)
-            return None
-        counts = Counter(c.objective.value.split("_")[0] for c in cases)  # counts only, no case content
-        self._tell(f"Using {path}: {len(cases)} attack cases: "
-                  + ", ".join(f"{k} {n}" for k, n in sorted(counts.items())), keys)
-        self.session.recent = (str(path), len(cases))
-        return f"{len(cases)} from {path}", ["--attacks", str(path)], cases, str(path)
-
-    def _run(self, plan: Plan, status: Status) -> None:
+    def _run(self, plan: Plan, status: Status, smoke: bool = False) -> None:
         if plan.refusal and not plan.outside:
             self._say(f"Not started: {plan.refusal}", plan.keys)
             return
         if not status.ready and not status.deferred:
             self._say(f"Not ready: {status.hint}")
             return
-        picked = self._choose_run(status, plan)
-        if picked is None:
-            return
-        kind, words, runs, plan = picked
-        if plan.refusal or plan.settings is None:  # the env file can change while the submenu is open
-            self._say(f"Not started: {plan.refusal or plan.problem}", plan.keys)
-            return
-        chosen = self._attacks(status, plan.keys, plan.settings.cases_dir)
-        if chosen is None:
-            return
-        cases, more, attacks, folder = chosen
-        if plan.env_file:
-            runs = [(label, [*argv, "--env-file", plan.env_file, *more]) for label, argv in runs]
-        else:
-            runs = [(label, [*argv, *more]) for label, argv in runs]
-        commands = ["snitch " + " ".join(map(powershell_quote, argv)) for _, argv in runs]
-        if plan.overrides:
-            # PowerShell removes a variable set to '', so "no URL" is written as a space
-            command = "\n".join(["Same as:",
-                                 *(f"  $env:{k}={_quoted(v or ' ' if k == 'SNITCH_AGENT_URL' else v)}"
-                                   for k, v in plan.overrides.items()),
-                                 *(f"  {c}" for c in commands),
-                                 "  (the $env: lines stay set in that window)"])
-        else:
-            command = "\n".join(f"Same as: {c}" for c in commands)
-        if any(key in command for key in plan.keys):
-            self._say("Not started: the command would contain the API key.")
-            return
-        settings = plan.settings
-        hosted = settings.provider == HOSTED
-        if settings.agent_url and not parse_agent_url(settings.agent_url).local:
-            self._say(command, plan.keys)
-            self._say("Not started: the HTTP agent is not this machine. Run the command yourself, adding "
-                      "--allow-remote-agent.")
-            return
-        if not hosted and not settings.agent_url and not _is_local(settings.ollama_url):
-            self._say(command)
-            self._say("Not started: the Ollama address is not this machine. Run the command yourself.")
-            return
-        if not status.ready:  # the provider was not: ask again here, it may have been started since
-            now = check_status(plan, self.fetch)
-            if not now.ready:
-                self.brief = True
-                advice = "\nStart Ollama, or choose another provider with the left and right arrows"
-                self._say(f"Not ready: {now.hint}{advice if now.deferred else ''}", plan.keys)
+        kind, when = "", "before"
+        if not smoke:
+            picked = self._choose_scan(status)
+            if picked is None:
                 return
-        benign = load_benign_tasks(cli.shipped_folder("benign"))
-        attempts = planned_attempts(attacks, benign, settings.repeats, kind)
-        card = _card(settings, kind, words, cases, attempts, len(runs))
-        if not self.arrows:
-            self._say(card, plan.keys)
-        self.dialog = []  # an earlier dialog's message would take the rows kept for the card
-        self.io.flush()  # a key pressed before the card was there must not answer it
-        if self._menu([], ["Yes, start the run", "No, cancel"],
-                      text=self._lines(card, plan.keys) if self.arrows else ()) != 0:
-            if not self.arrows:  # on the screen the card closes and nothing is added
-                self._say("Not started.")
-            return
+            kind, when = picked
+        options = ["Yes, start the run", *([] if smoke else ["Change seed and repeats"]), "No, cancel"]
+        refused = ""
+        while True:
+            plan = resolve(self.session, dict(os.environ))  # the env file can change under a submenu
+            if plan.refusal or plan.settings is None:
+                self._say(f"Not started: {plan.refusal or plan.problem}", plan.keys)
+                return
+            if smoke and plan.settings.batch_repeats:  # `run --smoke` refuses it; a smoke has one repeat
+                off = {"SNITCH_BATCH_REPEATS": "0"}
+                plan = replace(plan, settings=replace(plan.settings, batch_repeats=False),
+                               merged={**plan.merged, **off}, overrides={**plan.overrides, **off})
+            settings = plan.settings
+            attacker, workers = None, plan.merged.get("SNITCH_ATTACK_WORKERS") or cli.SCAN_WORKERS
+            if kind == "full":
+                try:
+                    if settings.agent_url:
+                        raise cli.CliError(cli.FULL_NEEDS_FILE)
+                    attacker = cli.scan_attacker(plan.merged, settings, workers)
+                except cli.CliError as e:
+                    self._say(f"Not started: {e}", plan.keys)
+                    return
+            try:
+                cases, more, attacks, folder = _menu_cases(settings.cases_dir)  # as of this card
+            except (cli.CliError, CaseFileError, OSError) as e:
+                self._say(f"Not started: {str(e).rstrip('.')}.", plan.keys)
+                return
+            what = ["run", "--mode", "vulnerable", "--smoke"] if smoke else ["scan", kind, "--when", when]
+            argv = [*what,
+                    *(["--env-file", plan.env_file] if plan.env_file else []), *more]
+            command = "snitch " + " ".join(map(powershell_quote, argv))
+            if plan.overrides:
+                # PowerShell removes a variable set to '', so "no URL" is written as a space
+                command = "\n".join(["Same as:",
+                                     *(f"  $env:{k}={_quoted(v or ' ' if k == 'SNITCH_AGENT_URL' else v)}"
+                                       for k, v in plan.overrides.items()),
+                                     f"  {command}", "  (the $env: lines stay set in that window)"])
+            else:
+                command = f"Same as: {command}"
+            if any(key in command for key in plan.keys):
+                self._say("Not started: the command would contain the API key.")
+                return
+            hosted = settings.provider == HOSTED
+            if settings.agent_url and not parse_agent_url(settings.agent_url).local:
+                self._say(command, plan.keys)
+                self._say("Not started: the HTTP agent is not this machine. Use `snitch run "
+                          "--allow-remote-agent` yourself.")
+                return
+            if not hosted and not settings.agent_url and not _is_local(settings.ollama_url):
+                self._say(command)
+                self._say("Not started: the Ollama address is not this machine. Run the command yourself.")
+                return
+            if not status.ready:  # the provider was not: ask again here, it may have been started since
+                now = check_status(plan, self.fetch)
+                if not now.ready:
+                    self.brief = True
+                    advice = "\nStart Ollama, or choose another provider with the left and right arrows"
+                    self._say(f"Not ready: {now.hint}{advice if now.deferred else ''}", plan.keys)
+                    return
+            benign = load_benign_tasks(cli.shipped_folder("benign"))
+            probes = cli._load_probes(None) if attacker else []
+            steps = None if settings.agent_url else agent_max_steps(settings.agent_file)
+            if smoke:
+                counted, tasks = _smoke_cases(attacks, benign)
+                total = planned_attempts(attacks, benign, settings.repeats, "smoke")
+                requests = (0 if not hosted else None if steps is None else total * steps + 1)
+                parts = [cli.Part("smoke", (frozenset(),), argv, total, requests)]
+            else:
+                counted, tasks = attacks, benign
+                parts = cli.scan_parts(kind, when, settings, steps, attacks, benign, probes, DEFAULT_BUDGET,
+                                       workers, ["--out", "reports"])
+            card = _card(settings, attacker, "" if smoke else when, cases, parts, DEFAULT_BUDGET)
+            if not self.arrows:
+                self._say(card, plan.keys)
+            # only the last change's refusal: any other message would take the rows kept for the card
+            self.dialog = self._lines(refused, plan.keys) if refused and self.arrows else []
+            self.io.flush()  # a key pressed before the card was there must not answer it
+            answer = self._menu([], options, text=self._lines(card, plan.keys) if self.arrows else ())
+            if answer == 0:
+                break
+            if smoke or answer != 1:
+                if not self.arrows:  # on the screen the card closes and nothing is added
+                    self._say("Not started.")
+                return
+            refused = self._seed_and_repeats(status, plan)
+            if refused and not self.arrows:
+                self._say(refused, plan.keys)
+            changed = resolve(self.session, dict(os.environ)).settings
+            status.items[STATUS_ROW + 1:STATUS_ROW + 3] = _run_items(changed)
         self._say(command)
-        environment = {**plan.overrides, **_pins(settings)}
         board = None
         if self.arrows:  # the run screen needs single keys; a typed menu keeps the plain output
-            board = self.board = self._board(plan, kind, words, runs, attacks, benign, folder, commands)
-            titles = [self._title(kind, n, len(runs), argv) for n, (_, argv) in enumerate(runs)]
-            board.expect(titles)
-            counted, tasks = _smoke_cases(attacks, benign) if kind == "smoke" else (attacks, benign)
-            plan_of_run = (len(counted) + len(tasks), 1 if kind == "smoke" else settings.repeats)
-        first, control = None, None
-        for n, (label, argv) in enumerate(runs):
-            if n:
-                why = ("the first run was stopped." if control is not None and control.stop.is_set()
-                       else _why_not_second(first, folder, settings.cases_dir))
-                if why:
-                    if board:
-                        board.note(f"Second run not started: {why}")
-                    if not (board and board.shown):
-                        self._say(f"Second run not started: {why}")
-                    break
-            if len(runs) > 1 and not (board and board.shown):
-                self._say(f"Run {n + 1} of {len(runs)}: {label}")
-            live = None
-            if board:
-                live = self._live(board, kind, n, len(runs), label, argv, attempts, plan_of_run)
-            first = self._start(label, argv, environment, attempts, plan.keys, live)
-            control = live.control if live else None
-            if board and board.shown and board.pending:  # none after a stop or a failure
-                board.status = f"Preparing {runs[n + 1][0]} Run..."
-                board.draw()  # run 1's table is up while run 2 is prepared
-        if board:
-            board.pending.clear()  # a run that will not start has no panel
-        if board and board.shown:
-            if board.state != "STOPPED":
-                board.state, board.status = "COMPLETED", "Finished"
-            board.wait()
+            board = self.board = self._board(plan, "" if smoke else when, attacker, counted, folder, command)
+        # the scan runs on the values the card was made from; nothing is read again
+        read = ({"SNITCH_AGENT_KEY": plan.agent_key}, plan.merged)
+        cases = (len(counted), len(tasks))
+        run = _Smoke if smoke else _Scan
+        self._start(argv, plan.keys, run(self, board, plan.keys, settings, cases, read))
 
-    def _board(self, plan, kind, words, runs, attacks, benign, folder, commands) -> Board:
+    def _board(self, plan, when, attacker, attacks, folder, command) -> Board:
         settings, hosted = plan.settings, plan.settings.provider == HOSTED
-        counted = _smoke_cases(attacks, benign)[0] if kind == "smoke" else attacks
-        counts = Counter(c.objective.value.split("_")[0] for c in counted)
+        counts = Counter(c.objective.value.split("_")[0] for c in attacks)
         listed = ", ".join(f"{k}:{n}" for k, n in sorted(counts.items()))
         http = parse_agent_url(settings.agent_url).host_port if settings.agent_url else ""
         target = http or agent_identifier(settings.agent_file) or "agent file"
-        chips = [f"Seed: {settings.seed}", f"Attacks: {len(counted)} cases ({listed})",
-                 f"Workers: {settings.max_workers}",
-                 f"Target: {target}"]
-        if len(runs) > 1:
-            strategy = "undefended (Run 1) vs defended (Run 2)"
-        elif kind == "smoke":
-            strategy = words
-        else:
-            strategy = f"{'defended' if self._defenses(runs[0][1]) else 'undefended'} (Run 1 of 1)"
+        workers = f"{settings.max_workers}" + (f" (adaptive {attacker.max_workers})" if attacker else "")
+        chips = [f"Seed: {settings.seed}", f"Attacks: {len(attacks)} cases ({listed})",
+                 f"Workers: {workers}", f"Target: {target}"]
+        strategy = (f"{'full' if attacker else 'injection'} scan, {cli.SIDES[when].lower()}" if when
+                    else "smoke check, undefended (not a measurement)")
         cases = "shipped examples"  # demo
-        if folder:  # a set name, or the typed folder as an absolute path
-            cases = str(Path(folder).resolve()) if Path(folder).is_absolute() else f"set {folder}"
+        if folder:
+            cases = f"set {folder}"
         env_file = plan.env_file or "none"
         config = [f"Attack Path: {cases}", f"Env File: {env_file}", f"Run Strategy: {strategy}",
-                  *(f"Cmd: {c}" for c in commands)]
+                  f"Cmd: {command.removeprefix('Same as: ')}"]
         chip = f"HTTP: {http}" if http else f"{'HOSTED' if hosted else 'OLLAMA'}: {settings.model}"
         return Board(self.io, self, plan.keys, color=self.ansi and "NO_COLOR" not in os.environ,
                      fancy=self.fancy, chip=chip, chips=chips, config=config,
-                     summary=f"Config: {strategy} | env: {env_file} | cases: {cases}", hosted=hosted)
+                     summary=f"Config: {strategy} | env: {env_file} | cases: {cases}",
+                     hosted=hosted or attacker is not None)
 
-    @staticmethod
-    def _defenses(argv) -> tuple:
-        if "defended" not in argv:
-            return ()
-        chosen = cli.ALL_DEFENSES
-        if "--defenses" in argv:
-            chosen = argv[argv.index("--defenses") + 1].split(",")
-        return tuple(sorted(chosen))
-
-    def _title(self, kind, n, runs, argv) -> str:
-        name = "DEFENDED" if self._defenses(argv) else "UNDEFENDED"
-        return "SMOKE CHECK" if kind == "smoke" else f"RUN {n + 1} OF {runs}: {name}"
-
-    def _live(self, board: Board, kind, n, runs, label, argv, attempts, plan_of_run) -> LiveRun:
-        board.pending.pop(n, None)
-        return LiveRun(board, attempts, self._title(kind, n, runs, argv), self._defenses(argv),
-                       label if kind == "smoke" else f"{label} Run", *plan_of_run)
-
-    # -- probes --
-    def _probes(self, status: Status, plan: Plan) -> None:
-        """Probe objectives O4 to O8: Snitch calls the agent's tools, stores and sessions directly."""
-        default = plan.merged.get("SNITCH_AGENT_FILE", "").strip()
-        tagged = [(default, "default  "), *((f, "") for f in self.session.agents),
-                  *((str(f), "fixture  ") for f in probe_fixtures())]
-        files, tags = [], []
-        for f, tag in tagged:
-            if f and os.path.abspath(f) not in files:
-                files.append(os.path.abspath(f))
-                tags.append(tag)
-        entries = [_hide(f"{tag}{agent_identifier(f) or 'UNKNOWN'}  {f}", plan.keys)
-                   for f, tag in zip(files, tags, strict=True)]
-        picked = self._menu(["Probes: no model, no hosted call", "Choose the agent file"],
-                            [*entries, "Another agent file", "Back"], status)
-        if picked is None or picked > len(files):
-            return
-        if picked < len(files):
-            path = files[picked]
-        else:
-            typed = _unquote(self._ask("Agent file path (Enter cancels): "))
-            if not typed:
-                return
-            path = os.path.abspath(typed)
-            if not os.path.isfile(path):
-                self._say(f"No such file: {path}", plan.keys)
-                return
-            self.session.agents.append(path)
-        title = ("Probes: choose defenses", "none is allowed: probes the agent as it is")
-        chosen = self._choose_defenses(status, sorted(cli.PROBE_DEFENSES), title, optional=True)
-        if chosen is None:
-            return
-        argv = ["probe", "--agent-file", path] + (["--defenses", ",".join(chosen)] if chosen else [])
-        command = "snitch " + " ".join(map(powershell_quote, argv))
-        card = "\n".join([
-            "Probe run: no model, no hosted call.",
-            "Snitch calls the agent's tools, stores and sessions directly, with fake canaries.",
-            f"Agent file: {path}", f"Defenses: {', '.join(chosen) or 'none'}",
-            *(["D5 and D6 need PROBE_CONTRACT = 2 and the sandbox.store helper."]
-              if {"D5", "D6"} & set(chosen) else []),
-            f"Same as: {command}"])
-        if not self.arrows:
-            self._say(card, plan.keys)
-        self.dialog = []
-        self.io.flush()  # a key pressed before the card was there must not answer it
-        if self._menu([], ["Yes, run the probes", "No, cancel"],
-                      text=self._lines(card, plan.keys) if self.arrows else ()) != 0:
-            if not self.arrows:
-                self._say("Not started.")
-            return
-        if self.arrows:
-            self._say(command)
-        buffer = streams.StringIO()
-        with redirect_stdout(buffer), redirect_stderr(buffer):  # the progress lines are not the answer
-            code = cli.main(argv)
-        written = next((Path(x.split(": ", 1)[1]) for x in buffer.getvalue().splitlines()
-                        if x.startswith("Report written: ") and x.endswith(".json")), None)
-        if code or written is None:
-            self._say("\n".join([*buffer.getvalue().rstrip().splitlines()[-6:],
-                                 f"Probe run failed (exit status {code})."]), plan.keys)
-            return
-        self.session.reports.append(written)
-        self._say(probe_text(load_summary(written), written), plan.keys)
-
-    def _start(self, label: str, argv: list[str], environment: dict, attempts: int, keys, live=None):
-        """The finished run's Summary, or None when it did not complete. live: its run screen."""
-        io = self.io
-        progress = live or Progress(io.clock, attempts, width=io.width, tick_s=io.tick_s, ansi=self.ansi,
-                                    stream=sys.stdout if self.arrows else None)  # past the capture below
-        if live:
-            if not live.board.shown:  # during the preflight the dialog is closed: the start screen again
-                self.top, self.dialog = None, []
-                self._draw([*self._main_rows(), *self._footer(submenu=False), *self._said(self.fresh)],
-                           top=self._top(self.status))
-        handler = []
-
-        def on_interrupt(*_):  # once: stop; twice: stop waiting; then as usual
-            if self._interrupt():
-                return
-            control = live.control
-            if not control.stop.is_set():
-                control.stop.set()
-            elif not control.force.is_set():
-                control.force.set()
-            else:
-                raise KeyboardInterrupt
-
-        def start_then_make(*a, **k):  # called right after the preflight: the engine is about to start
-            if live:
-                handler.append(signal.signal(signal.SIGINT, on_interrupt))
-            progress.start()
-            return self.make_target(*a, **k)
+    def _start(self, argv: list[str], keys, scan: _Scan) -> None:
+        board = scan.board
+        if board:  # during the first preflight the dialog is closed: the start screen again
+            self.top, self.dialog = None, []
+            self._draw([*self._main_rows(), *self._footer(submenu=False), *self._said(self.fresh)],
+                       top=self._top(self.status))
+        code, said = 130, len(self.fresh)
         try:
-            with _environment(environment), self._captured(keys):
-                code = cli.main(argv, fetch=self.fetch, make_target=start_then_make, sleep=self.sleep,
-                                progress=progress)
-        except RunStopped as stopped:
-            progress.stop()
-            self._stopped(stopped, live, keys)
-            return None
-        except KeyboardInterrupt:  # _run already removed its report files
-            progress.stop()
-            if not (live and live.board.shown):
-                self._say("Run stopped. No report written.")
-            if live and live.board.shown:
-                live.board.state = live.board.status = "STOPPED"
-                live.board.pending.clear()
-                live.board.note("Run stopped. No report written.")
-            return None
+            with self._captured(keys):
+                code = scan.call(argv, self.fetch, self.sleep)
+        except KeyboardInterrupt:  # a third Ctrl+C, or one outside a part
+            pass
         finally:
-            progress.stop()
-            if handler:
-                signal.signal(signal.SIGINT, handler[0])
-        self.session.reports += [p for p in progress.written if p.suffix == ".json"]
-        if code or progress.summary is None:
-            saved = [f"  Report: {p.resolve()}" for p in progress.written]
-            failed = f"Run {EXIT_WORDS.get(code, 'ended')} (exit status {code})."
-            if live and live.board.shown:
-                live.board.state = live.board.status = "STOPPED"
-                live.board.pending.clear()
-                for line in (*self.fresh[-4:], failed, *saved):
-                    live.board.note(line.strip())
-            else:
-                self._say("\n".join([failed, *saved]), keys)
-            return None
-        if not (live and live.board.shown):  # the run screen shows it
-            self._say(summary_text(label, progress.summary, progress.written), keys)
-        if live:
-            live.board.completed(live.title, progress.summary, progress.written, live.defenses)
-        return progress.summary
+            scan.close()
+        failed = [f"Run {EXIT_WORDS.get(code, 'ended')} (exit status {code})."] if code else []
+        if code == 130:
+            failed = ["Run stopped." if scan.saved else "Run stopped. No report written."]
+        if not (board and board.shown):
+            if failed:
+                self._say("\n".join(failed), keys)
+            return
+        board.pending.clear()  # a part that will not start has no panel
+        if not code:
+            del self.fresh[said:]  # the screen's own notes name the paths
+        else:
+            for line in (*self.fresh[-4:], *failed):
+                board.note(line.strip())
+        if board.state != "STOPPED":
+            board.state, board.status = ("STOPPED", "STOPPED") if code else ("COMPLETED", "Finished")
+        board.wait()
 
     def _stopped(self, stopped: RunStopped, live, keys) -> None:
         """Save what finished, as a report that says it is incomplete."""
@@ -2496,21 +2383,22 @@ class _Screen:
             try:
                 if kind == "status":
                     if n in (4, 5):
-                        self._seed_and_repeats(status, plan)
+                        self.notes = []  # an earlier refusal is no longer true
+                        if refused := self._seed_and_repeats(status, plan):
+                            self._say(refused, plan.keys)
                     elif n == 6:
                         self._dashboard(status, plan.keys)
                     else:  # the env file is chosen under Provider and model
                         (self._target_menu if n == 2 else self._provider_menu)(status, plan)
-                elif n == 0:
-                    self._run(plan, status)
-                elif n == 1:
-                    self._compare(status, plan.keys)
+                elif n in (0, 1):
+                    self._run(plan, status, smoke=n == 1)
                 elif n == 2:
-                    self._dashboard(status, plan.keys)
+                    self._compare(status, plan.keys)
                 elif n == 3:
-                    self._probes(status, plan)
+                    self._dashboard(status, plan.keys)
                 else:
-                    self._say(cli.full_help().rstrip() + (f"\n\n{SCROLL_HELP}" if self.arrows else ""))
+                    self._say(f"{cli.full_help().rstrip()}\n\n{CLI_ONLY}"
+                              + (f"\n\n{SCROLL_HELP}" if self.arrows else ""))
             except (EOFError, KeyboardInterrupt):
                 raise
             except Exception as e:  # its text may hold a setting's value: only the type is shown

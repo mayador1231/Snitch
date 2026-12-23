@@ -1,4 +1,5 @@
 """What the run screen shows and how it is drawn. Pure: it reads no key, clock or terminal."""
+import os
 import textwrap
 import unicodedata
 from dataclasses import dataclass, field
@@ -11,7 +12,11 @@ HELD_NOTE = "Held does not prove that the defense was the cause."
 PROGRESS_CELLS = 24
 TABLE_GAPS = (5, 6, 5, 6, 6)  # between the six result columns, in a window wide enough for all of it
 # a finished screen folds its notes into a count, but never these
-KEPT = ("Report saved:", "- Second run not started", "- This is a smoke run", "- No baseline was run")
+SAVED = "Report saved: "
+# what a finished screen shows about its files
+REPORTS = (SAVED, "- Dashboard", "- Open again", "- Left out", "- No dashboard", "- Report: ", "- No report,")
+KEPT = (*REPORTS, "- Not finished",
+        "- This is a smoke run", "- No baseline was run")
 GREEN, YELLOW, BLUE, RED = "62;191;134", "236;176;60", "86;170;235", "240;106;96"
 BORDER, DIM, WARN_BG, WARN_TEXT = "82;88;98", "134;140;150", "45;37;18", "238;212;130"
 CHIP_BG, FILL = "28;33;42", "73;153;212"
@@ -39,6 +44,7 @@ class Table:
     title: str
     rows: list[Row]
     smoke: bool = False
+    lines: list[str] = field(default_factory=list)  # set: shown in place of the columns (a probe run)
 
 
 @dataclass
@@ -265,11 +271,29 @@ def _header(p: _Paint, view: View, finished: bool) -> tuple[list[list], list[lis
     return out, chips
 
 
-def _notes(p: _Paint, view: View, finished: bool, short: bool) -> list[list]:
-    notes = view.notes  # after a stop or a failure the reason stays readable
+def _counted(notes: list[str]) -> list[str]:
+    """The "Report saved" lines as one: one report is a .json and a .md, and the V log keeps the paths."""
+    if not (saved := [n.removeprefix(SAVED) for n in notes if n.startswith(SAVED)]):
+        return notes
+    n = len({os.path.splitext(x)[0] for x in saved})
+    line = f"{n} report{'' if n == 1 else 's'} saved in {os.path.dirname(saved[0]) or '.'}"
+    return [*(x for x in notes if not x.startswith(SAVED)), line]
+
+
+def _reports(p: _Paint, view: View, notes: list[str]) -> list[list]:
+    """A finished screen's dashboard and reports, in their own box above the warnings."""
+    if not view.unfolded:
+        notes = _counted(notes)
+    body = [[_part(x)] for note in notes for x in p.wrap(note.removeprefix("- "))]
+    return p.panel("REPORTS", body, border=BORDER)
+
+
+def _notes(p: _Paint, view: View, notes: list[str], finished: bool, short: bool) -> list[list]:
+    # after a stop or a failure the reason stays readable
     if not view.unfolded and (view.state == "COMPLETED" or short):
         kept = [n for n in notes if n.startswith(KEPT)]
         count = len(notes) - len(kept)
+        kept = _counted(kept)
         word = "note: press V to read it." if count == 1 else "notes: press V to read them."
         notes = [*([f"{count} {word}"] if count else []), *kept]
     body = [[_part(x, WARN_TEXT)] for note in notes for x in p.wrap(note)]
@@ -321,7 +345,8 @@ def render(view: View, width: int, height: int | None, *, color: bool, fancy: bo
     p = _Paint(width, color, fancy)
     finished = view.state in ("COMPLETED", "STOPPED")
     header, chips = _header(p, view, finished)
-    tables = [p.panel(t.title, _table(p, t), "[ COMPLETED ]", tag_color=GREEN) for t in view.tables]
+    tables = [p.panel(t.title, [[_part(x)] for line in t.lines for x in p.wrap(line)] or _table(p, t),
+                      "[ COMPLETED ]", tag_color=GREEN) for t in view.tables]
     config = [[_part(x)] for item in view.config for x in p.wrap(f"• {item}")]
     if finished and sum(item.startswith("Cmd:") for item in view.config) == 1:
         config.append([])  # a single run's box keeps the height of a pair's
@@ -344,7 +369,10 @@ def render(view: View, width: int, height: int | None, *, color: bool, fancy: bo
         out = [*header, *(gap if finished else []), *chips]
         for panel in (config, *tables, *active, *(titles if titled else waiting)):
             out += placed(panel)
-        bottom = [*(placed(_notes(p, view, finished, short)) if view.notes else []), *footer]
+        reports = [n for n in view.notes if finished and n.startswith(REPORTS)]
+        notes = [n for n in view.notes if n not in reports]
+        bottom = [*(placed(_reports(p, view, reports)) if reports else []),
+                  *(placed(_notes(p, view, notes, finished, short)) if notes else []), *footer]
         if height is None or len(out) + len(bottom) < height:
             break
     return [p.line(x) for x in [*out, *bottom]]

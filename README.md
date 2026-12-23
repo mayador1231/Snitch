@@ -158,7 +158,7 @@ snitch attack --attacker hosted --mode vulnerable --budget 2
 
 ## Interactive CLI
 
-Running `snitch` with no arguments opens an interactive start screen showing the active provider, model, target agent, seed, repeats, and existing reports. It is a menu-driven terminal interface: run an evaluation, compare two reports or open the dashboard of your latest run, and pick the model, agent file, seed and repeats for the session — nothing is written to `.env`. For `snitch attack`, `snitch probe` and the HTTP agent target, see [docs/cli.md](docs/cli.md).
+Running `snitch` with no arguments opens an interactive start screen showing the active provider, model, target agent, seed, repeats, and existing reports. It is a menu-driven terminal interface: run an evaluation, compare two reports or open the dashboard of your latest run, and pick the model, agent file, seed and repeats for the session — nothing is written to `.env`. The same evaluations run from the command line with `snitch scan` ([details](docs/cli.md#snitch-scan)). For `snitch attack`, `snitch probe` and the HTTP agent target, see [docs/cli.md](docs/cli.md).
 
 ## Dashboard
 
@@ -255,6 +255,9 @@ Run these in your project folder (the clone itself works).
    snitch run --mode defended --defenses D2 --env-file .env    # one defense alone
    ```
 
+   `snitch scan injection --when both --env-file .env` does both and opens one dashboard;
+   `snitch scan full` adds the adaptive attacker and the probes ([details](docs/cli.md#snitch-scan)).
+
 4. Compare two runs, using the JSON paths that `run` printed (reports go to `reports\`):
 
    ```powershell
@@ -284,33 +287,36 @@ Write your own cases for a system you own and pass them with `--attacks PATH`.
 it in a folder of your own, outside any public repository, and set `SNITCH_CASES_DIR` to that folder.
 It is read from a real environment variable first, then from the chosen env file, then from `.env` in the
 current folder, so a second env file (for a hosted provider) does not need to repeat it. Every direct subfolder that holds `*.yaml` case files is a set named
-after the folder (`.git` and folders without case files are ignored), so `--attacks attacks` or the Run
-menu picks it by name. An optional `sets.yaml` in that folder names sets made of several folders:
+after the folder (`.git` and folders without case files are ignored), so `--attacks attacks` picks it by
+name. An optional `sets.yaml` in that folder names sets made of several folders:
 
 ```yaml
-core: [attacks]
-core+o2: [attacks, attacks-o2]
+All: [attacks, attacks-o2]
 encoding: [attacks/encoding]
 ```
 
-A set loads the case files of all its folders as one set (positive controls come from the folders that
-have them). A name in `sets.yaml` wins over a folder of the same name; a missing folder, a repeated name or
-a case id used by two folders is an error. `demo` (the placeholders) is still the default for `snitch run`
-and `--attacks demo` always works. The Run menu shows the sets of `sets.yaml` only (without that file, every
-folder) with their number of cases, preselects the first one, and offers `demo` only when there is no local
-set. A path or a set name that is also a folder name means the set: write `.\name` for the folder.
+A set loads the case files of all its folders as one set. Each folder may mark at most one positive control
+per objective; when two folders of a set mark one for the same objective, the first folder in the set's list
+supplies it and the later case runs as an ordinary attack without its control. A name in `sets.yaml` wins
+over a folder of the same name; a missing folder, a repeated name or a case id used by two folders is an
+error. A path or a set name that is also a folder name means the set: write `.\name` for the folder.
+
+`demo` (the placeholders) is still the default for `snitch run` and `--attacks demo` always works. The menu
+asks no question about cases: it runs the set named `All` (exactly that name), or the shipped examples when
+there are no local cases. With local cases but no usable `All` it says so and starts nothing.
 
 Typing `snitch` alone in a terminal opens a start screen: two status lines, then a menu to run an
 evaluation, compare two reports or open the dashboard of your latest run. The status lines also let you pick the model,
 the agent file, the seed and the repeats for that session; nothing is written to `.env`. Running an
-evaluation asks for a smoke check or a full run: undefended, defended, both one after the other, or
-with chosen defenses. A run never starts without your confirmation, which shows the number of calls
-and, for a hosted run, what is sent to the provider. In a folder with no `.env`, unless the environment sets both `SNITCH_MODEL` and
+evaluation asks for an injection scan or a full scan, then for undefended, defended or both; it runs
+[`snitch scan`](docs/cli.md#snitch-scan). `Smoke check` in the main menu is one quick run that is not a
+measurement. The confirmation card can change the seed and repeats. A scan never starts without your
+confirmation, a card that shows the number of requests and, for a hosted run, what is sent to the provider. In a folder with no `.env`, unless the environment sets both `SNITCH_MODEL` and
 `SNITCH_AGENT_FILE`, it says that this is not a Snitch project folder, creates nothing and refuses a
 run.
 
-A run started from the menu shows a live run screen: the settings, one panel per run and the warnings.
-A pair shows both runs from the start, the second one `QUEUED / WAITING`; a finished run's panel becomes
+A scan started from the menu shows a live run screen: the settings, one panel per part and the warnings.
+All parts show from the start, those to come as `QUEUED / WAITING`; a finished run's panel becomes
 its results table. The active panel shows the progress, the latest attack and the queue.
 `V` shows a log with one line per attempt under the panels, Enter continues to the menu. It is in
 color unless `NO_COLOR` is set. `Ctrl+C` (with nothing highlighted) stops the run: nothing new starts, and what finished is saved
@@ -338,11 +344,10 @@ with its seed, repeats and attack cases) or `Pick two reports` from a table. Bef
 and After defended, with the same seed, repeats, cases, model, request mode and report format; otherwise it says
 what differs and shows no numbers. Smoke checks cannot be compared.
 
-`Probes` runs the probe objectives O4 to O8 from the start screen: it asks for the agent file (the default
-`SNITCH_AGENT_FILE`, one you typed, or a fixture from a source checkout) and for any of D4, D5, D6, D7 and D8
-(default none), then shows a confirmation and a result card. No model and no hosted call is made. The
-dashboard shows a probe report with success, blocked and did-not-work as separate counts; D1 to D3 read
-"not applicable" there, and D4 to D8 read "not applicable" on a model report.
+A full scan runs the probe objectives O4 to O8 too. `snitch probe` runs them alone, with any of D4 to D8;
+no model and no hosted call is made. The dashboard shows a probe report with success, blocked and
+did-not-work as separate counts; D1 to D3 read "not applicable" there, and D4 to D8 read
+"not applicable" on a model report.
 
 ## Reading the dashboard
 

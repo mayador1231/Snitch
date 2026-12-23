@@ -16,6 +16,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 ## Command line (`src/snitch/cli.py`)
 
 - Local case sets (`src/snitch/case_sets.py`, `SNITCH_CASES_DIR`): the real attack wording is not in the repository. A set name beats a folder of the same name in `--attacks`. Acceptable: write `.\name` for the folder. A broken `sets.yaml` also fails `--attacks PATH`, because the sets are read first; fix or move the file.
+- Of several folders in one set, only the first that marks a positive control for an objective has its control run; a later folder's control is dropped without a message, so it is not evidence about that folder's wording.
 - The report does not record a set's name, only the case ids and the fingerprint, so `compare` refuses different sets but a report cannot say which set it used.
 - `.git` is the only folder skipped by name; any other folder with `*.yaml` files directly in it is a set, so keep other YAML out of the cases folder.
 

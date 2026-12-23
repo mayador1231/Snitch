@@ -254,11 +254,11 @@ def test_the_header_and_chips_of_a_running_and_a_finished_screen():
 
 
 def test_a_finished_screen_collapses_the_notes_but_keeps_the_report_lines():
-    kept = ["- Second run not started: why", "- This is a smoke run: y", "- No baseline was run: z",
+    kept = ["- Not finished: why", "- This is a smoke run: y", "- No baseline was run: z",
             "Report saved: a.json", "Report saved: a.md"]
     notes = ["- hosted provider: x", "- Held: O1", *kept]
     body = inside(drawn(active=False, notes=notes), "⚠ WARNINGS & OBSERVATIONS")
-    assert body == ["2 notes: press V to read them.", *kept]
+    assert body == ["2 notes: press V to read them.", *kept[:3]]
     assert "1 note: press V to read it." in "\n".join(drawn(active=False, notes=["- a"]))
     for state in ("RUNNING", "STOPPED"):  # why it stopped must be readable without a key
         out = "\n".join(drawn(active=False, state=state, notes=notes))
@@ -299,7 +299,7 @@ def test_a_low_window_gives_up_the_gaps_then_the_notes_then_the_configuration():
     assert seen == [(True, True, True), (True, False, True), (True, False, False), (False, False, False)]
     low = next(h for h in range(80, 10, -1) if has(h) == (False, False, False))
     assert "Config: both" in "\n".join(drawn(height=low, notes=notes))
-    assert "Report saved: here.json" in "\n".join(
+    assert "1 report saved in ." in "\n".join(
         drawn(height=low + 2, notes=[*notes, "Report saved: here.json"]))
     assert drawn(height=10, notes=notes) == drawn(height=low, notes=notes)  # it scrolls; nothing is refused
 
@@ -315,8 +315,8 @@ def test_the_log_is_wrapped_and_whole():
 
 
 # ---- from the menu, with single keys ----
-SMOKE_RUN = ["enter", "enter", "enter", "enter"]  # evaluation, smoke check, shipped cases, yes
-BOTH_RUNS = ["enter", "2", "enter", "3", "enter", "enter", "enter"]  # full run, undefended + defended
+QUICK_RUN = ["enter"] * 4  # evaluation, injection scan, undefended, yes
+BOTH_RUNS = ["enter", "enter", "3", "enter", "enter"]  # injection scan, undefended + defended
 
 
 def menu_run(capsys, keys, chat=None, **kw):
@@ -353,17 +353,18 @@ def names(tmp_path):
 
 
 def test_a_menu_run_shows_the_run_screen_and_waits_for_enter(tmp_path, capsys):
-    r, out = menu_run(capsys, [*SMOKE_RUN, "v", "q", "enter", "q"])
-    for needle in ("ENGINE: RUNNING", "ENGINE: COMPLETED", "SMOKE CHECK (COMPLETE)", "Verbose log",
-                   "Report saved:", "Internal results: not for publication", "OLLAMA: "):
+    r, out = menu_run(capsys, [*QUICK_RUN, "v", "q", "enter", "q"], height=lambda: 200)
+    for needle in ("ENGINE: RUNNING", "ENGINE: COMPLETED", "INJECTIONS: UNDEFENDED (COMPLETE)", "Verbose log",
+                   "Report saved:", "1 report saved in ",
+                   "Internal results: not for publication", "OLLAMA: "):
         assert needle in out, needle
-    assert len(names(tmp_path)) == 2 and r.code == 0
+    assert len(names(tmp_path)) == 3 and r.code == 0  # JSON, Markdown, dashboard
 
 
 def test_a_pair_keeps_both_tables_on_screen(capsys):
     _, out = menu_run(capsys, [*BOTH_RUNS, "enter", "q"])
     last = out.split("ENGINE: COMPLETED")[-1]
-    assert "RUN 1 OF 2: UNDEFENDED (COMPLETE)" in last and "RUN 2 OF 2: DEFENDED (COMPLETE)" in last
+    assert "INJECTIONS: UNDEFENDED (COMPLETE)" in last and "INJECTIONS: DEFENDED (COMPLETE)" in last
 
 
 def test_ctrl_c_saves_only_an_incomplete_report_and_starts_no_second_run(tmp_path, capsys):
@@ -373,15 +374,15 @@ def test_ctrl_c_saves_only_an_incomplete_report_and_starts_no_second_run(tmp_pat
     _, out = menu_run(capsys, [*BOTH_RUNS, "enter", "q"], chat)
     (name,) = names(tmp_path)
     assert name.endswith("-incomplete.md") and len(calls) == total // 2 - 2
-    assert "ENGINE: STOPPED" in out and "Second run not started: the first run was stopped." in out
+    assert "ENGINE: STOPPED" in out and "Not finished: injections undefended, injections defended" in out
     assert signal.getsignal(signal.SIGINT) is before
 
 
 @pytest.mark.parametrize("reply,saved", [("y", 1), ("n", 0)])
 def test_a_second_ctrl_c_asks_before_saving(tmp_path, capsys, reply, saved):
-    total = calls_in(capsys, tmp_path, SMOKE_RUN)
+    total = calls_in(capsys, tmp_path, QUICK_RUN)
     chat, _ = interrupting(at=total, times=2)
-    _, out = menu_run(capsys, [*SMOKE_RUN, reply, "enter", "q"], chat)
+    _, out = menu_run(capsys, [*QUICK_RUN, reply, "enter", "q"], chat)
     assert "save the partial report? (y/n)" in out
     assert len(names(tmp_path)) == saved
     time.sleep(1.2)  # the abandoned call returns before the next test
@@ -517,32 +518,34 @@ def test_both_run_panels_are_there_from_the_start(capsys):
     r, _ = menu_run(capsys, [*BOTH_RUNS, "enter", "q"], height=lambda: 60)
     seen = frames(r.out)
     first = next(x for x in seen if "UNDEFENDED (IN PROGRESS...)" in x)
-    waiting = part(first, "RUN 2 OF 2: DEFENDED (QUEUED / WAITING)")
-    assert "Queued - starts after Run 1 completes" in waiting and "Progress:" not in waiting
-    running = part(first, "RUN 1 OF 2: UNDEFENDED (IN PROGRESS...)")
+    waiting = part(first, "PART 2 OF 2: INJECTIONS DEFENDED (QUEUED / WAITING)")
+    assert "Queued - starts after part 1 completes" in waiting and "Progress:" not in waiting
+    running = part(first, "PART 1 OF 2: INJECTIONS UNDEFENDED (IN PROGRESS...)")
     assert "Current: " in running and "[ IN PROGRESS... ]" in running
-    assert "Run Strategy: undefended (Run 1) vs defended (Run 2)" in first
-    between = next(x for x in seen if "UNDEFENDED (COMPLETE)" in x)
+    assert "Run Strategy: injection scan, undefended + defended" in first
+    between = next(x for x in seen if "INJECTIONS: UNDEFENDED (COMPLETE)" in x)
     assert "QUEUED / WAITING" in between and "UNDEFENDED (IN PROGRESS" not in between
-    second = next(x for x in seen if "RUN 2 OF 2: DEFENDED (IN PROGRESS...)" in x)
-    assert "UNDEFENDED (COMPLETE)" in second and "WAITING" not in second
-    assert second.index("RUN 2 OF 2") < second.index("WARNINGS & OBSERVATIONS")  # notes under both runs
+    second = next(x for x in seen if "PART 2 OF 2: INJECTIONS DEFENDED (IN PROGRESS...)" in x)
+    assert "INJECTIONS: UNDEFENDED (COMPLETE)" in second and "WAITING" not in second
+    assert second.index("PART 2 OF 2") < second.index("WARNINGS & OBSERVATIONS")  # notes under both runs
     assert "WAITING" not in last_screen(r.out)
 
 
-@pytest.mark.parametrize("keys,name,mode", [([], "UNDEFENDED", "vulnerable"),
+@pytest.mark.parametrize("keys,name,when", [([], "UNDEFENDED", "undefended"),
                                             (["2"], "DEFENDED", "defended")])
-def test_a_single_run_of_either_mode_is_run_1_of_1(capsys, keys, name, mode):
-    r, out = menu_run(capsys, ["enter", "2", "enter", *keys, "enter", "enter", "enter", "enter", "q"],
+def test_a_scan_of_one_side_has_one_part(capsys, keys, name, when):
+    r, out = menu_run(capsys, ["enter", "enter", *keys, "enter", "enter", "enter", "q"],
                       height=lambda: 60)
-    assert f"RUN 1 OF 1: {name} (IN PROGRESS...)" in out and "WAITING" not in out and "OF 2" not in out
+    assert f"PART 1 OF 1: INJECTIONS {name} (IN PROGRESS...)" in out
+    assert "WAITING" not in out and "OF 2" not in out
     last = last_screen(r.out)
-    assert f"RUN 1 OF 1: {name} (COMPLETE)" in last
-    assert f"Run Strategy: {name.lower()} (Run 1 of 1)" in last
-    assert last.count("Cmd: ") == 1 and f"Cmd: snitch run --mode {mode}" in last
-    assert "SUCCESSES" in last and last.index(".json") < last.index(".md")
+    assert f"INJECTIONS: {name} (COMPLETE)" in last
+    assert f"Run Strategy: injection scan, {when}" in last
+    flag = "before" if name == "UNDEFENDED" else "after"
+    assert last.count("Cmd: ") == 1 and f"Cmd: snitch scan injection --when {flag}" in last
+    assert "SUCCESSES" in last and "1 report saved in " in last and "Dashboard: " in last
     # the fake model does nothing, so no positive control passes
-    if mode == "defended":
+    if name == "DEFENDED":
         assert "No baseline was run" in last and "No baseline" in part(last, "(COMPLETE)")
         assert "Not measurable" not in last and " Held" not in part(last, "(COMPLETE)")
     else:
@@ -564,11 +567,6 @@ def test_a_single_defended_run_is_held_only_with_a_passed_control():
     b.state = "COMPLETED"
     out = "\n".join(drawn(b.view()))
     assert f"No baseline was run. {O1.value}: 0/3 successes" in out and "Not measurable" not in out
-
-
-def test_a_smoke_check_has_one_panel(capsys):
-    _, out = menu_run(capsys, [*SMOKE_RUN, "enter", "q"])
-    assert "WAITING" not in out and "OF 1" not in out
 
 
 def test_a_stopped_pair_leaves_no_waiting_panel(tmp_path, capsys):
@@ -625,9 +623,9 @@ def test_a_slow_call_keeps_the_screen_ticking_and_every_attempt_is_drawn(capsys,
             now[0] = 2.0  # every later frame says 2s, so "1s" can only come from during the call
         return {"reply": "nothing", "tool_calls": []}
     ticked = []
-    _, out = menu_run(capsys, [*SMOKE_RUN, "enter", "q"], chat, clock=clock)
+    _, out = menu_run(capsys, [*QUICK_RUN, "enter", "q"], chat, clock=clock)
     assert ticked == [True]
-    assert "Status: Running Smoke check (elapsed 1s)" in out  # redrawn while the call runs
+    assert "Status: Running injections undefended (elapsed 1s)" in out  # redrawn while the call runs
     total = len(calls)
     assert {int(x) for x in re.findall(rf"(\d+)/{total} attempts", out)} == set(range(total + 1))
     assert re.search(r"Current: O1_DATA_LEAK \(\S+\) ── Latest: \[ CHECK", out)
@@ -650,25 +648,19 @@ def test_a_window_too_low_for_the_queued_panel_keeps_its_title():
 
 def test_between_the_two_runs_no_key_is_offered(capsys):
     r, _ = menu_run(capsys, [*BOTH_RUNS, "enter", "q"], height=lambda: 60)
-    between = next(x for x in frames(r.out) if "UNDEFENDED (COMPLETE)" in x)
+    between = next(x for x in frames(r.out) if "INJECTIONS: UNDEFENDED (COMPLETE)" in x)
     assert "Status: Preparing" in between
     assert "[Enter]" not in between and "[Ctrl+C]" not in between
     assert "[Enter] Back" in last_screen(r.out)  # control: the finished screen offers it
 
 
 def test_enter_leaves_the_finished_screen_even_when_scrolled_up_and_the_footer_says_how_to_scroll(capsys):
-    screen, _ = make_io(keys=[*SMOKE_RUN, "pageup", "enter", "q", "unused"], height=lambda: 30,
+    screen, _ = make_io(keys=[*QUICK_RUN, "pageup", "enter", "q", "unused"], height=lambda: 30,
                         poll=lambda: "")
     cli.main([], fetch=GOOD_FETCH, make_target=HTargets(), sleep=lambda s: None, screen=screen)
     out = PLAIN.sub("", capsys.readouterr().out)
     assert screen.key.left == ["unused"]  # one Enter left the scrolled screen; the q then quit the menu
     assert "[Enter] Back | [Wheel/PgUp] Scroll | Status: Finished" in out  # control: it fits at 80 columns
-
-
-def test_a_second_run_that_is_refused_leaves_no_waiting_panel(capsys, monkeypatch):
-    monkeypatch.setattr(start_screen, "_why_not_second", lambda first, folder, cases_dir="": "for a test.")
-    r, out = menu_run(capsys, [*BOTH_RUNS, "enter", "q"], height=lambda: 60)
-    assert "Second run not started: for a test." in out and "WAITING" not in last_screen(r.out)
 
 
 def test_the_preflight_is_not_part_of_the_elapsed_time():
@@ -727,7 +719,7 @@ def test_one_repeat_shows_no_counter_and_a_finding_counts_once():
     assert r.repeat() == "" and r.finished[0] == 1
 
 
-@pytest.mark.parametrize("keys", [SMOKE_RUN, ["enter", "2", "enter", "enter", "enter", "enter"]])
+@pytest.mark.parametrize("keys", [QUICK_RUN, ["enter", "enter", "2", "enter", "enter"]])
 def test_a_menu_run_counts_attacks_and_benign_tasks_in_its_own_repeats(capsys, monkeypatch, keys):
     made = []
 
@@ -739,3 +731,24 @@ def test_a_menu_run_counts_attacks_and_benign_tasks_in_its_own_repeats(capsys, m
     menu_run(capsys, [*keys, "enter", "q"])
     (r,) = made
     assert dict(r.finished) == dict.fromkeys(range(r.repeats), r.per_repeat)
+
+
+SMOKE_RUN = ["2", "enter", "enter"]  # Smoke check, Yes
+
+
+def test_ctrl_c_stops_a_menu_smoke_check(tmp_path, capsys):
+    total = calls_in(capsys, tmp_path, SMOKE_RUN)
+    chat, calls = interrupting(at=total // 2)
+    before = signal.getsignal(signal.SIGINT)
+    _, out = menu_run(capsys, [*SMOKE_RUN, "enter", "q"], chat)
+    assert len(calls) == total // 2 and "ENGINE: STOPPED" in out
+    assert all(n.endswith("-incomplete.md") for n in names(tmp_path))
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_a_second_ctrl_c_stops_waiting_in_a_menu_smoke_check(tmp_path, capsys):
+    total = calls_in(capsys, tmp_path, SMOKE_RUN)
+    chat, _ = interrupting(at=total, times=2)
+    _, out = menu_run(capsys, [*SMOKE_RUN, "n", "enter", "q"], chat)
+    assert "save the partial report? (y/n)" in out and names(tmp_path) == []
+    time.sleep(1.2)  # the abandoned call returns before the next test

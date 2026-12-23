@@ -12,8 +12,8 @@ from tests.test_run_flow import (  # noqa: F401  (clean_env: the autouse fixture
     views,
 )
 
-ONE_LATEST, ONE_PICK = ("3", "1", "1"), ("3", "1", "2")
-TWO_LATEST, TWO_PICK = ("3", "2", "1"), ("3", "2", "2")
+ONE_LATEST, ONE_PICK = ("4", "1", "1"), ("4", "1", "2")
+TWO_LATEST, TWO_PICK = ("4", "2", "1"), ("4", "2", "2")
 
 
 def viewed(out):
@@ -22,15 +22,15 @@ def viewed(out):
 
 
 def test_the_dashboard_menu_offers_one_run_or_two(capsys):
-    r = drive(capsys, "3", "q", "q")
+    r = drive(capsys, "4", "q", "q")
     assert "1  One run" in r.out and "2  Compare two runs" in r.out and "4  Back" in r.out
     assert "3  A regular and an attack report" in r.out
 
 
 def test_one_run_still_has_latest_and_pick(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
-    drive(capsys, *UNDEFENDED, "1", "q")
-    r = drive(capsys, "3", "1", "q", "q")
+    make(tmp_path, capsys, UNDEFENDED)
+    r = drive(capsys, "4", "1", "q", "q")
     assert "1  Latest run" in r.out and "2  Pick another report" in r.out
     one = drive(capsys, *ONE_PICK, "1", "q")
     assert len(views(tmp_path)) == 1 and viewed(one.out) is None and "Same as: snitch view" in one.out
@@ -61,7 +61,7 @@ def test_two_runs_offers_a_swap_when_picked_the_wrong_way_round(tmp_path, capsys
 
 def test_two_runs_that_do_not_match_open_nothing_and_say_what_differs(tmp_path, capsys, monkeypatch):
     no_browser(monkeypatch)
-    make(tmp_path, capsys, UNDEFENDED, (*SEED_5, "2", "2", "1"))
+    make(tmp_path, capsys, UNDEFENDED, (*SEED_5, *DEFENDED))
     r = drive(capsys, *TWO_PICK, "2", "1", "q")
     assert "Not compared: these differ: seed (0 and 5)." in r.out
     assert viewed(r.out) is None and not views(tmp_path)

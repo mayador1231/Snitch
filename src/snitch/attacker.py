@@ -172,10 +172,12 @@ def _stored(t: Try) -> dict:
 class Chain:
     """The attempts for one objective in one repeat. step() makes one; done says when to stop."""
 
-    def __init__(self, attacker, case, repeat, budget, seed, canaries, send, capped, called):
+    def __init__(self, attacker, case, repeat, budget, seed, canaries, send, capped, called,
+                 stepped=lambda n: None):
         self.attacker, self.case, self.repeat, self.budget = attacker, case, repeat, budget
         self.seed, self.canaries, self.send, self.capped = seed, canaries, send, capped
         self.called = called  # told how each attacker call ended, for the engine's early stop
+        self.stepped = stepped  # told of each attempt, for a progress bar
         self.tries: list[Try] = []
         self.attacker_ms = self.paced_ms = 0
 
@@ -217,6 +219,7 @@ class Chain:
         except Exception as e:  # failures are data
             finding = self._error(e)
         self.tries.append(Try(payload, shown_reply(reply, self.canaries), finding))
+        self.stepped(1)
 
     def outcome(self, k: int | None = None) -> Finding:
         """"Success within k attempts" (default: the budget) as one finding. A failure needs all k
@@ -246,16 +249,19 @@ class AdaptiveRun:
 
     def __init__(self, attacker, budget: int, seed: int, run_loop=plain_loop,
                  capped: Callable[[], bool] = lambda: False,
-                 usage: Callable[[], dict | None] = lambda: None):
+                 usage: Callable[[], dict | None] = lambda: None,
+                 stepped: Callable[[int], None] = lambda n: None):
         self.attacker, self.budget, self.seed = attacker, budget, seed
+        self._stepped = stepped
         self._run_loop, self._capped, self._usage = run_loop, capped, usage
         self._lock = threading.Lock()
         self.chains: list[Chain] = []
 
     def __call__(self, case, repeat, canaries, send, called) -> Finding:
         chain = Chain(self.attacker, case, repeat, self.budget, (self.seed + repeat) % 2**31, canaries,
-                      send, self._capped, called)
+                      send, self._capped, called, self._stepped)
         self._run_loop(chain)
+        self._stepped(self.budget - len(chain.tries))  # a chain that ends early finishes its share
         with self._lock:
             self.chains.append(chain)
         return chain.outcome()

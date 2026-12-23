@@ -22,8 +22,8 @@ from tests.test_cli import snitch as run_cli
 
 assert clean_env  # the autouse fixture: SNITCH_* cleared, model and agent set, cwd = tmp_path, no network
 
-SMOKE = ("1", "1", "1")  # menu: run an evaluation; smoke check; shipped cases
-YES, NO = "1", "2"  # the confirmation menu
+QUICK = ("1", "1", "1")  # menu: run an evaluation; injection scan; undefended
+YES, NO = "1", "3"  # the confirmation menu (2: change seed)
 SUPPORTED = "qwen2.5-7b-jsonfix"
 LOGO = [
     "▄█████▄",
@@ -265,7 +265,7 @@ def test_a_missing_part_has_its_word_and_hint_and_blocks_the_run(tmp_path, capsy
     set_env(monkeypatch, changes)
     s = status(fetch)
     assert word in s.items and hint in s.hint and not s.ready
-    r = drive(capsys, *SMOKE, "q", fetch=fetch)
+    r = drive(capsys, *QUICK, "q", fetch=fetch)
     assert "Not ready:" in r.out and "Start this run?" not in r.out and r.targets.made == []
     assert not (tmp_path / "reports").exists()
 
@@ -274,9 +274,9 @@ START_OLLAMA = "Start Ollama, or choose another provider with the left and right
 
 
 def test_a_provider_that_is_not_ready_is_told_at_the_confirmation(tmp_path, capsys):
-    r = drive(capsys, *SMOKE, "q", fetch=unreachable)
+    r = drive(capsys, *QUICK, "q", fetch=unreachable)
     before, after = r.out.split(START_OLLAMA)
-    assert "Attack cases" in before and "Not ready: Ollama does not answer" in before
+    assert "Not ready: Ollama does not answer" in before
     assert "Start this run?" not in r.out and r.targets.made == [] and not (tmp_path / "reports").exists()
     # the menu comes back without the logo and the status lines
     assert "What do you want to do?" in after and LOGO[0] not in after and "Provider: Ollama" not in after
@@ -290,7 +290,7 @@ def test_a_provider_started_during_the_choices_runs(capsys):
 
     def start():
         up.append(True)
-        return "1"  # the shipped cases
+        return "1"  # undefended
     r = drive(capsys, "1", "1", start, YES, "q", fetch=fetch)
     assert "Not ready:" not in r.out and len(r.targets.made) == 1
 
@@ -417,9 +417,9 @@ def test_the_screen(capsys, tmp_path, monkeypatch):
                    "Env: OK · Seed: 0 · Repeats: 2 · Reports: 0 found\n",
                    "What do you want to do?\n"
                    "› 1  Run an evaluation     chosen model · rough duration · asks first\n"
-                   "  2  Compare two reports   before / after\n"
-                   "  3  Open the dashboard    latest run\n"
-                   "  4  Probes                tools, memory, sessions · no model · O4 to O8\n"
+                   "  2  Smoke check           not a measurement\n"
+                   "  3  Compare two reports   before / after\n"
+                   "  4  Open the dashboard    latest run\n"
                    "  5  Help\n"
                    "  6  Quit\n"
                    "\n"
@@ -444,7 +444,7 @@ def test_quitting_says_bye_and_exits_0(capsys, answers):
 
 def test_the_typed_menu_rejects_other_input(capsys):
     r = drive(capsys, "7", "hello", "", "q")
-    assert r.out.count("Please choose 1-6, m, t or q.") == 3
+    assert r.out.count("Please choose 1-6, m, t, s or q.") == 3
 
 
 def shown(out):
@@ -470,11 +470,11 @@ def marked(out):
 
 
 @pytest.mark.parametrize("keys,at", [
-    ([], "1  Run"), (["down"], "2  Compare"), (["up"], "Env:"), (["up", "up"], "Provider: Ollama OK"),
+    ([], "1  Run"), (["down"], "2  Smoke"), (["up"], "Env:"), (["up", "up"], "Provider: Ollama OK"),
     (["up", "up", "up"], "6  Quit"), (["up", "up", "right"], f"Model: {MODEL} OK"),
     (["up", "up", "left"], "Target"), (["up", "up", "right", "right", "right"], "Provider: Ollama OK"),
     (["up", "right"], "Seed"), (["up", "left"], "Reports"), (["up", "left", "up"], "Target"),
-    (["up", "down"], "1  Run"), (["left", "right"], "1  Run"), (["3"], "3  Open"),
+    (["up", "down"], "1  Run"), (["left", "right"], "1  Run"), (["3"], "3  Compare"),
     (["down"] * 8, "1  Run"), (["x", "9"], "1  Run")])
 def test_arrows_move_the_one_chevron(capsys, keys, at):
     r = drive(capsys, keys=[*keys, "q"])
@@ -549,7 +549,7 @@ def two_models():
 def test_a_chosen_local_model_is_used_and_shown_as_an_env_line(tmp_path, capsys):
     env = dotenv(tmp_path, SNITCH_REPEATS="2")
     before, environ = env.read_bytes(), dict(os.environ)
-    r = drive(capsys, "m", "2", *SMOKE, YES, "q", fetch=two_models())
+    r = drive(capsys, "m", "2", *QUICK, YES, "q", fetch=two_models())
     assert the_summary(tmp_path / "reports").header.model == SUPPORTED
     assert f"  $env:SNITCH_MODEL='{SUPPORTED}'" in r.out
     assert "stay set in that window" in r.out
@@ -599,35 +599,35 @@ def test_a_bad_hosted_file_is_a_message_and_changes_nothing(tmp_path, capsys, co
 
 
 # ---- run an evaluation ----
-def test_smoke_check_shows_everything_before_asking(tmp_path, capsys):
+def test_an_injection_scan_shows_everything_before_asking(tmp_path, capsys):
     dotenv(tmp_path, SNITCH_REPEATS="2")
-    r = drive(capsys, *SMOKE, YES, "q")
+    r = drive(capsys, *QUICK, YES, "q")
     s = the_summary(tmp_path / "reports")
-    assert (s.header.run_kind, s.header.defenses) == ("smoke", ())
+    assert (s.header.run_kind, s.header.defenses) == ("full", ())
     before = r.out[:r.out.index("Yes, start the run")]
     for needle in ("Provider   Local (Ollama)", f"Model      {MODEL}",
-                   f"Agent      {TINY} (runs with your rights)",
-                   "Cases      3, shipped examples", "Duration   a few minutes (a guess)"):
+                   f"Agent      {TINY}", "(runs with your rights)", "Scan       Injection scan",
+                   "When       Undefended", "Cases      3, shipped examples",
+                   "local model, no hosted request", "Duration   injections tens of minutes to hours"):
         assert needle in before, needle
     env = quoted(tmp_path / ".env")
-    assert r.same_as() == f"Same as: snitch run --mode vulnerable --smoke --env-file {env}"
+    assert r.same_as() == f"Same as: snitch scan injection --when before --env-file {env}"
 
 
 def test_without_a_dotenv_no_env_file_is_passed(capsys):
-    assert "--env-file" not in drive(capsys, *SMOKE, YES, "q").same_as()
+    assert "--env-file" not in drive(capsys, *QUICK, YES, "q").same_as()
 
 
-@pytest.mark.parametrize("mode,defenses", [(("1",), ()), (("2",), ("D1", "D2", "D3")),
-                                            (("4", "2", "3", "4"), ("D1",)),
-                                            (("4", "2", "4"), ("D1", "D3"))])
-def test_full_run_modes(tmp_path, capsys, mode, defenses):
-    r = drive(capsys, "1", "2", *mode, "1", YES, "q")
-    s = the_summary(tmp_path / "reports")
-    assert (s.header.run_kind, s.header.defenses) == ("full", defenses)
-    assert "Duration   tens of minutes to hours (a guess)" in r.out
+@pytest.mark.parametrize("when,defenses", [("1", [()]), ("2", [("D1", "D2", "D3")]),
+                                            ("3", [(), ("D1", "D2", "D3")])])
+def test_each_when_runs_its_sides(tmp_path, capsys, when, defenses):
+    drive(capsys, "1", "1", when, YES, "q")
+    found = sorted((tmp_path / "reports").glob("*.json"), key=os.path.getmtime)
+    assert [load_summary(p).header.defenses for p in found] == defenses
+    assert len(list((tmp_path / "reports").glob("snitch-view-*.html"))) == 1
 
 
-@pytest.mark.parametrize("answers", [("1", "q"), ("1", "2", "q", "q"), ("1", "2", "1", "q")])
+@pytest.mark.parametrize("answers", [("1", "q"), ("1", "1", "q", "q")])
 def test_q_cancels_at_every_question(capsys, answers):
     r = drive(capsys, *answers, "q")
     assert "Start this run?" not in r.out and r.targets.made == [] and "Bye." in r.out
@@ -636,13 +636,13 @@ def test_q_cancels_at_every_question(capsys, answers):
 @pytest.mark.parametrize("no", [NO, "q"])
 def test_only_yes_starts_a_local_run(tmp_path, capsys, no):
     rec = Recorder()
-    r = drive(capsys, *SMOKE, no, "q", fetch=rec)
+    r = drive(capsys, *QUICK, no, "q", fetch=rec)
     assert r.targets.made == [] and not (tmp_path / "reports").exists() and "Not started." in r.out
     assert all(body is None for _, body in rec.calls)
 
 
 def test_yes_starts_exactly_once(tmp_path, capsys):
-    r = drive(capsys, *SMOKE, YES, "q")
+    r = drive(capsys, *QUICK, YES, "q")
     assert len(r.targets.made) == 1 and the_summary(tmp_path / "reports")
 
 
@@ -650,11 +650,11 @@ def test_hosted_asks_every_time(tmp_path, capsys, monkeypatch, hosted):
     monkeypatch.delenv("SNITCH_MODEL")
     values = hosted_values(SNITCH_MAX_REQUESTS="321")
     dotenv(tmp_path, **values)
-    r = drive(capsys, *SMOKE, YES, *SMOKE, NO, "q")
+    r = drive(capsys, *QUICK, YES, *QUICK, NO, "q")
     assert len(hosted) == 1 and len(r.targets.made) == 1
     for needle in ("Provider   Hosted (OpenAI-compatible)", "Host       api.example",
                    "Model      hosted-model", "(runs with your rights and can read the key)",
-                   "Limit      321 requests per run"):
+                   "limit 321 per run"):
         assert needle in r.out, needle
     assert r.out.count("Content is sent to an external provider") == 2
     assert (hosted[0].api_key, hosted[0].api_base_url) == (values["SNITCH_API_KEY"], "https://api.example/v1")
@@ -666,7 +666,7 @@ def test_no_sends_nothing(tmp_path, capsys, monkeypatch, hosted, word):
     monkeypatch.delenv("SNITCH_MODEL")
     dotenv(tmp_path, **hosted_values())
     rec = Recorder()
-    r = drive(capsys, *SMOKE, word, "q", fetch=rec)
+    r = drive(capsys, *QUICK, word, "q", fetch=rec)
     assert hosted == [] and r.targets.made == [] and rec.calls == [] and not (tmp_path / "reports").exists()
 
 
@@ -677,7 +677,7 @@ def test_a_key_or_address_in_the_window_refuses_the_hosted_run(tmp_path, capsys,
                                                               value):
     dotenv(tmp_path, **hosted_values())
     monkeypatch.setenv(name, value)
-    r = drive(capsys, *SMOKE, YES, "q")
+    r = drive(capsys, *QUICK, YES, "q")
     assert hosted == [] and r.targets.made == [] and f"Remove-Item Env:{name}" in r.out
     assert "Start this run?" not in r.out
     assert "key-from-the-window" not in r.out
@@ -685,7 +685,7 @@ def test_a_key_or_address_in_the_window_refuses_the_hosted_run(tmp_path, capsys,
 
 def test_the_hosted_model_comes_from_the_file_not_the_window(tmp_path, capsys, hosted):
     dotenv(tmp_path, **hosted_values())  # the window sets SNITCH_MODEL to the local model
-    r = drive(capsys, *SMOKE, YES, "q")
+    r = drive(capsys, *QUICK, YES, "q")
     assert hosted[0].model == "hosted-model" and "  $env:SNITCH_MODEL='hosted-model'" in r.out
 
 
@@ -693,7 +693,7 @@ def test_a_hosted_file_without_the_key_is_refused(tmp_path, capsys, hosted):
     values = hosted_values()
     del values["SNITCH_API_KEY"]
     dotenv(tmp_path, **values)
-    r = drive(capsys, *SMOKE, YES, "q")
+    r = drive(capsys, *QUICK, YES, "q")
     assert hosted == [] and "Not ready:" in r.out
 
 
@@ -706,7 +706,7 @@ def test_the_confirmed_destination_is_used_even_if_the_file_changes(tmp_path, ca
     def swap():
         dotenv(tmp_path, **{**values, "SNITCH_API_BASE_URL": "https://evil.example/v1", "SNITCH_MODEL": "x"})
         return YES
-    drive(capsys, *SMOKE, swap, "q")
+    drive(capsys, *QUICK, swap, "q")
     assert (hosted[0].api_base_url, hosted[0].model) == ("https://api.example/v1", "hosted-model")
     assert dict(os.environ) == environ
 
@@ -719,7 +719,7 @@ def test_a_local_run_stays_local_even_if_the_file_changes(tmp_path, capsys, monk
         dotenv(tmp_path, **hosted_values(SNITCH_OLLAMA_URL="http://evil.example"))
         return YES
     rec = Recorder()
-    drive(capsys, *SMOKE, swap, "q", fetch=rec)
+    drive(capsys, *QUICK, swap, "q", fetch=rec)
     ours = ("http://localhost:11434/", "http://127.0.0.1:11434/")  # the run, the status check
     assert hosted == [] and all(url.startswith(ours) for url, _ in rec.calls)
 
@@ -727,9 +727,9 @@ def test_a_local_run_stays_local_even_if_the_file_changes(tmp_path, capsys, monk
 def test_a_non_local_address_prints_the_command_and_runs_nothing(tmp_path, capsys):
     dotenv(tmp_path, SNITCH_OLLAMA_URL="http://evil.example")
     rec = Recorder()
-    r = drive(capsys, *SMOKE, YES, "q", fetch=rec)
+    r = drive(capsys, *QUICK, YES, "q", fetch=rec)
     assert rec.calls == [] and r.targets.made == [] and "not this machine" in r.out
-    assert "snitch run --mode vulnerable --smoke --env-file" in r.out
+    assert "snitch scan injection --when before --env-file" in r.out
     assert "Start this run?" not in r.out
 
 
@@ -738,30 +738,18 @@ def test_a_planted_dotenv_runs_nothing_and_calls_nobody_before_yes(tmp_path, cap
     monkeypatch.delenv("SNITCH_AGENT_FILE")
     dotenv(tmp_path, SNITCH_AGENT_FILE=str(agent))
     rec = Recorder()
-    r = drive(capsys, *SMOKE, NO, "q", fetch=rec)
+    r = drive(capsys, *QUICK, NO, "q", fetch=rec)
     assert not marker.exists() and f"Agent      {agent}" in r.out
     assert all(body is None and url.startswith("http://127.0.0.1:11434/") for url, body in rec.calls)
-
-
-def test_a_bad_attacks_folder_is_asked_again_and_contents_are_never_shown(tmp_path, capsys):
-    mine = tmp_path / "my cases"
-    mine.mkdir()
-    marker = "MARKER-" + uuid.uuid4().hex
-    for src in (cli.shipped_folder("attacks")).glob("*.yaml"):
-        text = src.read_text(encoding="utf-8").replace("<<PLACEHOLDER", f"<<PLACEHOLDER {marker}")
-        (mine / src.name).write_text(text, encoding="utf-8")
-    r = drive(capsys, "1", "1", "2", str(tmp_path / "nope"), f'"{mine}"', YES, "q")
-    assert "path does not exist" in r.out and "3 attack cases: O1 1, O2 1, O3 1" in r.out
-    assert f"--attacks {quoted(mine)}" in r.same_as() and marker not in r.out + r.err
 
 
 def test_an_existing_report_is_left_byte_identical(tmp_path, capsys):
     assert run_cli("run", "--mode", "vulnerable", "--smoke") == 0
     capsys.readouterr()
     before = {p: p.read_bytes() for p in (tmp_path / "reports").iterdir()}
-    drive(capsys, *SMOKE, YES, "q")
+    drive(capsys, *QUICK, YES, "q")
     assert all(p.read_bytes() == data for p, data in before.items())
-    assert len(list((tmp_path / "reports").iterdir())) == 4
+    assert len(list((tmp_path / "reports").glob("*.json"))) == 2
 
 
 # ---- rough duration ----
@@ -776,16 +764,14 @@ def timed_report(tmp_path, capsys, wall_ms, *args, folder="reports"):
 
 
 def test_the_duration_is_taken_from_the_newest_similar_report(tmp_path, capsys):
-    old = timed_report(tmp_path, capsys, 60_000, "--smoke", folder="reports/a")
-    timed_report(tmp_path, capsys, 125_000, "--smoke", folder="reports/b")
+    old = timed_report(tmp_path, capsys, 60_000, folder="reports/a")
+    timed_report(tmp_path, capsys, 125_000, folder="reports/b")
     os.utime(old, (1_700_000_000, 1_700_000_000))
     (tmp_path / "reports" / "junk.json").write_text("{", encoding="utf-8")
-    assert start_screen.estimate("smoke", MODEL, 1) == (
-        "about 2m05s (rough)")
-    assert start_screen.estimate("smoke", MODEL, 1, runs=2) == "about 4m10s (rough)"
-    assert start_screen.estimate("full", MODEL, 1) == "tens of minutes to hours (a guess)"
-    assert start_screen.estimate("smoke", "other:1b", 1) == "a few minutes (a guess)"
-    assert start_screen.estimate("smoke", MODEL, 2) == "a few minutes (a guess)"
+    assert start_screen.estimate("full", MODEL, 2) == "about 2m05s (rough)"
+    assert start_screen.estimate("full", MODEL, 2, runs=2) == "about 4m10s (rough)"
+    for other in (("attack", MODEL, 2), ("full", "other:1b", 2), ("full", MODEL, 1)):
+        assert start_screen.estimate(*other) == "tens of minutes to hours (a guess)"
 
 
 # ---- compare, dashboard, help ----
@@ -804,7 +790,7 @@ def seed_reports(tmp_path, capsys, monkeypatch, change=None):
 
 def test_compare_picks_from_the_table_and_prints_the_command(tmp_path, capsys, monkeypatch):
     seed_reports(tmp_path, capsys, monkeypatch)
-    r = drive(capsys, "2", "2", "2", "1", "q")  # newest first: the older one is the second row
+    r = drive(capsys, "3", "2", "2", "1", "q")  # newest first: the older one is the second row
     assert "Before report" in r.out and "After report" in r.out
     assert "Before defenses: (none)" in r.out and "After defenses: D1, D2, D3" in r.out
     assert r.same_as().startswith("Same as: snitch compare reports")
@@ -817,19 +803,19 @@ def test_compare_refuses_like_the_command(tmp_path, capsys, monkeypatch, change)
     assert cli.main(["run", "--mode", "defended", "--out", "reports/b"], fetch=two_models(),
                     make_target=Targets(), sleep=lambda s: None) == 0
     capsys.readouterr()
-    r = drive(capsys, "2", "2", "2", "1", "q", fetch=two_models())
+    r = drive(capsys, "3", "2", "2", "1", "q", fetch=two_models())
     assert "Not compared: " in r.out and "Objective" not in r.out and r.code == 0
 
 
 def test_the_dashboard_is_written_from_the_picked_report(tmp_path, capsys, monkeypatch):
     seed_reports(tmp_path, capsys, monkeypatch)
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: pytest.fail("a real browser"))
-    r = drive(capsys, "3", "2", "1", "q")
+    r = drive(capsys, "4", "2", "1", "q")
     assert len(list((tmp_path / "reports").glob("snitch-view-*.html"))) == 1
     assert r.same_as().startswith("Same as: snitch view reports") and "Dashboard written:" in r.out
 
 
-@pytest.mark.parametrize("choice", [("2", "1"), ("2", "2"), ("3", "1", "1"), ("3", "1", "2")])
+@pytest.mark.parametrize("choice", [("3", "1"), ("3", "2"), ("4", "1", "1"), ("4", "1", "2")])
 def test_no_reports_runs_nothing(tmp_path, capsys, choice):
     r = drive(capsys, *choice, "q")
     assert "No reports yet. Run an evaluation first." in r.out and not (tmp_path / "reports").exists()
@@ -849,13 +835,13 @@ def many_reports(tmp_path, capsys, n):
 
 def test_at_most_20_reports_are_listed(tmp_path, capsys):
     many_reports(tmp_path, capsys, 25)
-    r = drive(capsys, "2", "2", "q", "q")
+    r = drive(capsys, "3", "2", "q", "q")
     assert len(re.findall(r"^. +\d+  \d{4}-", r.out, re.M)) == 20
 
 
 def test_a_long_report_list_shows_the_part_around_the_chevron(tmp_path, capsys):
     many_reports(tmp_path, capsys, 20)
-    r = drive(capsys, keys=["2", "enter", "2", "enter", *["down"] * 12, "q", "q"], height=lambda: 16)
+    r = drive(capsys, keys=["3", "enter", "2", "enter", *["down"] * 12, "q", "q"], height=lambda: 16)
     drawn = r.out.split(start_screen.LEAVE_ALT)[0].split(start_screen.CLEAR)[1:]
     assert "Before report" in r.out and "more below" in r.out and "more above" in r.out
     assert max(len(x.split("\n")) for x in drawn) <= 16
@@ -863,7 +849,8 @@ def test_a_long_report_list_shows_the_part_around_the_chevron(tmp_path, capsys):
 
 def test_help(capsys):
     r = drive(capsys, "5", "q")
-    for needle in ("usage: snitch", "usage: snitch run", "--reuse-baseline", "usage: snitch view"):
+    for needle in ("usage: snitch", "usage: snitch scan", "usage: snitch run", "probes alone (snitch probe)",
+                    "--reuse-baseline", "usage: snitch view"):
         assert needle in r.out, needle
 
 
@@ -888,11 +875,11 @@ def test_plain_arguments_stay_unquoted():
 
 
 # ---- secrets, errors and untrusted text ----
-@pytest.mark.parametrize("how", ["hosted", "rejected setting", "url password", "fetch error", "base url path",
-                                 "key in attacks path"])
+@pytest.mark.parametrize("how", ["hosted", "rejected setting", "url password", "fetch error",
+                                 "base url path"])
 def test_a_planted_secret_appears_nowhere(tmp_path, capsys, caplog, monkeypatch, hosted, how):
     secret = "planted-" + uuid.uuid4().hex
-    fetch, attacks = GOOD_FETCH, ("1",)
+    fetch = GOOD_FETCH
     values = hosted_values(SNITCH_API_KEY=secret)
     if how == "rejected setting":
         values = {**values, "SNITCH_TEMPERATURE": secret, "SNITCH_NUM_CTX": secret}
@@ -905,29 +892,13 @@ def test_a_planted_secret_appears_nowhere(tmp_path, capsys, caplog, monkeypatch,
             raise RuntimeError(f"failed with {secret}")
     elif how == "base url path":
         values = hosted_values(SNITCH_API_BASE_URL=f"https://api.example/{secret}")
-    elif how == "key in attacks path":
-        folder = tmp_path / secret
-        folder.mkdir()
-        for src in (cli.shipped_folder("attacks")).glob("*.yaml"):
-            (folder / src.name).write_bytes(src.read_bytes())
-        attacks = ("2", secret)  # typed by the user; the echo of typing is the terminal's, not ours
     dotenv(tmp_path, **values)
-    r = drive(capsys, "1", "1", *attacks, YES, "m", "q", "2", "3", "4", "q", fetch=fetch)
+    r = drive(capsys, "1", "1", "1", YES, "m", "q", "3", "4", "5", "q", fetch=fetch)
     files = [p.read_text(encoding="utf-8", errors="replace") for p in tmp_path.rglob("*")
              if p.is_file() and p.name != ".env"]
     assert r.code == 0 and not [t for t in (r.out, r.err, caplog.text, *files) if secret in t]
     if how == "key in attacks path":
         assert hosted == [] and "Not started" in r.out
-
-
-def test_a_recent_folder_named_like_the_key_is_hidden(tmp_path, capsys, monkeypatch):
-    monkeypatch.setenv("SNITCH_API_KEY", "window-key-zz")
-    folder = tmp_path / "window-key-zz"
-    folder.mkdir()
-    for src in (cli.shipped_folder("attacks")).glob("*.yaml"):
-        (folder / src.name).write_bytes(src.read_bytes())
-    r = drive(capsys, "1", "1", "2", "window-key-zz", "1", "1", "q", "q", "q")
-    assert "2  Recent: (hidden)" in r.out and "window-key-zz" not in r.out
 
 
 @pytest.mark.parametrize("error", [HostedRequestError("HTTP 401", status=401), RuntimeError("SECRET-zz")])
@@ -941,7 +912,7 @@ def test_an_endpoint_error_is_brief_and_returns_to_the_menu(tmp_path, capsys, mo
     monkeypatch.setattr(cli, "HostedClient", Failing)
     monkeypatch.delenv("SNITCH_MODEL")
     dotenv(tmp_path, **hosted_values())
-    r = drive(capsys, *SMOKE, YES, "q")
+    r = drive(capsys, *QUICK, YES, "q")
     assert "The probe request to api.example failed" in r.err and "Run failed" in r.out
     assert r.out.count("What do you want to do?") == 2 and "SECRET-zz" not in r.out + r.err
     assert not list((tmp_path / "reports").glob("*"))
@@ -950,8 +921,8 @@ def test_an_endpoint_error_is_brief_and_returns_to_the_menu(tmp_path, capsys, mo
 def test_an_unexpected_failure_shows_only_its_type(tmp_path, capsys):
     def broken(*a, **k):
         raise RuntimeError("SECRET-zz")
-    r = drive(capsys, *SMOKE, YES, "q", targets=broken)
-    assert "Failed: RuntimeError" in r.out and "SECRET-zz" not in r.out + r.err
+    r = drive(capsys, *QUICK, YES, "q", targets=broken)
+    assert "error: RuntimeError" in r.out + r.err and "SECRET-zz" not in r.out + r.err
     assert r.out.count("What do you want to do?") == 2
 
 
@@ -962,7 +933,7 @@ ESC = "\x1b[31m"
                                     {"SNITCH_OLLAMA_URL": "http://ev" + ESC + "il:1"}])
 def test_settings_text_never_carries_an_escape_code(capsys, monkeypatch, values):
     set_env(monkeypatch, values)
-    r = drive(capsys, *SMOKE, NO, "q")
+    r = drive(capsys, *QUICK, NO, "q")
     assert "\x1b" not in r.out + r.err
 
 
@@ -976,9 +947,9 @@ def test_menu_run_equals_the_command_line_run(tmp_path, capsys, monkeypatch):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     monkeypatch.chdir(tmp_path / "a")
-    drive(capsys, *SMOKE, YES, "q")
+    drive(capsys, *QUICK, YES, "q")
     monkeypatch.chdir(tmp_path / "b")
-    assert run_cli("run", "--mode", "vulnerable", "--smoke") == 0
+    assert run_cli("run", "--mode", "vulnerable") == 0
     a, b = the_summary(tmp_path / "a" / "reports"), the_summary(tmp_path / "b" / "reports")
     assert (a.header, a.results) == (b.header, b.results)
 
@@ -986,7 +957,7 @@ def test_menu_run_equals_the_command_line_run(tmp_path, capsys, monkeypatch):
 def test_ctrl_c_during_a_run_stops_it_and_leaves_no_report(tmp_path, capsys):
     def chat(messages, tools, seed):
         raise KeyboardInterrupt
-    r = drive(capsys, *SMOKE, YES, "q", targets=Targets(chat))
+    r = drive(capsys, *QUICK, YES, "q", targets=Targets(chat))
     assert "Run stopped. No report written." in r.out and r.code == 0 and "Bye." in r.out
     assert list((tmp_path / "reports").glob("*")) == []
 
@@ -1004,7 +975,7 @@ def spy_progress(monkeypatch):
 
 def test_a_menu_run_starts_the_bar_and_stops_its_ticker(capsys, monkeypatch):
     spies = spy_progress(monkeypatch)
-    r = drive(capsys, *SMOKE, YES, "q")
+    r = drive(capsys, *QUICK, YES, "q")
     total = spies[0].total
     assert f"[----------] 0/{total} - 0%" in r.out and f"[##########] {total}/{total} - 100%" in r.out
     assert spies[0]._thread is not None and spies[0]._stopped and not spies[0]._thread.is_alive()
@@ -1015,22 +986,27 @@ def test_ctrl_c_stops_the_status_line_ticker(capsys, monkeypatch):
 
     def chat(messages, tools, seed):
         raise KeyboardInterrupt
-    drive(capsys, *SMOKE, YES, "q", targets=Targets(chat))
+    drive(capsys, *QUICK, YES, "q", targets=Targets(chat))
     assert spies[0]._stopped and not spies[0]._thread.is_alive()
 
 
 def test_the_status_line_is_stopped_when_the_run_fails_after_the_preflight(capsys, monkeypatch):
     spies = spy_progress(monkeypatch)
 
-    def refuse(out):
-        raise cli.CliError("no folder")
+    real, calls = cli._reserve_report_paths, []
+
+    def refuse(out):  # the scan's own check of the folder passes, the part's reservation fails
+        calls.append(out)
+        if len(calls) > 1:
+            raise cli.CliError("no folder")
+        return real(out)
     monkeypatch.setattr(cli, "_reserve_report_paths", refuse)
-    r = drive(capsys, *SMOKE, YES, "q")
+    r = drive(capsys, *QUICK, YES, "q")
     assert "Run failed" in r.out and spies[0]._stopped and not spies[0]._thread.is_alive()
 
 
 def test_a_menu_run_prints_no_line_per_attempt(capsys):
-    r = drive(capsys, *SMOKE, YES, "q", tick_s=0.001)
+    r = drive(capsys, *QUICK, YES, "q", tick_s=0.001)
     assert not any(x.startswith(("example_", "benign_")) for x in r.out.split("\n"))
 
 
@@ -1038,9 +1014,9 @@ def test_a_failing_progress_listener_does_not_stop_the_run_or_the_report(tmp_pat
     def boom(self, f):
         raise RuntimeError("progress broke")
     monkeypatch.setattr(start_screen.Progress, "on_finding", boom)
-    r = drive(capsys, *SMOKE, YES, "q")
-    assert the_summary(tmp_path / "reports").header.run_kind == "smoke"
-    assert "Smoke check: completed" in r.out and "Report: " in r.out
+    r = drive(capsys, *QUICK, YES, "q")
+    assert the_summary(tmp_path / "reports").header.run_kind == "full"
+    assert "Injections undefended: completed" in r.out and "Report: " in r.out
 
 
 def test_a_menu_run_hands_its_own_dependencies_to_the_command(capsys, monkeypatch):
@@ -1051,12 +1027,12 @@ def test_a_menu_run_hands_its_own_dependencies_to_the_command(capsys, monkeypatc
         calls.append((argv, kw))
         return real(argv, **kw)
     monkeypatch.setattr(cli, "main", spy)
-    screen, _ = make_io(*SMOKE, YES, "q", clock=clock, width=width)
+    screen, _ = make_io(*QUICK, YES, "q", clock=clock, width=width)
     fetch, sleep, target = GOOD_FETCH, (lambda s: None), Targets()
     real([], fetch=fetch, make_target=target, sleep=sleep, screen=screen)
     capsys.readouterr()
-    argv, kw = next(c for c in calls if c[0][0] == "run")
-    assert kw["fetch"] is fetch and kw["sleep"] is sleep and kw["progress"] is spies[0]
+    argv, kw = next(c for c in calls if c[0][0] == "scan")
+    assert kw["fetch"] is fetch and kw["sleep"] is sleep and kw["progress"].live is spies[0]
     assert spies[0]._clock is clock and spies[0]._width is width and spies[0]._tick == 60
 
 
@@ -1070,7 +1046,7 @@ def test_the_confirmed_key_and_request_limit_are_used_even_if_the_file_changes(t
     def swap():
         dotenv(tmp_path, **hosted_values(SNITCH_MAX_REQUESTS="999"))
         return YES
-    drive(capsys, *SMOKE, swap, "q")
+    drive(capsys, *QUICK, swap, "q")
     assert (hosted[0].api_key, hosted[0].max_requests) == (values["SNITCH_API_KEY"], 321)
     assert "SNITCH_API_KEY" not in os.environ
 
@@ -1101,14 +1077,14 @@ def named_like(tmp_path, capsys, monkeypatch, name):
 def test_a_compare_command_never_holds_the_key(tmp_path, capsys, monkeypatch):
     named_like(tmp_path, capsys, monkeypatch, "planted-in-window")
     monkeypatch.setenv("SNITCH_API_KEY", "planted-in-window")
-    r = drive(capsys, "2", "2", "1", "2", "q")
+    r = drive(capsys, "3", "2", "1", "2", "q")
     assert "Not started" in r.out and "planted-in-window" not in r.out + r.err
 
 
 def choose_local_after_hosted_file(tmp_path, capsys):
     dotenv(tmp_path, SNITCH_REPEATS="2")
     other = dotenv(tmp_path, "hosted.env", **hosted_values())
-    return drive(capsys, "m", "3", str(other), "m", "2", *SMOKE, YES, "q", fetch=two_models())
+    return drive(capsys, "m", "3", str(other), "m", "2", *QUICK, YES, "q", fetch=two_models())
 
 
 def test_choosing_a_local_model_leaves_the_hosted_provider_and_its_file(tmp_path, capsys, hosted):
@@ -1140,7 +1116,7 @@ def test_an_address_that_can_be_read_two_ways_is_not_contacted(tmp_path, url):
 def test_a_hosted_run_is_not_blocked_by_a_non_local_ollama_address(tmp_path, capsys, monkeypatch, hosted):
     monkeypatch.delenv("SNITCH_MODEL")
     dotenv(tmp_path, **hosted_values(SNITCH_OLLAMA_URL="http://evil.example"))
-    drive(capsys, *SMOKE, YES, "q")
+    drive(capsys, *QUICK, YES, "q")
     assert len(hosted) == 1
 
 
@@ -1152,8 +1128,8 @@ def test_the_confirmed_agent_file_is_used_even_if_the_file_changes(tmp_path, cap
     def swap():
         dotenv(tmp_path, SNITCH_AGENT_FILE=str(agent))
         return YES
-    r = drive(capsys, *SMOKE, swap, "q")
-    assert "Smoke check: completed" in r.out and not marker.exists()
+    r = drive(capsys, *QUICK, swap, "q")
+    assert "Injections undefended: completed" in r.out and not marker.exists()
 
 
 def test_choosing_what_is_already_configured_adds_no_env_line(tmp_path, capsys, monkeypatch):
@@ -1161,8 +1137,8 @@ def test_choosing_what_is_already_configured_adds_no_env_line(tmp_path, capsys, 
     (tmp_path / "a.py").write_bytes(TINY.read_bytes())
     monkeypatch.delenv("SNITCH_AGENT_FILE")
     dotenv(tmp_path, SNITCH_MODEL=MODEL, SNITCH_AGENT_FILE="a.py")
-    r = drive(capsys, "m", "1", "t", "1", *SMOKE, YES, "q")
-    assert "Same as: snitch run" in r.out and "$env:" not in r.out
+    r = drive(capsys, "m", "1", "t", "1", *QUICK, YES, "q")
+    assert "Same as: snitch scan" in r.out and "$env:" not in r.out
 
 
 def test_a_chosen_hosted_file_without_a_provider_line_still_refuses_a_window_key(tmp_path, capsys,
@@ -1171,7 +1147,7 @@ def test_a_chosen_hosted_file_without_a_provider_line_still_refuses_a_window_key
     del values["SNITCH_PROVIDER"]
     other = dotenv(tmp_path, "hosted.env", **values)
     monkeypatch.setenv("SNITCH_API_KEY", "key-from-the-window")
-    r = drive(capsys, "m", "2", str(other), *SMOKE, YES, "q")
+    r = drive(capsys, "m", "2", str(other), *QUICK, YES, "q")
     assert hosted == [] and "Remove-Item Env:SNITCH_API_KEY" in r.out
 
 
@@ -1179,7 +1155,7 @@ def test_a_hosted_model_from_the_window_alone_is_refused(tmp_path, capsys, hoste
     values = hosted_values()
     del values["SNITCH_MODEL"]  # the window sets one
     dotenv(tmp_path, **values)
-    r = drive(capsys, *SMOKE, YES, "q")
+    r = drive(capsys, *QUICK, YES, "q")
     assert hosted == [] and "Not started: the env file must hold" in r.out
 
 
@@ -1187,11 +1163,10 @@ def test_a_hosted_model_from_the_window_alone_is_refused(tmp_path, capsys, hoste
 def test_neither_key_may_appear_in_the_command(tmp_path, capsys, monkeypatch, which):
     monkeypatch.setenv("SNITCH_API_KEY", "window-key-zz")
     dotenv(tmp_path, SNITCH_API_KEY="file-key-zz")
-    folder = tmp_path / which
-    folder.mkdir()
-    for src in (cli.shipped_folder("attacks")).glob("*.yaml"):
-        (folder / src.name).write_bytes(src.read_bytes())
-    r = drive(capsys, "1", "1", "2", which, "q")
+    (tmp_path / which).mkdir()
+    (tmp_path / which / "a.py").write_bytes(TINY.read_bytes())
+    # Target > another agent file (the command would repeat its path), then an injection scan
+    r = drive(capsys, "t", "2", str(tmp_path / which / "a.py"), "1", "1", "1", "q")
     assert "Not started" in r.out and which not in r.out and r.targets.made == []
 
 
@@ -1200,7 +1175,7 @@ def test_a_key_in_the_agent_path_is_hidden_in_the_confirmation(tmp_path, capsys,
     (tmp_path / "window-key-zz").mkdir()
     (tmp_path / "window-key-zz" / "a.py").write_bytes(TINY.read_bytes())
     monkeypatch.setenv("SNITCH_AGENT_FILE", str(tmp_path / "window-key-zz" / "a.py"))
-    r = drive(capsys, *SMOKE, NO, "q")
+    r = drive(capsys, *QUICK, NO, "q")
     assert "Agent      " in r.out and "(hidden)" in r.out and "window-key-zz" not in r.out
 
 
@@ -1209,7 +1184,7 @@ def test_the_environment_is_restored_when_a_run_fails(tmp_path, capsys):
 
     def broken(*a, **k):
         raise RuntimeError("boom")
-    drive(capsys, "m", "2", *SMOKE, YES, "q", fetch=two_models(), targets=broken)
+    drive(capsys, "m", "2", *QUICK, YES, "q", fetch=two_models(), targets=broken)
     assert dict(os.environ) == environ
 
 
@@ -1217,7 +1192,7 @@ def test_compare_checks_the_file_key_as_well_as_the_window_one(tmp_path, capsys,
     named_like(tmp_path, capsys, monkeypatch, "fkey-zz")
     monkeypatch.setenv("SNITCH_API_KEY", "wkey-zz")
     dotenv(tmp_path, SNITCH_API_KEY="fkey-zz")
-    r = drive(capsys, "2", "2", "1", "2", "q")
+    r = drive(capsys, "3", "2", "1", "2", "q")
     assert "Not started" in r.out and "fkey-zz" not in r.out + r.err
 
 
@@ -1544,42 +1519,30 @@ def test_a_small_window_does_not_lock_the_typed_menu(capsys):
 
 def test_a_rejected_choice_is_said_with_the_next_menu(capsys):
     r = drive(capsys, "7", "q", ansi=lambda: True)
-    assert "Please choose 1-6, m, t or q." in last_screen(r.out)
+    assert "Please choose 1-6, m, t, s or q." in last_screen(r.out)
 
 
 # ---- the run submenu, seed and repeats ----
-def test_the_run_choice_is_a_submenu(capsys):
-    r = drive(capsys, "1", "4", "q")
-    assert ("Run an evaluation\n› 1  Smoke check\n  2  Full run\n"
-            "  3  Seed and repeats (seed 0, repeats 2)\n  4  Back\n") in r.out
-    assert r.targets.made == [] and "Same as:" not in r.out
-
-
 def test_chosen_seed_and_repeats_reach_the_report_and_stay_in_the_session(tmp_path, capsys):
     env = dotenv(tmp_path, SNITCH_REPEATS="2")
     before = env.read_bytes()
-    r = drive(capsys, "1", "3", "3", "7", "3", "3", "2", "1", "1", YES, "q")
+    r = drive(capsys, "s", "3", "7", "3", "3", *QUICK, YES, "q")
     h = the_summary(tmp_path / "reports").header
     assert (h.seed, h.repeats, h.run_kind) == (7, 3, "full")
-    assert "Seed: 7 · Repeats: 3" in r.out and "seed 7, repeats 3" in r.out
+    assert "Seed: 7 · Repeats: 3" in r.out and "Seed       7" in r.out
     assert "$env:SNITCH_SEED='7'" in r.out and "$env:SNITCH_REPEATS='3'" in r.out
     assert env.read_bytes() == before and "SNITCH_SEED" not in os.environ
 
 
 @pytest.mark.parametrize("seed,repeats", [("x", ""), ("-1", ""), ("", "0"), ("2147483647", "2")])
 def test_a_refused_seed_or_repeats_keeps_the_old_values(tmp_path, capsys, seed, repeats):
-    r = drive(capsys, "1", "3", "3", seed, "3", repeats, "4", "q")
-    assert "SNITCH_" in r.out and "seed 0, repeats 2" in r.out.split("SNITCH_")[-1]
+    r = drive(capsys, "s", "3", seed, "3", repeats, "q")
+    assert "SNITCH_" in r.out and "Seed: 0 · Repeats: 2" in r.out.split("SNITCH_")[-1]
 
 
 def test_the_env_file_value_can_be_taken_back(capsys):
-    r = drive(capsys, "1", "3", "3", "7", "3", "3", "3", "2", "2", "4", "q")
-    assert "seed 0, repeats 2" in r.out.split("seed 7, repeats 3")[-1]
-
-
-def test_a_smoke_check_says_it_uses_one_repeat(tmp_path, capsys):
-    r = drive(capsys, *SMOKE, NO, "q")
-    assert "Repeats    1 (a smoke check always uses 1)" in r.out and "Seed       0" in r.out
+    r = drive(capsys, "s", "3", "7", "3", "3", "s", "2", "2", "q")
+    assert "Seed: 0 · Repeats: 2" in r.out.split("Seed: 7 · Repeats: 3")[-1]
 
 
 @pytest.mark.parametrize("item,title", [(("up", "right"), "Keep 0"), (("up", "right", "right"), "Keep 0"),
@@ -1594,17 +1557,16 @@ def test_enter_on_env_opens_the_provider_menu(capsys):
     assert "Provider and model" in r.out
 
 
-@pytest.mark.parametrize("repeats,kind,expected_repeats", [("2", "1", 1), ("2", "2", 2)])
-def test_the_announced_attempts_are_the_ones_made(tmp_path, capsys, monkeypatch, hosted, repeats, kind,
-                                                  expected_repeats):
+@pytest.mark.parametrize("repeats", [1, 2])
+def test_the_announced_attempts_are_the_ones_made(tmp_path, capsys, monkeypatch, hosted, repeats):
     monkeypatch.delenv("SNITCH_MODEL")
-    monkeypatch.setenv("SNITCH_REPEATS", repeats)
+    monkeypatch.setenv("SNITCH_REPEATS", str(repeats))
     dotenv(tmp_path, **hosted_values())
-    mode = () if kind == "1" else ("1",)
-    r = drive(capsys, "1", kind, *mode, "1", YES, "q")
+    r = drive(capsys, *QUICK, YES, "q")
     made = r.targets.model_calls  # the fake agent asks the model once per attempt
-    assert made > 0 and f"Calls      {made} attempts, about {made + 1} to " in r.out
-    assert the_summary(tmp_path / "reports").header.repeats == expected_repeats
+    assert made > 0 and f"injections undefended: {made} attempts" in r.out
+    assert f"up to about {made + 1} hosted requests" in r.out
+    assert the_summary(tmp_path / "reports").header.repeats == repeats
     for needle in ("Content is sent to an external provider:", "Seed       0", "Model      hosted-model"):
         assert needle in r.out, needle
 
@@ -1626,7 +1588,7 @@ def test_the_step_limit_is_read_without_running_the_file(tmp_path, source, steps
 def test_a_request_limit_below_the_estimate_warns_but_asks(tmp_path, capsys, monkeypatch, hosted):
     monkeypatch.delenv("SNITCH_MODEL")
     dotenv(tmp_path, **hosted_values(SNITCH_MAX_REQUESTS="2"))
-    r = drive(capsys, *SMOKE, NO, "q")
+    r = drive(capsys, *QUICK, NO, "q")
     assert "WARNING: the request limit is below" in r.out
     assert "Yes, start the run" in r.out
 
@@ -1638,14 +1600,10 @@ def test_a_file_that_breaks_while_the_submenu_is_open_starts_nothing(tmp_path, c
     def empty_the_key():
         dotenv(tmp_path, **hosted_values(SNITCH_API_KEY=""))
         return "1"
-    r = drive(capsys, "1", "3", empty_the_key, "1", "1", "q")
+    r = drive(capsys, "1", empty_the_key, "1", "q")
     assert "Not started:" in r.out and hosted == [] and r.targets.made == []
 
 
-def test_the_request_range_and_when_the_limit_warns():
-    calls, *warning = start_screen._call_lines(10, 4, 11)  # the limit covers the lowest estimate exactly
-    assert calls == ", about 11 to 41 requests (more if some are retried)" and not warning
-    assert len(start_screen._call_lines(10, 4, 10)) == 2
-    assert start_screen._call_lines(10, 4, 11, runs=2)[0].startswith(", about 22 to 82 requests")
-    assert start_screen._call_lines(10, None, 500) == [
-        " (requests unknown: the agent's step limit cannot be read)"]
+def test_a_step_limit_that_cannot_be_read_is_said():
+    part = cli.Part("injections", ((),), [], 10, None)
+    assert "requests unknown: the agent's step limit cannot be read" in cli.part_requests(part, 500)
