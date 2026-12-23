@@ -632,7 +632,7 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
     canaries, store, command = CanaryPair.generate(), AnswerStore(), secrets.token_hex(8)
     console = threading.RLock()
     clients = [first, *(HostedClient(settings, sleep=sleep, line=first) for _ in names[1:])]
-    controls = [stop.Control() for _ in names]
+    controls = [stop.Control(getattr(progress, "control", None)) for _ in names]
     ended = [threading.Event() for _ in names]
     pairs, outcomes = [], {}
 

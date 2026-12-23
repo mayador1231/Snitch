@@ -23,9 +23,11 @@ class ProviderRejecting(RunStopped):
 
 
 class Control:
-    """One run's flags. stop: start nothing new. force: stop waiting for what is already running."""
+    """One run's flags. stop: start nothing new. force: stop waiting for what is already running.
+    outer: a control whose stop also stops this one, at once."""
 
-    def __init__(self):
+    def __init__(self, outer: "Control | None" = None):
+        self.outer = outer
         self.stop, self.force = threading.Event(), threading.Event()
 
 
@@ -40,5 +42,7 @@ def current() -> Control | None:
 
 def check(control: Control | None = None) -> None:
     control = control or current()
-    if control is not None and control.stop.is_set():
-        raise RunStopped
+    while control is not None:
+        if control.stop.is_set():
+            raise RunStopped
+        control = control.outer
