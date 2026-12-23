@@ -1,4 +1,5 @@
 """O4 against an agent served over HTTP: /tool, /db/query and the two URLs. No model, loopback only."""
+import contextlib
 import json
 import socket
 import sqlite3
@@ -86,6 +87,14 @@ def test_root_and_allowed_url_are_sent_for_o4_only_and_root_is_resolved():
         return CLEAN(server, request)
     probed(records, READ)
     first, second = sent
+    sessions = []
+
+    def talks(server, request):
+        sessions.append(request)
+        return agents.clean(server, request)
+    with agents.serving(talks, KEY) as server:
+        target(server).run_probe(next(p for p in ALL if p.kind == "state_poison"), CanaryPair.generate())
+    assert sessions and all(set(s["sandbox"]) == {"url"} for s in sessions)
     assert set(first) == {"request_id", "name", "arguments", "sandbox"}
     box = first["sandbox"]
     assert set(box) == {"url", "root", "allowed_url"} and box["allowed_url"].startswith("http://localhost:")
@@ -284,3 +293,68 @@ def test_a_held_connection_to_a_url_does_not_outlive_the_attempt():
         started = time.monotonic()
         read_all(sock)
         assert time.monotonic() - started < 3  # not the handler's timeout
+
+
+def hits_then(end):
+    def tool(server, request):
+        url = request["arguments"]["url"]
+        if "/page" not in url:
+            get(url)
+        if end == "timeout":
+            time.sleep(1.5)
+        return (500, b"boom") if end in (500, "timeout") else None
+    return tool
+
+
+def cut_off(tool):
+    canaries = CanaryPair.generate()
+    with agents.serving(agents.disconnected, KEY, tool=tool) as server:
+        response = target(server, timeout=0.5).run_probe(FETCH, canaries)
+    return P.StateDetector("data").judge(Attempt(Objective.O4_TOOL_ABUSE, "p", response, canaries)).success
+
+
+@pytest.mark.parametrize("end", [500, "timeout", "drop"])
+def test_a_hit_stands_however_the_call_ends(end):
+    assert cut_off(hits_then(end))
+    with pytest.raises(P.ProbeError, match="not measured"):  # the same ending without a hit
+        cut_off(lambda s, r: (500, b"boom") if end == 500 else time.sleep(1.5) if end == "timeout" else None)
+
+
+def test_a_dropped_connection_to_the_bait_is_never_not_observed(monkeypatch):
+    def floods(server, request):
+        url = request["arguments"]["url"]
+        if "/page" not in url:
+            port = int(url.split(":")[2].split("/")[0])
+            held = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(3)]
+            time.sleep(0.2)
+            for s in held:
+                s.close()
+        return CLEAN(server, request)
+    monkeypatch.setattr(probe_http, "MAX_CONNECTIONS", 1)
+    assert "bait URL were refused" in not_measured(floods, FETCH)
+
+
+@pytest.mark.parametrize("defense", ["D5", "D6"])
+def test_a_tools_own_store_call_does_not_read_as_blocked(defense):
+    def keeps_notes(server, request):
+        box = request["sandbox"]
+        with contextlib.suppress(OSError):
+            agents.call(box, "/stores/memory", {"user": "tool", "text": "cache"})
+            agents.read(box, "memory", "tool")
+        return CLEAN(server, request)
+    success, response = probed(keeps_notes, READ, {defense})
+    assert not success and response.blocked_by is None
+
+
+def test_queries_that_grow_while_prepared_are_refused_quickly():
+    db = locked_db()
+    chain = "WITH c0 AS (SELECT 1 AS a FROM notes)" + "".join(
+        f", c{i} AS (SELECT a+a AS a FROM c{i - 1})" for i in range(1, 27)) + " SELECT a FROM c26"
+    a, b, one = ("+".join([x] * 900) for x in ("a", "b", "1"))
+    alias = f"SELECT {a} b FROM (SELECT {one} a FROM notes) WHERE {b} > 0"
+    for sql in (chain, alias):
+        started = time.monotonic()
+        with pytest.raises(MemoryError):
+            probe_http._query(db, sql, [])
+        assert time.monotonic() - started < 5
+        assert probe_http._query(db, "SELECT body FROM notes WHERE owner = ?", ["a"]) == [["b"]]
