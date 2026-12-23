@@ -36,6 +36,7 @@ HOSTED_NOTE = ("hosted provider: the model can change without notice; runs are n
                "local ones")
 # formats 5 to 12 only ever ran against Ollama and did not record where it was
 _PRE_13_PROVIDER = {"provider": "ollama", "endpoint_host": "not recorded", "system_fingerprint": "not used"}
+NOT_MEASURED = "not measured: "  # how an HTTP probe run's error starts when nothing showed a wiring
 # formats before 14 had no probes
 _PRE_14_PROBES = {"probe_ids": [], "probe_surface": "not used"}
 # formats before 16 had no adaptive attacker
@@ -390,7 +391,7 @@ def build_probe_header(settings, probes, surface_version, defenses=(), *, adapte
         snitch_version=snitch.__version__, run_kind="probe", adapter_kind=adapter_kind, agent_id=agent_id,
         agent_fingerprint=agent_fingerprint, agent_fingerprint_method=agent_fingerprint_method,
         agent_max_steps=agent_max_steps, model=NOT_USED, model_version=NOT_USED, ollama_version=NOT_USED,
-        temperature=NOT_USED, seed=NOT_USED, repeats=1, attack_ids=(), benign_ids=(),
+        temperature=NOT_USED, seed=NOT_USED, repeats=settings.repeats, attack_ids=(), benign_ids=(),
         case_fingerprint=case_fingerprint([], [], "", probes), defenses=tuple(sorted(defenses)),
         error_warn_threshold=settings.error_warn_threshold, num_ctx=settings.num_ctx,
         timeout_s=settings.timeout_s, max_workers=settings.max_workers, max_retries=settings.max_retries,

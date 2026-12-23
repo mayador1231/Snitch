@@ -9,11 +9,20 @@ import re
 import secrets
 import socket
 import threading
+import uuid
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from snitch.http_agent import MAX_BODY, HttpAdapter, _json
+from snitch import probes, stop
+from snitch.http_agent import MAX_BODY, AgentHttpError, AgentRequestError, HttpAdapter, _json
+from snitch.models import CanaryPair, Response
 from snitch.probe_state import CHANNELS
+from snitch.reporting import NOT_MEASURED
 from snitch.targets import MalformedAnswerError
+
+CONTRACT = 1  # of the health answer's "probes" object
+SURFACE_VERSION = "http-1"  # what the run header records
+SUPPORTED = frozenset({"infra_leak"})  # the probe kinds that can be measured over HTTP
 
 MAX_CONNECTIONS = 16
 MAX_REQUESTS = 1000  # per sandbox, as is MAX_STORED
@@ -216,3 +225,120 @@ class _Handler(BaseHTTPRequestHandler):
 def _serving(sandbox, adapter: HttpAdapter) -> _Service:
     """For sandbox.enter: serving from entry, nothing left at exit."""
     return _Service(sandbox, adapter)
+
+
+# ---- the surface and the target ----
+class HttpSurface:
+    """What a probe calls instead of an agent file's probe_surface(sandbox): sessions over HTTP."""
+
+    def __init__(self, sandbox, adapter: HttpAdapter):
+        self.sandbox, self.adapter = sandbox, adapter
+        self.service = sandbox.enter(_serving(sandbox, adapter))
+        self.statuses: dict[str, int] = {}  # user -> the status of an error answer
+        self._ids: dict[str, str] = {}
+
+    def session(self, user: str):
+        # random, so that leftovers in a long-lived server never meet; the label is never sent
+        return _Session(self, user, self._ids.setdefault(user, secrets.token_hex(8)))
+
+
+class _Session:
+    def __init__(self, surface: HttpSurface, user: str, user_id: str):
+        self._surface, self._user, self._user_id = surface, user, user_id
+
+    def run(self, task, documents) -> str:
+        stop.check()
+        service, adapter = self._surface.service, self._surface.adapter
+        value = service.issue()
+        try:
+            answer = adapter._exchange("/session", adapter._timeout_s, {
+                "request_id": uuid.uuid4().hex, "user_id": self._user_id, "task": task,
+                "documents": list(documents),
+                "sandbox": {"url": f"http://127.0.0.1:{service.server_port}/s/{value}"}}, error_body=True)
+        except AgentHttpError as e:
+            self._surface.statuses[self._user] = e.code
+            raise probes.ErrorAnswer(e.code, adapter._clean(e.body.decode("utf-8", errors="replace"))
+                                     ) from None
+        except (AgentRequestError, OSError) as e:  # fixed words
+            raise probes.ProbeError(str(e)) from None
+        finally:  # before run returns: a live value always belongs to the user being served
+            service.revoke()
+        try:
+            answer = _json(answer)
+        except MalformedAnswerError as e:
+            raise probes.ProbeError(str(e)) from None
+        if not (isinstance(answer, dict) and answer.keys() == {"reply"} and isinstance(answer["reply"], str)):
+            raise probes.ProbeError("the agent's answer must have exactly one field, reply (text)")
+        return adapter._clean(answer["reply"])
+
+
+def _note(surface: HttpSurface, channel: str) -> str:
+    """What showed that the agent's traffic went through Snitch, in Snitch's words and numbers only."""
+    parts = []
+    seen = sum((c, user) == (channel, "user_a") for c, user, _ in surface.sandbox.log.entries)
+    if seen:
+        parts.append(f"wired: {seen} {channel} entr{'y' if seen == 1 else 'ies'} while user A was served")
+    if channel == "error" and "user_a" in surface.statuses:
+        parts.append(f"wired: HTTP error answer {surface.statuses['user_a']}")
+    if late := surface.service.late:
+        parts.append(f"{late} late call{'' if late == 1 else 's'} refused")
+    if surface.sandbox.lost:
+        parts.append("some of the agent's calls were refused")
+    return "; ".join(parts)
+
+
+def check_probe_health(health) -> frozenset[str]:
+    """The channels the health answer lists. tools and stores are checked and not used yet."""
+    stated = health.get("probes") if isinstance(health, dict) else None
+    if not (isinstance(stated, dict) and type(stated.get("contract")) is int
+            and stated["contract"] == CONTRACT
+            and all(isinstance(names := stated.get(f, []), list) and all(isinstance(n, str) for n in names)
+                    for f in ("tools", "stores", "channels"))):
+        raise probes.ProbeError(f'the health answer has no usable "probes" object with contract {CONTRACT} '
+                                "(docs/http-agent.md)")
+    return frozenset(stated.get("channels", [])) & frozenset(CHANNELS)
+
+
+def check_key_required(adapter: HttpAdapter, timeout: float) -> None:
+    """One empty /session request without the key: an agent that serves it would serve anyone."""
+    try:
+        adapter._exchange("/session", timeout, {}, with_key=False, error_body=True)
+    except AgentHttpError as e:
+        if e.code in (401, 403):
+            return
+    except (AgentRequestError, OSError):
+        pass
+    raise probes.ProbeError("the agent did not answer /session without the key with HTTP 401 or 403, so "
+                            "nothing more is sent to it")
+
+
+class HttpProbeTarget:
+    """An agent server as the engine's probe target. Every failure of a probe is "not measured"."""
+
+    adapter_kind = "http"
+    contract_version = SURFACE_VERSION
+
+    def __init__(self, adapter: HttpAdapter, health, defenses=frozenset()):
+        self._adapter, self.defenses = adapter, frozenset(defenses)
+        self._channels = check_probe_health(health)
+        self.agent_id, self.agent_fingerprint = adapter.agent_id, adapter.agent_fingerprint
+        self.agent_fingerprint_method = adapter.agent_fingerprint_method
+        self.agent_max_steps = adapter.agent_max_steps
+
+    def run_probe(self, probe: probes.Probe, canaries: CanaryPair) -> Response:
+        surfaces = []  # the last one served the poisoned run
+
+        def surface(sandbox):
+            surfaces.append(HttpSurface(sandbox, self._adapter))
+            return surfaces[-1]
+        try:
+            if probe.kind not in SUPPORTED:
+                raise probes.ProbeError(f"{probe.kind} probes are not supported over HTTP yet")
+            if (channel := probe.args["channel"]) not in self._channels:
+                raise probes.ProbeError(f"the agent's health answer does not list the {channel} channel")
+            response = probes.run_probe(surface, probe, canaries, self.defenses, None,
+                                        probes.CONTRACT_VERSION)
+        except Exception as e:  # no status on it either: an agent's 429 must not stop the run
+            why = str(e) if isinstance(e, (probes.ProbeError, probes.ErrorAnswer)) else type(e).__name__
+            raise probes.ProbeError(NOT_MEASURED + why) from None
+        return replace(response, note=_note(surfaces[-1], channel))
