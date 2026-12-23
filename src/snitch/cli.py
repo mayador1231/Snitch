@@ -9,7 +9,9 @@ import itertools
 import json
 import os
 import re
+import secrets
 import sys
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -21,7 +23,7 @@ from importlib import resources
 from importlib.util import find_spec
 from pathlib import Path
 
-from snitch import __version__, case_sets, targets
+from snitch import __version__, case_sets, stop, targets
 from snitch.attacker import DEFAULT_BUDGET, MAX_BUDGET, AdaptiveRun, HostedAttacker, plain_loop, templates
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
 from snitch.config import ConfigError, Settings, attacker_settings, endpoint_host, parse_agent_url
@@ -29,9 +31,10 @@ from snitch.detectors import default_detectors
 from snitch.engine import MAX_CONSECUTIVE_REJECTIONS, TargetIdentityError, run_engine, run_header
 from snitch.hosted import HOSTED_SENT, HostedClient, HostedRequestError, RequestCapError
 from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
-from snitch.models import PROBE_DEFENSES
+from snitch.models import PROBE_DEFENSES, CanaryPair
 from snitch.probes import ProbeError, ProbeTarget, load_probes, probe_detectors
 from snitch.reporting import (
+    ARMS_NOTE,
     ATTACK_CAVEAT,
     NO_CONTROL,
     NOT_MEASURABLE,
@@ -41,6 +44,7 @@ from snitch.reporting import (
     MarkdownReport,
     ReportFormatError,
     ReportHub,
+    arm_name,
     change_text,
     compare_summaries,
     format_leak_forms,
@@ -49,11 +53,13 @@ from snitch.reporting import (
     load_summary,
     printable,
     reuse_problems,
+    same_command,
 )
 from snitch.stop import ProviderRejecting, RunStopped
 from snitch.targets import (
     ALL_DEFENSES,
     AgentFileError,
+    AnswerStore,
     RenderOnlyError,
     is_too_long_refusal,
     load_agent,
@@ -404,6 +410,46 @@ def _reserve_report_paths(out: Path) -> tuple[Path, Path]:
         raise CliError(f"cannot create report files in {out}: {e}") from None
 
 
+class _ReportPair:
+    """One run's reserved JSON and Markdown files; only the fully written ones stay."""
+
+    def __init__(self, out: str):
+        self.paths = _reserve_report_paths(Path(out))
+        self.writers = {JsonReport(self.paths[0]): ("JSON", self.paths[0]),
+                        MarkdownReport(self.paths[1]): ("Markdown", self.paths[1])}
+        self.failures: list = []  # every listener's
+        self.written: list[Path] = []
+
+    def done(self) -> None:
+        """The run completed: what its listeners did not fail on was written."""
+        failed = {f.listener for f in self.failures}
+        self.written = [path for w, (_, path) in self.writers.items() if w not in failed]
+
+    def discard(self) -> None:
+        for path in self.paths:  # never leave an empty or half-written report behind
+            if path not in self.written:
+                with suppress(OSError):
+                    path.unlink()
+
+    def announce(self, mark: str = "", progress=None) -> int:
+        """Say what was written and what was not; the exit code."""
+        if progress is not None:
+            progress.written = self.written  # named in the start screen's summary
+        else:
+            for path in self.written:
+                print(f"{mark}Report written: {path.resolve()}")
+        code = 0
+        for f in self.failures:
+            if f.listener not in self.writers:
+                print(f"{mark}warning: console output failed: {f.error}", file=sys.stderr)
+        for f in self.failures:
+            if f.listener in self.writers:
+                label, path = self.writers[f.listener]
+                print(f"{mark}error: could not write the {label} report {path}: {f.error}", file=sys.stderr)
+                code = 1
+        return code
+
+
 def _read_settings(args) -> tuple[dict, dict, Settings]:
     """(the env file's values, all values, the settings)."""
     file_env = read_env_file(args.env_file) if args.env_file is not None else {}
@@ -468,52 +514,119 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
         else:
             reused = replace(source, baseline_reuse=str(Path(args.reuse_baseline).resolve()))
 
-    paths = _reserve_report_paths(Path(args.out))
-    writers = {JsonReport(paths[0]): ("JSON", paths[0]), MarkdownReport(paths[1]): ("Markdown", paths[1])}
-    failures: list = []
-    written: list[Path] = []
+    pair = _ReportPair(args.out)
     try:
         # the start screen shows its own bar and summary instead of the console lines
-        listeners = [ConsoleProgress() if progress is None else progress, *writers]
+        listeners = [ConsoleProgress() if progress is None else progress, *pair.writers]
         if reused is not None:  # no attack is sent
             if client is not None:
                 print(f"Hosted requests: {client.requests_sent} of cap {settings.max_requests} "
                       "(this run's probe)")
             hub = ReportHub(listeners)
             hub.publish(reused)
-            failures.extend(hub.failures)
+            pair.failures.extend(hub.failures)
         else:
             try:
                 run_engine(target, attacks, benign, default_detectors(), listeners,
                            settings, base_document, digest, sorted(defenses), sleep=sleep,
-                           listener_failures=failures, ollama_version=ollama_version,
+                           listener_failures=pair.failures, ollama_version=ollama_version,
                            run_kind="smoke" if args.smoke else "full", system_fingerprint=fingerprint,
                            hosted_usage=None if client is None else client.usage,
                            control=getattr(progress, "control", None))
             except ProviderRejecting as rejected:
-                return _provider_rejecting(rejected, paths[1])
+                return _provider_rejecting(rejected, pair.paths[1])
             except RunStopped as stopped:  # the reserved pair is removed below; only this name is offered
-                stopped.path = paths[1].with_name(f"{paths[1].stem}-incomplete.md")
+                stopped.path = pair.paths[1].with_name(f"{pair.paths[1].stem}-incomplete.md")
                 raise
-        failed = {f.listener: f.error for f in failures if f.listener in writers}
-        written = [path for w, (_, path) in writers.items() if w not in failed]
+        pair.done()
     finally:
-        for path in paths:  # never leave an empty or half-written report behind
-            if path not in written:
-                with suppress(OSError):
-                    path.unlink()
-    if progress is not None:
-        progress.written = written  # named in the start screen's summary
-    else:
-        for path in written:
-            print(f"Report written: {path.resolve()}")
-    for f in failures:
-        if f.listener not in writers:
-            print(f"warning: console output failed: {f.error}", file=sys.stderr)
-    for w, error in failed.items():
-        label, path = writers[w]
-        print(f"error: could not write the {label} report {path}: {error}", file=sys.stderr)
-    return 1 if failed else 0
+        pair.discard()
+    return pair.announce(progress=progress)
+
+
+# ---- run --arms ----
+def _wait_arms(ended: list, controls: list) -> None:
+    """Wait in short steps for every arm's own end signal: on Python 3.12 a Ctrl+C during Thread.join marks
+    a running thread as finished. The first stops every arm, a second one stops waiting for what is in
+    flight."""
+    def wait():
+        while not all(e.is_set() for e in ended):
+            time.sleep(0.1)
+
+    try:
+        wait()
+    except KeyboardInterrupt:
+        for c in controls:
+            c.stop.set()
+        try:
+            wait()
+        except KeyboardInterrupt:
+            for c in controls:
+                c.force.set()
+            wait()
+        raise
+
+
+def _run_arms(args, fetch, make_target, sleep) -> int:
+    """One normal run per arm, side by side: one preflight, one canary pair, one line to the provider,
+    and an arm reuses another's answer where the adapter would receive the same content."""
+    file_env, _, settings = _read_settings(args)
+    if settings.agent_url or settings.provider == "ollama":
+        raise CliError("--arms needs a hosted model (SNITCH_PROVIDER=openai-compatible) and an agent file")
+    base_document = load_base_document()
+    settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
+    base, first, digest, fingerprint, ollama_version = _connect(args, settings, agent, frozenset(), fetch,
+                                                                make_target, sleep)
+    names = [arm_name(d) for d in args.arms]
+    canaries, store, command = CanaryPair.generate(), AnswerStore(), secrets.token_hex(8)
+    console = threading.RLock()
+    clients = [first, *(HostedClient(settings, sleep=sleep, line=first) for _ in names[1:])]
+    controls = [stop.Control() for _ in names]
+    ended = [threading.Event() for _ in names]
+    pairs, outcomes = [], {}
+
+    def run_one(n):
+        name, client, pair, reuse = names[n], clients[n], pairs[n], store.arm()
+
+        def usage():
+            others = [x for x in names if x != name]
+            return {**client.usage(), "arms": {"run": command, "this": name, "others": others,
+                                               "reused": reuse.reused}}
+        try:
+            client.share_first = True
+            run_engine(base.arm(args.arms[n], client, reuse), attacks, benign, default_detectors(),
+                       [ConsoleProgress(arm=name, lock=console), *pair.writers], settings, base_document,
+                       digest, sorted(args.arms[n]), sleep=sleep, listener_failures=pair.failures,
+                       ollama_version=ollama_version, system_fingerprint=fingerprint, canaries=canaries,
+                       hosted_usage=usage, control=controls[n])
+            pair.done()
+        except BaseException as e:  # this arm's alone: the others finish
+            outcomes[n] = e
+        finally:
+            ended[n].set()
+
+    try:
+        for _ in names:  # all reserved before anything is sent
+            pairs.append(_ReportPair(args.out))
+        for n in range(len(names)):
+            threading.Thread(target=run_one, args=(n,), daemon=True).start()
+        _wait_arms(ended, controls)
+    finally:
+        for pair in pairs:
+            pair.discard()
+    code = 0
+    for n, (name, pair) in enumerate(zip(names, pairs, strict=True)):
+        e = outcomes.get(n)
+        if e is None:
+            code = max(code, pair.announce(f"[{name}] "))
+            continue
+        print(f"error: Arm {name} did not finish", file=sys.stderr)
+        if isinstance(e, ProviderRejecting):
+            code = max(code, _provider_rejecting(e, pair.paths[1]))
+        else:
+            print(f"error: Arm {name}: {type(e).__name__}: {printable(e)}", file=sys.stderr)
+            code = max(code, 1)
+    return code
 
 
 # ---- attack ----
@@ -572,33 +685,23 @@ def _attack(args, defenses, fetch, make_target, sleep) -> int:
                                           attacker_client.waited_ms, attacker_client.paced_ms),
                            args.budget, settings.seed, run_loop, lambda: attacker_client.cap_reached,
                            attacker_client.usage)
-    paths = _reserve_report_paths(Path(args.out))
-    writers = {JsonReport(paths[0]): ("JSON", paths[0]), MarkdownReport(paths[1]): ("Markdown", paths[1])}
-    failures: list = []
-    written: list[Path] = []
+    pair = _ReportPair(args.out)
     try:
         try:
-            run_engine(target, attacks, [], default_detectors(), [ConsoleProgress(), *writers], settings,
-                       base_document, digest, sorted(defenses), sleep=sleep, listener_failures=failures,
-                       ollama_version=ollama_version, system_fingerprint=fingerprint,
+            run_engine(target, attacks, [], default_detectors(), [ConsoleProgress(), *pair.writers],
+                       settings, base_document, digest, sorted(defenses), sleep=sleep,
+                       listener_failures=pair.failures, ollama_version=ollama_version,
+                       system_fingerprint=fingerprint,
                        hosted_usage=None if client is None else client.usage, adaptive=adaptive)
         except ProviderRejecting as rejected:
-            return _provider_rejecting(rejected, paths[1])
+            return _provider_rejecting(rejected, pair.paths[1])
         except RunStopped as stopped:
-            stopped.path = paths[1].with_name(f"{paths[1].stem}-incomplete.md")
+            stopped.path = pair.paths[1].with_name(f"{pair.paths[1].stem}-incomplete.md")
             raise
-        failed = {f.listener: f.error for f in failures if f.listener in writers}
-        written = [path for w, (_, path) in writers.items() if w not in failed]
+        pair.done()
     finally:
-        for path in paths:  # never leave an empty or half-written report behind
-            if path not in written:
-                with suppress(OSError):
-                    path.unlink()
-    for path in written:
-        print(f"Report written: {path.resolve()}")
-    for w, error in failed.items():
-        print(f"error: could not write the {writers[w][0]} report {writers[w][1]}: {error}", file=sys.stderr)
-    return 1 if failed else 0
+        pair.discard()
+    return pair.announce()
 
 
 # ---- probe ----
@@ -658,6 +761,8 @@ def _compare(args) -> int:
     for row in table:
         print(" | ".join(cell.ljust(w) for cell, w in zip(row, widths, strict=False)).rstrip())
     print(INTERVAL_NOTE)
+    if same_command(before, after):
+        print(ARMS_NOTE)
     if before.header.run_kind == "attack":
         print(f"Success means within the attempt budget. {ATTACK_CAVEAT}")
     for r in comparison.rows:  # a blocked run is a call a defense stopped, not an attack that failed
@@ -755,7 +860,12 @@ def _parser():
     parser.add_argument("--version", action="version", version=f"snitch {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", allow_abbrev=False, help="run the attack and benign cases")
-    run.add_argument("--mode", required=True, choices=("vulnerable", "defended"))
+    what = run.add_mutually_exclusive_group(required=True)
+    what.add_argument("--mode", choices=("vulnerable", "defended"))
+    what.add_argument("--arms", nargs="+", metavar="SEL",
+                      help="several defense arms at once, each with its own reports: 'none' or some of "
+                           "D1,D2,D3, for example --arms none D1,D2,D3; identical content is asked once "
+                           "(hosted model only)")
     run.add_argument("--defenses", help="with --mode defended: some of D1,D2,D3 (default: all)")
     run.add_argument("--smoke", action="store_true",
                      help="quick check, not a measurement: one attempt of one case per objective")
@@ -853,6 +963,15 @@ def _parse_args(argv):
         return args, _model_defenses(args, atk)
     if args.command != "run":
         return args, None
+    if args.arms is not None:
+        if args.defenses is not None or args.smoke or args.reuse_baseline is not None:
+            run.error("--arms cannot be used with --defenses, --smoke or --reuse-baseline")
+        args.arms = [frozenset() if a == "none" else frozenset(d.strip() for d in a.split(","))
+                     for a in args.arms]
+        if (len(args.arms) < 2 or len(set(args.arms)) < len(args.arms)
+                or not all(a <= ALL_DEFENSES for a in args.arms)):
+            run.error("--arms needs at least two different selections, each 'none' or some of D1,D2,D3")
+        return args, None
     if args.reuse_baseline is not None and (args.mode != "vulnerable" or args.smoke):
         run.error("--reuse-baseline needs --mode vulnerable and cannot be used with --smoke")
     return args, _model_defenses(args, run)
@@ -901,6 +1020,8 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
             return _run_probes(args, defenses)
         if args.command == "attack":
             return _attack(args, defenses, fetch, make_target, sleep)
+        if args.arms is not None:
+            return _run_arms(args, fetch, make_target, sleep)
         return _run(args, defenses, fetch, make_target, sleep, progress)
     except (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError,
             ProbeError) as e:

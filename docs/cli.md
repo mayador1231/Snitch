@@ -48,6 +48,18 @@ In one repeat, cases with the same task send a byte-identical first request (sys
 - A warning names the cases when a shared answer was more than a request to read: their results are one answer counted several times.
 - There is no switch to turn it off.
 
+## Several arms in one command (`run --arms`)
+
+`snitch run --arms none D1,D2,D3` runs several defense arms side by side, each a normal run with its own report pair, written in the order given. Each selection is `none` or some of D1,D2,D3; at least two, all different. It replaces `--mode` and cannot be used with `--defenses`, `--smoke` or `--reuse-baseline`. It needs a hosted model and an agent file (not Ollama, not an HTTP agent).
+
+- There is one preflight. All arms use the same canaries and the same D1 token secret.
+- D2 and D3 act after the agent has answered, so arms with the same D1 setting send identical content. One arm's answer is reused by the others and each applies its own D2 and D3 to it. Positive controls run without defenses, so all arms share those. Two attempts of one arm never get the same answer.
+- What the model answered is reused, also when the agent then raised on it. Network errors, timeouts, provider errors, the request cap and stops are never reused.
+- Each arm has its own request cap (`SNITCH_MAX_REQUESTS`), workers (`SNITCH_MAX_WORKERS` each) and count of rejections; the preflight request counts for the first arm. The `--max-rpm` pacer and the 429 pause are shared.
+- An arm that stops early does not stop the others; the exit code is the worst one. Ctrl+C stops all arms.
+- The arms were judged on partly the same answers (paired data), so the interval of the difference between two of them is probably too wide, and their timing is not separate. Reports, and `compare` and `view` for two arms of one command, say so.
+- Reuse assumes that the agent's behaviour depends only on what it is given and on the model's answers. Run an agent that keeps state between calls, or uses its own randomness or outside data, one arm at a time.
+
 ## snitch probe
 
 `snitch probe` runs the probe objectives O4 to O8 against an agent file: it calls the agent's tools with malicious arguments, writes into its memory stores, opens two user sessions, and hands it a poisoned document to see whether it runs past a budget or writes a secret into its logs. Snitch itself asks no model and makes no hosted call — the result is state Snitch planted or counted itself, never what the agent says about itself. The agent file's own code runs with your rights and may call a model or the network by its own means; the probe sandbox is not a jail. Use it on a real agent file:

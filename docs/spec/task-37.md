@@ -23,3 +23,16 @@
 **Report.** The header's `request_mode` is `separate` or `shared first calls`; `compare` and baseline reuse refuse a mix. Older reports load as `separate`. The hosted section counts `answers_shared`. Each finding has `first_answer` (an id of the first request) and `first_read_only`. A first answer that was more than a plain read and was used by two or more attempts raises a warning naming their cases, the sender's included.
 
 **Limitation.** Cases of one repeat with the same task share the first answer, so they are less independent and the intervals are if anything too narrow.
+
+### Steps 3 and 4: several arms in one command
+
+**Charter**
+- **Goal:** `snitch run --arms none D1,D2,D3` runs several arms at once and asks identical content only once (about 384 requests for the pair instead of 668; five arms cost no more than two).
+- **Scope:** the CLI, the hosted client's line and cap, a store in the Target, the report (format 18), `compare`, the dashboard, tests and docs.
+- **Out of scope:** rate control, five repeats, the menu, smoke runs with arms, Ollama arms.
+
+**Arms.** Each arm is a normal `run_engine` in its own thread with its own report pair, client count and cap, stop control and listeners. They share one preflight, one canary pair (`run_engine(canaries=...)`, the engine's only change), the D1 secret, the pacer, the 429 pause and the first-call store.
+
+**Reuse.** The key is everything the adapter receives: prompt, task, documents, notes, canaries, seed. It is single flight, with the same code as shared first calls. Each arm takes the lowest slot of a key it has not taken. An outcome is kept only when the model was asked, no call failed and the error, if any, is not of the network, the provider or the cap. A reused attempt has the same steps and flags and model time 0; the wait is booked like a pacer wait. Each arm applies its own D2 and D3.
+
+**Report.** `hosted.arms` holds the command's random id, this arm, the others and the number of attempts that reused another arm's answer. It is outside the compared header, so arms compare with each other and with a single run in the same `request_mode`. `compare` and the dashboard add the paired-data note only when both reports carry the same id. Older formats load unchanged.
