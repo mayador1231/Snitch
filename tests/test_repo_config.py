@@ -1325,7 +1325,7 @@ DOCS = {
     "SECURITY.md": (["Responsible use", "Reporting a vulnerability"], [
         "authorized security testing only",
         "systems you own or have explicit written permission to test",
-        "illustrative placeholders", "email tool never sends",
+        "real attack wording", "email tool never sends",
         "to report a vulnerability, use github's \"report a vulnerability\" button",
         "security tab of this repository", "private vulnerability reporting is enabled",
         "no attack success rates are published",

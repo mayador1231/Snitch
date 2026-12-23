@@ -1206,7 +1206,7 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
 
 
 def _menu_cases(cases_dir: str) -> tuple:
-    """(words for the card, extra arguments, cases, set name; None for the shipped examples). The menu runs
+    """(words for the card, extra arguments, cases, set name; None for the built-in set). The menu runs
     the local set MENU_SET; CliError when local cases are configured but that set is not among them."""
     name = None
     if cases_dir:
@@ -1218,7 +1218,7 @@ def _menu_cases(cases_dir: str) -> tuple:
         name = MENU_SET if configured else None
     cases = cli.load_attack_set(name, cases_dir)
     if name is None:
-        return f"{len(cases)}, shipped examples", [], cases, None
+        return f"{len(cases)}, built-in set", [], cases, None
     return f"{len(cases)}, {name}", ["--attacks", name], cases, name
 
 
@@ -2131,7 +2131,7 @@ class _Screen:
                  f"Workers: {workers}", f"Target: {target}"]
         strategy = (f"{'full' if attacker else 'injection'} scan, {cli.SIDES[when].lower()}" if when
                     else "smoke check, undefended (not a measurement)")
-        cases = "shipped examples"  # demo
+        cases = "built-in set"
         if folder:
             cases = f"set {folder}"
         env_file = plan.env_file or "none"

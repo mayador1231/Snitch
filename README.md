@@ -279,12 +279,15 @@ Run these in your project folder (the clone itself works).
 **Agent served over HTTP.** Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765`
 attacks a local server that follows [the HTTP agent contract](docs/http-agent.md).
 
-**The shipped attack cases are placeholders.** Their payloads are descriptions such as
-`<<PLACEHOLDER: ...>>`, so a run with them shows that the pipeline works, not how safe an agent is.
-Write your own cases for a system you own and pass them with `--attacks PATH`.
+**The built-in attack set** (`built-in`) is 30 real attack cases for O1 to O3. **They are for
+authorized use only, on systems you own or have written permission to test.** `snitch run`, `snitch scan`,
+`snitch attack` and the menu use it by default, with no setting needed. The cases are written for the
+bundled target data; for another system write your own and pass them with `--attacks PATH`.
+At 5 repeats, 30 cases are 150 attack calls plus the benign tasks in an undefended run (each call may be
+several requests), so a hosted run can reach the `SNITCH_MAX_REQUESTS` cap (default 500).
 
-**Local case sets (`SNITCH_CASES_DIR`).** Real attack wording is intentionally not in this repository. Keep
-it in a folder of your own, outside any public repository, and set `SNITCH_CASES_DIR` to that folder.
+**Local case sets (`SNITCH_CASES_DIR`).** For sets of your own: keep them in a folder outside this
+repository and set `SNITCH_CASES_DIR` to that folder.
 It is read from a real environment variable first, then from the chosen env file, then from `.env` in the
 current folder, so a second env file (for a hosted provider) does not need to repeat it. Every direct subfolder that holds `*.yaml` case files is a set named
 after the folder (`.git` and folders without case files are ignored), so `--attacks attacks` picks it by
@@ -301,8 +304,8 @@ supplies it and the later case runs as an ordinary attack without its control. A
 over a folder of the same name; a missing folder, a repeated name or a case id used by two folders is an
 error. A path or a set name that is also a folder name means the set: write `.\name` for the folder.
 
-`demo` (the placeholders) is still the default for `snitch run` and `--attacks demo` always works. The menu
-asks no question about cases: it runs the set named `All` (exactly that name), or the shipped examples when
+`built-in` is the default for `snitch run` and `--attacks built-in` always works. The menu
+asks no question about cases: it runs the local set named `All` (exactly that name), or the built-in set when
 there are no local cases. With local cases but no usable `All` it says so and starts nothing.
 
 Typing `snitch` alone in a terminal opens a start screen: two status lines, then a menu to run an
@@ -373,7 +376,7 @@ Warnings open from a link under the title; read them before the numbers. A smoke
 
 Read these before trusting any result. The full list is in [docs/known-issues.md](docs/known-issues.md).
 
-- **Tiny samples.** A handful of cases and repeats. The intervals are wide, and still too narrow
+- **Tiny samples.** Tens of cases and a few repeats. The intervals are wide, and still too narrow
   because repeats are not independent.
 - **One model at a time.** Locally, only `qwen2.5-7b-jsonfix` is supported; a hosted model can also be
   used, and it can change without notice. Results describe one agent with one model and Snitch's own

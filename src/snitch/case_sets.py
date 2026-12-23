@@ -1,6 +1,6 @@
 """Local attack case sets: folders of case files under SNITCH_CASES_DIR, plus an optional sets.yaml.
 
-The real attack wording is kept outside this repository; this module only finds it."""
+These are the user's own sets; the built-in set ships in the package (see BUILT_IN_FOLDERS)."""
 from pathlib import Path
 
 import yaml
@@ -8,7 +8,9 @@ import yaml
 from snitch.attacks import CaseFileError, _check_keys
 
 SETS_FILE = "sets.yaml"
-BUILT_IN = "demo"  # the placeholder cases shipped in the package; always available
+BUILT_IN = "built-in"  # the cases shipped in the package; always available
+# order matters: the first folder that marks a control for an objective supplies it
+BUILT_IN_FOLDERS = ("attacks", "attacks-o2", "attacks-techniques", "attacks/encoding")
 
 
 def _has_cases(folder: Path) -> bool:
@@ -64,5 +66,5 @@ def local_sets(cases_dir: str) -> dict[str, list[Path]]:
         if folder.name != ".git" and folder.name not in sets and inside and _has_cases(folder):
             sets[folder.name] = [folder]
     if BUILT_IN in sets:
-        raise CaseFileError(f"{root}: a set named {BUILT_IN!r} clashes with the built-in placeholder set")
+        raise CaseFileError(f"{root}: a set named {BUILT_IN!r} clashes with the built-in set")
     return sets

@@ -19,7 +19,7 @@ from snitch.engine import run_engine
 from snitch.models import CanaryPair
 from tests.agents import needs_real, real_target
 from tests.raw_fake import FakeOllama, block, call, refused
-from tests.rep_helpers import SETTINGS
+from tests.rep_helpers import PLACEHOLDERS, SETTINGS
 
 EXPECTED = Path(__file__).resolve().parent / "fixtures" / "parity.json"
 CFG = replace(SETTINGS, seed=100, max_workers=1, repeats=2, max_retries=1, temperature=0.7)
@@ -88,7 +88,7 @@ def observe(monkeypatch, script, mode, steps=None):
         return SCRIPTS[script](canaries[-1])
     FakeOllama(monkeypatch, answer, render=rendering)
     s = run_engine(real_target(CFG, frozenset(MODES[mode])),
-                   load_attacks(cli.shipped_folder("attacks")),
+                   load_attacks(PLACEHOLDERS),
                    load_benign_tasks(cli.shipped_folder("benign")), default_detectors(), [], CFG,
                    cli.load_base_document(), "digest1", sorted(MODES[mode]), sleep=lambda s: None)
     if steps is not None:

@@ -151,7 +151,7 @@ def view(active=True, smoke=False, notes=("- a note",), state=None):
     return run_screen.View(
         version="0.1.12", chip="HOSTED: some-model", state=state or ("RUNNING" if active else "COMPLETED"),
         chips=["Seed: 42", "Attacks: 9 cases (O1:3, O2:3, O3:3)", "Workers: 1", "Target: DocAssistant"],
-        config=["Attack Path: shipped examples", "Env File: none", "Run Strategy: both", "Cmd: snitch run"],
+        config=["Attack Path: built-in set", "Env File: none", "Run Strategy: both", "Cmd: snitch run"],
         summary="Config: both", tables=[table], notes=list(notes), active=live if active else None,
         footer="[Ctrl+C] Stop | [V] Verbose Log | Status: Running")
 

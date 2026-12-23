@@ -607,7 +607,7 @@ def test_an_injection_scan_shows_everything_before_asking(tmp_path, capsys):
     before = r.out[:r.out.index("Yes, start the run")]
     for needle in ("Provider   Local (Ollama)", f"Model      {MODEL}",
                    f"Agent      {TINY}", "(runs with your rights)", "Scan       Injection scan",
-                   "When       Undefended", "Cases      3, shipped examples",
+                   "When       Undefended", "Cases      3, built-in set",
                    "local model, no hosted request", "Duration   injections tens of minutes to hours"):
         assert needle in before, needle
     env = quoted(tmp_path / ".env")
