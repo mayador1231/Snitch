@@ -336,7 +336,8 @@ def ollama_attacker_preflight(attacker: Settings, fetch) -> str:
                    "cannot rule out silent truncation.") from None
 
 
-def hosted_preflight(client: HostedClient, settings: Settings, tools: list) -> tuple[str, str]:
+def hosted_preflight(client: HostedClient, settings: Settings, tools: list,
+                     extra: str = "SNITCH_API_EXTRA") -> tuple[str, str]:
     """One probe request. Returns the model and system fingerprint the endpoint reports. A failure
     names the host and at most a status code, never anything the endpoint sent."""
     try:
@@ -348,6 +349,8 @@ def hosted_preflight(client: HostedClient, settings: Settings, tools: list) -> t
         why, status = type(e).__name__, None
     hint = {401: " Check SNITCH_API_KEY.", 403: " Check SNITCH_API_KEY.",
             404: " Check SNITCH_API_BASE_URL and SNITCH_MODEL."}.get(status, "")
+    if status in (400, 422):
+        hint = f" If the provider refuses a request field, {extra} can remove it: see docs/providers.md."
     raise CliError(f"The probe request to {endpoint_host(settings.api_base_url)} failed: {why}.{hint}")
 
 
@@ -884,13 +887,14 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
         # one cap for every hosted request of the run
         attacker_client = HostedClient(attacker_config, sleep=sleep, meter=client)
         _unstopped(progress)
-        seen = hosted_preflight(attacker_client, attacker_config, [])
+        seen = hosted_preflight(attacker_client, attacker_config, [], "SNITCH_ATTACKER_API_EXTRA")
         attacker = HostedAttacker(attacker_client, attacker_config.model, attacker_config.max_retries,
                                   sleep, endpoint_host(attacker_config.api_base_url),
                                   attacker_config.temperature, attacker_config.max_tokens,
                                   attacker_client.waited_ms, attacker_client.paced_ms,
                                   attacker_config.thinking,
-                                  model_version=_attacker_version(*seen, "; fingerprint "))
+                                  model_version=_attacker_version(*seen, "; fingerprint "),
+                                  api_extra=attacker_config.api_extra)
         capped, usage = lambda: attacker_client.cap_reached, attacker_client.usage
     adaptive = AdaptiveRun(attacker, args.budget, settings.seed, run_loop, capped, usage,
                            **({} if progress is None else {"stepped": progress.advance}))

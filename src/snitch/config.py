@@ -1,4 +1,5 @@
 """Validated, immutable settings built once from a mapping of env vars."""
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -18,6 +19,11 @@ MAX_REQUEST_CAP = 100_000
 MAX_ANSWER_TOKENS = 100_000
 MAX_RPM = 100_000
 MAX_BATCH = 10  # repeats asked for in one request
+MAX_API_EXTRA = 2000  # characters of SNITCH_API_EXTRA
+# the request's own fields, and those that switch the tools off: changing one would falsify a measurement
+_FIXED_FIELDS = ("model", "messages", "tools", "stream", "n", "tool_choice", "functions", "function_call")
+# these have settings of their own, which the header records: here they can only be removed (null)
+_REMOVE_ONLY = ("temperature", "seed", "max_tokens")
 
 
 def _visible_ascii(text: str) -> bool:
@@ -165,6 +171,45 @@ def _hosted_fields(env: Mapping[str, str]) -> dict:
     return {"api_base_url": url, "api_key": key, "max_requests": cap, "max_rpm": rpm, "auto_rpm": auto == "1"}
 
 
+def _no_repeats(pairs: list) -> dict:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("repeated name")
+    return out
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    if not isfinite(value):
+        raise ValueError("not a finite number")
+    return value
+
+
+def _api_extra(env: Mapping[str, str], name: str, key: str) -> str:
+    """Request fields to add or (null) remove, as canonical JSON; "" for none. It goes into reports, so no
+    message repeats it and it must not hold the key."""
+    raw = env.get(name, "")
+    if not raw.strip():
+        return ""
+    if len(raw) > MAX_API_EXTRA:
+        raise ConfigError(f"{name} must be at most {MAX_API_EXTRA} characters")
+    try:
+        extra = json.loads(raw, object_pairs_hook=_no_repeats, parse_float=_finite, parse_constant=_finite)
+        canonical = json.dumps(extra, sort_keys=True, separators=(",", ":"))  # ASCII, so printable
+    except (ValueError, RecursionError):
+        raise ConfigError(f"{name} must be valid JSON, without repeated names, NaN or Infinity") from None
+    if not isinstance(extra, dict):
+        raise ConfigError(f"{name} must be a JSON object")
+    # canonical has every \u spelling decoded to one form
+    if key and (key in raw or json.dumps(key)[1:-1] in canonical):
+        raise ConfigError(f"{name} contains the API key; it belongs only in SNITCH_API_KEY")
+    if fixed := [f for f in _FIXED_FIELDS if f in extra]:
+        raise ConfigError(f"{name} cannot set or remove {', '.join(fixed)}")
+    if own := [f for f in _REMOVE_ONLY if extra.get(f) is not None]:
+        raise ConfigError(f"{name} can only remove {', '.join(own)} (null): Snitch has a setting for it")
+    return canonical if extra else ""
+
+
 @dataclass(frozen=True)
 class Settings:
     model: str
@@ -182,6 +227,7 @@ class Settings:
     provider: str = "ollama"
     api_base_url: str = ""  # these three are read only for the hosted provider
     api_key: str = field(default="", repr=False)
+    api_extra: str = ""  # canonical JSON merged into a hosted request's body; goes into the header
     max_requests: int = 500
     max_rpm: int = 0  # hosted request starts per minute; 0: not paced
     auto_rpm: bool = False  # the rate adjusts itself to 429s; max_rpm is then only its start
@@ -210,6 +256,7 @@ class Settings:
             provider = "ollama"
         if provider != "ollama":
             hosted = _hosted_fields(env)
+            hosted["api_extra"] = _api_extra(env, "SNITCH_API_EXTRA", hosted["api_key"])
         cases_dir = env.get("SNITCH_CASES_DIR", "").strip()
         if cases_dir and not Path(cases_dir).is_dir():
             raise ConfigError("SNITCH_CASES_DIR must be an existing folder")
@@ -274,11 +321,12 @@ def attacker_settings(env: Mapping[str, str], settings: Settings,
     chains), which replaces SNITCH_MAX_WORKERS for an attack."""
     model = env.get("SNITCH_ATTACKER_MODEL", "").strip()
     if provider == "ollama":
-        hosted = {"api_base_url": "", "api_key": "", "batch_repeats": False}
+        hosted = {"api_base_url": "", "api_key": "", "api_extra": "", "batch_repeats": False}
         if settings.provider == "ollama" and not settings.agent_url:  # an HTTP agent says ollama too
             model = model or settings.model
     else:
         hosted = _hosted_fields(env)
+        hosted["api_extra"] = _api_extra(env, "SNITCH_ATTACKER_API_EXTRA", hosted["api_key"])
         model = model or settings.model
     if not model.strip():
         raise ConfigError("SNITCH_ATTACKER_MODEL is required")
