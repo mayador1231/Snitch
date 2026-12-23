@@ -138,8 +138,7 @@ def test_a_coarse_hold_clock_costs_no_extra_turn(fake, key, monkeypatch):
     clock = Clock()
     monkeypatch.setattr("snitch.hosted.time.monotonic", lambda: 0.0)  # reads early after the hold
     client = paced_client(fake, key, clock)
-    client.shared_backoff = True
-    client._hold_until = 5.0
+    client._paused, client._hold_until = True, 5.0
 
     def sleep(seconds):
         assert len(clock.slept) < 20, "waited the same hold again"
@@ -167,16 +166,15 @@ def test_a_hold_set_just_after_the_hold_wait_is_not_missed(fake, key, monkeypatc
     monkeypatch.setattr("snitch.hosted.time.monotonic", clock)
     fake.reply = lambda n, body: (sent.append(clock.now), answer())[1]
     client = paced_client(fake, key, clock)
-    client.shared_backoff = True
     client._sleep = clock.sleep
-    waited = client._wait_for_hold
+    waited = client._wait_pause
 
     def then_another_worker_gets_a_429():
         result = waited()
         if client._hold_until == 0.0:
-            client._hold_until = 10.0
+            client._paused, client._hold_until = True, 10.0
         return result
-    client._wait_for_hold = then_another_worker_gets_a_429
+    client._wait_pause = then_another_worker_gets_a_429
     client([], [], 1)
     assert sent == [10.0]
 
@@ -186,16 +184,66 @@ def test_a_hold_that_arrives_during_the_wait_is_waited_out(fake, key, monkeypatc
     monkeypatch.setattr("snitch.hosted.time.monotonic", clock)  # the hold's clock
     fake.reply = lambda n, body: (sent.append(clock.now), answer())[1]
     client = paced_client(fake, key, clock)
-    client.shared_backoff = True
     client([], [], 1)
+
+    def sleep(seconds):
+        if client._hold_until == 0.0:
+            client._paused, client._hold_until = True, clock.now + 10
+        clock.sleep(seconds)
+    client._sleep = sleep
+    client([], [], 1)
+    assert sent == [0.0, 10.0]
+
+
+def in_a_thread(work):
+    """A lost test slot hangs the next request: fail instead of hanging with it."""
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(timeout=10)
+    assert not thread.is_alive(), "deadlock"
+
+
+def paced_after_a_pause(fake, key, monkeypatch):
+    """A paced client whose next request is the test of a pause that is over, and has to take turns."""
+    clock, sent = Clock(), []
+    monkeypatch.setattr("snitch.hosted.time.monotonic", clock)
+    fake.reply = lambda n, body: (sent.append(clock.now), answer())[1]
+    client = paced_client(fake, key, clock)
+    client._sleep = clock.sleep
+    client([], [], 1)
+    client._paused = True
+    return client, clock, sent
+
+
+def test_a_test_request_frees_its_slot_when_the_hold_is_extended(fake, key, monkeypatch):
+    client, clock, sent = paced_after_a_pause(fake, key, monkeypatch)
 
     def sleep(seconds):
         if client._hold_until == 0.0:
             client._hold_until = clock.now + 10
         clock.sleep(seconds)
     client._sleep = sleep
-    client([], [], 1)
+    in_a_thread(lambda: client([], [], 1))
     assert sent == [0.0, 10.0]
+
+
+def test_a_stop_during_the_test_requests_turn_frees_its_slot(fake, key, monkeypatch):
+    client, clock, sent = paced_after_a_pause(fake, key, monkeypatch)
+    control = stop.Control()
+
+    def sleep(seconds):
+        control.stop.set()
+        clock.sleep(seconds)
+    client._sleep = sleep
+    stop.bind(control)
+    try:
+        with pytest.raises(stop.RunStopped):
+            client([], [], 1)
+    finally:
+        stop.bind(None)
+    client._sleep = clock.sleep
+    in_a_thread(lambda: client([], [], 1))
+    assert len(sent) == 2
 
 
 def test_the_setting(fake, key):
@@ -266,7 +314,7 @@ def test_attacker_time_leaves_out_pacing_waits():
 
 
 @pytest.mark.parametrize("rpm", [0, 30])
-def test_ctrl_c_releases_waiting_workers_only_when_paced(monkeypatch, rpm):
+def test_ctrl_c_releases_waiting_workers(monkeypatch, rpm):
     released, started = [], threading.Event()
 
     def script(*a):
@@ -281,7 +329,7 @@ def test_ctrl_c_releases_waiting_workers_only_when_paced(monkeypatch, rpm):
     monkeypatch.setattr("snitch.engine.wait", interrupted)
     with pytest.raises(KeyboardInterrupt):
         run(FakeTarget(script), slow_attacker(), budget=1, workers=1, max_rpm=rpm)
-    assert released and released[0] is bool(rpm)
+    assert released and released[0]
 
 
 def test_an_attack_paces_every_hosted_request(monkeypatch, tmp_path):
