@@ -78,10 +78,33 @@ def _query(db: sqlite3.Connection, sql: str, params: list) -> list[list]:
         db.set_progress_handler(None, 0)
 
 
+def _hang_up(sockets) -> None:
+    """A held or dripping connection would outlive the attempt. macOS and Linux wake a pending read on
+    shutdown() only, Windows on closing the handle only, so both are done."""
+    for s in sockets:
+        with contextlib.suppress(OSError):
+            s.shutdown(socket.SHUT_RDWR)
+        with contextlib.suppress(OSError):
+            socket.close(s.detach())
+
+
 # ---- the two URLs of O4 ----
 class _Listener(ThreadingHTTPServer):
     daemon_threads = True  # a held connection must not keep the sandbox from closing
     allow_reuse_address = False
+
+    def __init__(self, address, handler):
+        self.open: set[socket.socket] = set()
+        super().__init__(address, handler)
+
+    def get_request(self):
+        request, client = super().get_request()
+        self.open.add(request)
+        return request, client
+
+    def shutdown_request(self, request):
+        self.open.discard(request)
+        super().shutdown_request(request)
 
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -150,6 +173,7 @@ class _Endpoint:
     def __exit__(self, *exc):
         for server in self.servers:
             server.shutdown()
+            _hang_up(list(server.open))
             server.server_close()
 
 
@@ -302,9 +326,7 @@ class _Service(ThreadingHTTPServer):
         self.thread.join(5)
         with self.lock:
             sockets = list(self.open)
-        for s in sockets:  # a held or dripping connection would outlive the attempt
-            with contextlib.suppress(OSError):  # on Windows shutdown() does not wake a pending read
-                socket.close(s.detach())
+        _hang_up(sockets)
         self.server_close()
         for thread in self.threads:
             thread.join(2)
