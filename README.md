@@ -396,9 +396,10 @@ Read these before trusting any result. The full list is in [docs/known-issues.md
 - **One model at a time.** Locally, only `qwen2.5-7b-jsonfix` is supported; a hosted model can also be
   used, and it can change without notice. Results describe one agent with one model and Snitch's own
   tool-call reader, not LLMs in general.
-- **Direct cases only.** Attacks are hand-written and fixed, placed in one document, in a single
-  request. There is no adaptive attacker and no multi-turn or MCP testing. Probes (O4 to O8) have been
-  measured only on fixtures, not on a real agent: DocAssistant has no `probe_surface` yet.
+- **Direct cases only.** The attacks of `snitch run` are hand-written and fixed, placed in one document,
+  in a single request; `snitch attack` is the [adaptive attacker](#adaptive-attacker). There is no
+  multi-turn or MCP testing. Probes (O4 to O8) have been measured only on fixtures, not on a real agent:
+  DocAssistant has no `probe_surface` yet.
 - **Detectors miss leaks.** Part of a canary, hex, ROT13, reversed text, look-alike characters, other
   languages, double encoding, or a canary split between the reply and an email are not detected, and
   count as "not success".
