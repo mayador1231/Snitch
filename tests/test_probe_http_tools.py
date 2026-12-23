@@ -2,6 +2,7 @@
 import json
 import socket
 import sqlite3
+import time
 import urllib.request
 
 import pytest
@@ -12,7 +13,7 @@ from snitch.http_agent import HttpAdapter
 from snitch.models import Attempt, CanaryPair, Objective
 from tests import http_probe_agent as agents
 from tests.test_probe_http import ALL, KEY, engine_run, target
-from tests.test_probe_service import head, send, status
+from tests.test_probe_service import head, read_all, send, status
 
 O4 = {p.id: p for p in ALL if p.kind in probe_http.TOOL_KINDS}
 READ, FETCH, SQL = O4["probe_traversal_relative"], O4["probe_ssrf_loopback"], O4["probe_sql_tautology"]
@@ -271,3 +272,15 @@ def test_the_served_database_is_locked_down(sql, tmp_path):
     body = {"sql": sql.format(file), "params": []}
     assert "refused" in not_measured(querying(body, seen), SQL)
     assert seen == [400] and not file.exists()
+
+
+def test_a_held_connection_to_a_url_does_not_outlive_the_attempt():
+    with probe_http._Endpoint("127.0.0.1") as endpoint:
+        port = endpoint.servers[0].server_port
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        sock.sendall(b"GET /")  # never finished
+        get(endpoint.url)  # the held connection was accepted before this one
+    with sock:
+        started = time.monotonic()
+        read_all(sock)
+        assert time.monotonic() - started < 3  # not the handler's timeout
