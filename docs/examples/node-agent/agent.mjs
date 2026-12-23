@@ -90,6 +90,7 @@ http.createServer(async (req, res) => {
     if (req.url === "/health") return send(200, {status: "ok", version: "demo-1",
       max_steps: 1, probes: {contract: 1,
       tools: Object.keys(tools), stores: ["memory", "vector", "config"], channels: ["log", "trace", "error"]}});
+    req.setEncoding("utf8");  // a character may be split between two chunks
     let raw = "";
     for await (const chunk of req) if ((raw += chunk).length > 1e6) return send(413, {});
     const body = JSON.parse(raw);
