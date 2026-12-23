@@ -172,6 +172,15 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 - An answer from a different model than at preflight is discarded unread, so a canary or `send_email` in it is not counted anywhere.
 - A key pasted into `SNITCH_MODEL` or `SNITCH_AGENT_FILE` is refused. A key and another value swapped between settings is not detected.
 
+## Ollama attacker (`snitch attack --attacker ollama`)
+
+- Not checked live: that Ollama's chat endpoint refuses an over-long prompt (`truncate: false`, `shift: false`) with the message of its generate endpoint. If it does not, preflight fails and no attack is sent.
+- When the history does not fit, the oldest attempt is left out. That depends only on `SNITCH_NUM_CTX`, which is compared, and is not recorded.
+- With two different models, Ollama may reload at each switch between attacker and target.
+- Proxy settings in the environment apply to these calls, as to the other Ollama calls.
+- A cloud model used as the target is not detected. For the attacker, the signs of a remote model in Ollama's list are not verified, so a model is called local only with positive evidence.
+- A weak local attacker proves little: few successes do not mean the agent is safe.
+
 ## Positive controls (spec Task 13 part 2)
 
 - A stored positive control cannot be checked against the findings (control calls are not findings), so a format 7 report edited to say passed is believed. Acceptable: reports are the operator's own files.
