@@ -50,18 +50,18 @@ For the attacker alone, use `--attacker ollama` instead: it needs no URL and ref
 
 None of these was tested live. The base URLs were read on the linked pages on 2026-12-23; everything else is from the providers' documentation, and "unverified" marks what was not read there.
 
-"Extra" is the value for `SNITCH_API_EXTRA` (see below). A "multi-step" agent is one that calls the model again after a tool result.
+"Extra" is the value for `SNITCH_API_EXTRA` (see below).
 
 | Provider | Base URL | Extra | Watch for | Status |
 |---|---|---|---|---|
 | [OpenAI](https://github.com/openai/openai-openapi) | `https://api.openai.com/v1` | With reasoning: `{"temperature": null, "reasoning_effort": "none"}` (unverified) | Some models reject `max_tokens` or `n`. GPT-6 Astra and GPT-6.1 Sol have no function calling in Chat Completions, so they cannot be a target | not tested live |
 | [Anthropic](https://platform.claude.com/docs/en/api/openai-sdk) | `https://api.anthropic.com/v1/` | - | Set `SNITCH_TEMPERATURE=1`: newer models refuse a lower one. `seed` is ignored. A personal or service account key scoped to the organization needs an extra header that Snitch does not send. Anthropic calls this layer meant for testing | not tested live |
-| [Gemini](https://ai.google.dev/gemini-api/docs/openai) | `https://generativelanguage.googleapis.com/v1beta/openai/` | - | Gemini 3 and 4: a multi-step agent gets HTTP 400, because Snitch does not yet send the thought signature back. `seed` unverified | not tested live |
-| [Mistral](https://docs.mistral.ai/resources/migration-guides) | `https://api.mistral.ai/v1` | `{"seed": null}` | Its field is [`random_seed`](https://docs.mistral.ai/api/endpoint/chat) and unknown fields are refused. Older tokenizers refuse Snitch's tool call ids | not tested live |
+| [Gemini](https://ai.google.dev/gemini-api/docs/openai) | `https://generativelanguage.googleapis.com/v1beta/openai/` | - | The thought signature is sent back, as Gemini 3 and 4 require. `seed` unverified | not tested live |
+| [Mistral](https://docs.mistral.ai/resources/migration-guides) | `https://api.mistral.ai/v1` | `{"seed": null}` | Its field is [`random_seed`](https://docs.mistral.ai/api/endpoint/chat) and unknown fields are refused | not tested live |
 | [Groq](https://console.groq.com/docs/openai) | `https://api.groq.com/openai/v1` | - | `n` only 1 | not tested live |
 | [OpenRouter](https://openrouter.ai/docs/quickstart) | `https://openrouter.ai/api/v1` | `{"provider": {"order": ["<slug>"], "allow_fallbacks": false, "require_parameters": true}}` | Without it each request may reach another provider, and unsupported parameters are ignored | not tested live |
 | [Together](https://docs.together.ai/docs/openai-api-compatibility) | `https://api.together.ai/v1` | - | `n` not on every model | not tested live |
-| [DeepSeek](https://api-docs.deepseek.com/) | `https://api.deepseek.com` | `{"thinking": {"type": "disabled"}}` | With thinking on, a multi-step agent gets HTTP 400 | not tested live |
+| [DeepSeek](https://api-docs.deepseek.com/) | `https://api.deepseek.com` | - (to turn thinking off: `{"thinking": {"type": "disabled"}}`) | With thinking on, `reasoning_content` is sent back as required, and temperature has no effect | not tested live |
 | [xAI](https://docs.x.ai/docs/guides/chat-completions) | `https://api.grok.com/v1` | - | Chat Completions is marked deprecated. `seed` unverified | not tested live |
 | [Cerebras](https://inference-docs.cerebras.ai/resources/openai) | `https://api.cerebras.ai/v1` | - | `n` only 1 | not tested live |
 | [Azure OpenAI](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/api-version-lifecycle) | `https://YOUR-RESOURCE-NAME.openai.azure.com/openai/v1/` | As for OpenAI (unverified) | `SNITCH_MODEL` is the deployment name. A content filter can answer 400, which counts as an error, not as a failed attack | not tested live |

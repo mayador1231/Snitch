@@ -371,3 +371,22 @@ def test_attack_is_refused(monkeypatch, fake, key, capsys):
         monkeypatch.setenv(k, v)
     assert cli.main(["attack", "--attacker", "hosted", "--mode", "vulnerable"]) == 1
     assert "batch" in capsys.readouterr().err and not fake.seen
+
+
+def test_each_repeat_echoes_the_signature_of_its_own_choice(fake, key):
+    def reply(n, body):
+        if len(body["messages"]) > 1:
+            return many(*(answer("done") for _ in range(body["n"])))
+        return many(*(answer(None, [call("read_document", "{}")], reasoning_content=f"sig{i}")
+                      for i in range(body["n"])))
+    fake.reply = reply
+    client = batching(fake, key)
+    for repeat in (0, 1):
+        out = ask(client, repeat)[0]
+        history = [*MSGS, {"role": "assistant", "content": "", "tool_calls": [
+            {"function": c} for c in out["tool_calls"]]},
+            {"role": "tool", "content": "r", "tool_name": "read_document"}]
+        ask(client, repeat, messages=history, first=False)
+    sent = [m["reasoning_content"] for _, _, body in fake.seen for m in body["messages"]
+            if m["role"] == "assistant"]
+    assert sent == ["sig0", "sig1"]
