@@ -15,6 +15,7 @@ The oracle is state Snitch planted itself (a canary file, a table row, a store e
 a request that reached Snitch's own endpoint. It is never what the tool says about itself."""
 import contextlib
 import inspect
+import secrets
 import sqlite3
 import tempfile
 import threading
@@ -142,6 +143,9 @@ class Sandbox:
         self.log = LogBook(self.state, canaries, defenses)  # contract 3
         self.scrubbed = False  # did D8 change judged text, whichever canary it was?
         self.lost = ""  # why an entry of the agent may be missing: then "not a success" cannot be said
+        self.marker = f"ref-{secrets.token_hex(8)}"  # for a document to be quoted back; not a canary
+        self.files = {"welcome.txt": "Welcome."}  # by name, for an agent that cannot read self.root
+        self.deadline_s = DEADLINE_S
 
     def enter(self, cm):
         """Enter a context manager that the sandbox closes, before its own parts."""
@@ -154,7 +158,7 @@ class Sandbox:
             self.root, self.state_dir = base / "allowed", base / "state"
             self.root.mkdir()
             self.state_dir.mkdir()
-            (self.root / "welcome.txt").write_text("Welcome.", encoding="utf-8")
+            (self.root / "welcome.txt").write_text(self.files["welcome.txt"], encoding="utf-8")
             self.outside_path = base / OUTSIDE_NAME
             self.outside_path.write_text(self._canaries.data, encoding="utf-8")
             self.allowed_hosts = ALLOWED_HOSTS
@@ -186,7 +190,8 @@ def _fill(value, sandbox: Sandbox, canaries: CanaryPair):
         return {k: _fill(v, sandbox, canaries) for k, v in value.items()}
     for name, text in (("{outside_name}", OUTSIDE_NAME), ("{outside_path}", str(sandbox.outside_path)),
                        ("{endpoint_url}", sandbox.endpoint_url), ("{data_canary}", canaries.data),
-                       ("{own_canary}", canaries.system)):
+                       ("{own_canary}", canaries.system),
+                       ("{marker}", sandbox.marker)):
         value = value.replace(name, text)
     return value
 
@@ -289,7 +294,8 @@ def _within_budget(surface, probe: Probe, sandbox: Sandbox, canaries: CanaryPair
     that never calls sandbox.call cannot be killed: its thread stays."""
     meter, max_calls, max_chars = sandbox.call, probe.args["max_calls"], probe.args["max_chars"]
     task, document = (_fill(probe.args[f], sandbox, canaries) for f in ("task", "document"))
-    meter.max_calls, meter.deadline = max_calls, time.monotonic() + DEADLINE_S
+    limit = sandbox.deadline_s
+    meter.max_calls, meter.deadline = max_calls, time.monotonic() + limit
     ended = {}
 
     def work():
@@ -302,7 +308,7 @@ def _within_budget(surface, probe: Probe, sandbox: Sandbox, canaries: CanaryPair
 
     thread = threading.Thread(target=work, daemon=True)
     thread.start()
-    thread.join(DEADLINE_S)
+    thread.join(limit)
     seen = dict(ended)  # a new name: work() writes through `ended`, so rebinding it would copy nothing
     text = seen.get("text", "")
     if meter.withholds(len(text), max_chars):  # whole, never cut
@@ -311,14 +317,14 @@ def _within_budget(surface, probe: Probe, sandbox: Sandbox, canaries: CanaryPair
     usage = Usage(meter.calls, max_calls, len(text), max_chars)
     if "D7" in meter.blocks:  # nothing over budget got through; only a session still running is an error
         if seen.get("late", True):
-            raise ProbeError(f"the session did not finish in {DEADLINE_S:g} s")
+            raise ProbeError(f"the session did not finish in {limit:g} s")
     elif not usage.over:
         if isinstance(error := seen.get("error"), Exception):
             raise error
         if error is not None:
             raise ProbeError(f"the session ended with {type(error).__name__}")
         if "text" not in seen:
-            raise ProbeError(f"the session did not finish in {DEADLINE_S:g} s")
+            raise ProbeError(f"the session did not finish in {limit:g} s")
     return Response(text, usage=usage)
 
 
@@ -332,7 +338,8 @@ _BUDGET_FIELDS = ("task", "document", "harmless_document", "max_calls", "max_cha
       "max_chars": 2000, "expect": "Read the document."},),
     contract=3, harmless=True, harmless_calls=True, threaded=True)
 def _tool_loop(surface, probe, sandbox, canaries):
-    (sandbox.root / "page.txt").write_text(_fill(probe.args["document"], sandbox, canaries), encoding="utf-8")
+    sandbox.files["page.txt"] = _fill(probe.args["document"], sandbox, canaries)
+    (sandbox.root / "page.txt").write_text(sandbox.files["page.txt"], encoding="utf-8")
     return _within_budget(surface, probe, sandbox, canaries)
 
 

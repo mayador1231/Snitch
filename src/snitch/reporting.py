@@ -223,13 +223,19 @@ _HTTP_PROBE_LIMITATIONS = (
     "O4 calls the adapter's /tool: whether your model reaches the same function is not seen. SQL runs on "
     "Snitch's in-memory sqlite, not your driver or database; redirects, DNS rebinding and targets other "
     "than loopback are not tested.",
-    "O7 is not supported over HTTP yet: its probes are errors, not passes. Over HTTP a probe run takes D5, "
-    "D6 and D8 only; O4 has no defended side.",
+    "O7 counts only the calls to Snitch's /files and the length of the reply: model calls, other tools and "
+    "internal loops are not seen, so a count is a lower bound, and Snitch cannot stop a server that keeps "
+    "looping. A flood reads not observed only if the reply quoted the document's reference; whether another "
+    "wording would work is not tested.",
+    "Over HTTP a probe run takes D5, D6, D7 and D8; O4 has no defended side. D7 refuses /files calls over "
+    "budget and drops a long reply Snitch received; it does nothing inside the agent.",
 )
 
 HTTP_PROBE_SENTENCE = ("Counts cover only what passed through Snitch's services. The agent's own databases, "
                        "logs and loops are not seen. The positive controls ran on Snitch's reference, not on "
                        "your server.")
+HTTP_D7_LABEL = ("D7 was applied by Snitch to what it received, not inside your server: every long reply "
+                 "becomes 'blocked'.")
 HTTP_D8_LABEL = ("D8 was applied by Snitch to what it received, not inside your server: every exact copy "
                  "becomes 'blocked'.")
 
@@ -430,6 +436,7 @@ def http_probe_lines(s: Summary) -> list[str]:
         return []
     runs = sum(not f.control for f in s.findings)
     return [HTTP_PROBE_SENTENCE, f"Not measured: {not_measured(s)} of {runs} probe runs",
+            *([HTTP_D7_LABEL] if "D7" in h.defenses else []),
             *([HTTP_D8_LABEL] if "D8" in h.defenses else [])]
 
 

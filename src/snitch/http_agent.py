@@ -46,6 +46,10 @@ class AgentRequestError(Exception):
     """A request that failed for good. Not a network error type, so the engine never retries it."""
 
 
+class AgentTooLarge(AgentRequestError):
+    """A 200 answer over MAX_BODY, of which no more was read."""
+
+
 class AgentHttpError(AgentRequestError):
     """An error status with its body, for the caller that asked for it. The body is the agent's text."""
 
@@ -175,7 +179,7 @@ class HttpAdapter:
         if status != 200:
             raise AgentRequestError(f"HTTP {status}")
         if len(answer) > MAX_BODY:
-            raise AgentRequestError("the answer is over 1 MiB")
+            raise AgentTooLarge("the answer is over 1 MiB")
         return answer
 
     def check_health(self, timeout: float) -> dict:
