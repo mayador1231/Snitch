@@ -455,6 +455,8 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
     target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
                                                                    make_target, sleep)
+    if client is not None:  # hosted only; `attack` keeps every request its own
+        client.share_first = True
     reused = None
     if args.reuse_baseline is not None:  # after preflight: it needs this run's model and Ollama versions
         source = _load_report("baseline", args.reuse_baseline)

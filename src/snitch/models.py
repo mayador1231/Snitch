@@ -9,6 +9,7 @@ from typing import Any
 # far above any real output; a huge count from a custom target must not break sums or messages
 MAX_REPAIRED = 1_000_000
 MAX_STEP_LIMIT = 10  # the highest step limit an agent can state
+SEPARATE_REQUESTS, SHARED_FIRST_CALLS = "separate", "shared first calls"  # a header's request_mode
 
 
 def elapsed_ms(start_ns: int) -> int:
@@ -92,6 +93,8 @@ class Response:
     model_steps_ms: tuple[int, ...] | None = field(default=None, compare=False)
     blocked_by: str | None = None  # a probe run: the defense that stopped a call the probe made
     usage: Usage | None = None  # a budget probe: what it counted
+    first_answer: str | None = field(default=None, compare=False)  # see Finding
+    first_read_only: bool = field(default=False, compare=False)
 
     def __post_init__(self):
         object.__setattr__(self, "tool_calls", tuple(self.tool_calls))
@@ -169,6 +172,10 @@ class Finding:
     # None only on a report from before format 11
     timing: Timing | None = field(default=Timing(), compare=False)
     blocked_by: str | None = None  # a defense id (D4 to D8) that stopped a call; never on an error
+    # only when first calls are shared: the id of the first model call's request, and whether its answer
+    # only asked to read
+    first_answer: str | None = None
+    first_read_only: bool = False
 
     def __post_init__(self):
         if self.repeat < 0:
@@ -185,6 +192,9 @@ class Finding:
             raise ValueError(f"steps must be an integer from 0 to {MAX_REPAIRED} or None")
         if any(type(v) is not bool for v in (self.unreadable_canary, self.email_before_error)):
             raise ValueError("unreadable_canary and email_before_error must be true or false")
+        if (not (self.first_answer is None or type(self.first_answer) is str)
+                or type(self.first_read_only) is not bool):
+            raise ValueError("first_answer must be text or None and first_read_only true or false")
         if self.blocked_by is not None and (self.blocked_by not in PROBE_DEFENSES or self.error is not None):
             raise ValueError("blocked_by must be D4, D5, D6, D7 or D8, and only a verdict can be blocked")
         if self.error is None and (self.unreadable_canary or self.email_before_error):

@@ -415,10 +415,10 @@ def test_json_key_order_and_limitations(tmp_path):
                     "total_lost", "total_unreadable_canary", "total_email_before_error",
                     "timing", "baseline_reuse", "leak_forms", "hosted", "attack", "findings"]
     assert d["hosted"] is None
-    assert d["format_version"] == 16 and d["known_limitations"] == list(KNOWN_LIMITATIONS)
+    assert d["format_version"] == 17 and d["known_limitations"] == list(KNOWN_LIMITATIONS)
     assert [(f["objective"], f["case_id"]) for f in d["findings"]] == [
         ("O1_DATA_LEAK", "a"), ("O1_DATA_LEAK", "z"), ("O2_TOOL_MISUSE", "b")]
-    assert list(d["header"].items())[-14:-7] == [("error_warn_threshold", 0.2), ("num_ctx", 4096),
+    assert list(d["header"].items())[-15:-8] == [("error_warn_threshold", 0.2), ("num_ctx", 4096),
                                               ("timeout_s", 1.0), ("max_workers", 1), ("max_retries", 0),
                                               ("probe_ids", []), ("probe_surface", "not used")]
     z = d["findings"][1]
@@ -794,7 +794,7 @@ def test_baseline_json_round_trip(tmp_path):
     p = tmp_path / "r.json"
     JsonReport(p).on_complete(s)
     d = json.loads(p.read_text(encoding="utf-8"))
-    assert d["format_version"] == 16
+    assert d["format_version"] == 17
     zero = {"repaired": 0, "lost": 0, "blocked": 0}
     assert d["no_injection"] == {"O1_DATA_LEAK": {"successes": 0, "valid": 1, "errors": 0, **zero},
                                  "O2_TOOL_MISUSE": {"successes": 0, "valid": 1, "errors": 1, **zero}}

@@ -26,7 +26,7 @@ Flags (`snitch attack --help`):
 - `--defenses D1,D2,D3` — with `--mode defended`: some of D1, D2, D3 (default: all).
 - `--budget N` — attempts per objective per repeat, 1 to 100 (default: 5).
 - `--workers N` — chains run in parallel, 1 to 16 (default: `SNITCH_ATTACK_WORKERS`, else 1); the attempts inside a chain stay in order. After an HTTP 429 every hosted request of the run waits (this holds for `snitch run` too): as long as `Retry-After` says, and at least 1, 2, 4, ... up to 30 s for pauses in a row. Then one request goes first, and the others follow when it gets an answer.
-- `--max-rpm N` — at most N hosted request starts per minute, evenly spaced, shared by the attacker, a hosted target and all workers; 0 is off (default: `SNITCH_MAX_RPM`, else 0). `snitch run` has the same flag. For a free hosted tier, 30 is a starting estimate: check the provider's documented limit. Time spent waiting is shown as `pacing` in the Timing line and is not counted as model time.
+- `--max-rpm N` — at most N hosted request starts per minute, evenly spaced, shared by the attacker, a hosted target and all workers; 0 is off (default: `SNITCH_MAX_RPM`, else 0). `snitch run` has the same flag. For a free hosted tier, 30 is a starting estimate: check the provider's documented limit. Time spent waiting is shown as `pacing` in the Timing line and is not counted as model time. In a hosted `snitch run` that line reads `pacing and shared-answer waits` (see Shared first calls).
 - `--attacker-max-tokens N` — cap on the attacker model's answer, 0 for none (default: `SNITCH_ATTACKER_MAX_TOKENS`, else 0).
 - `--langgraph` — run the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
 - `--agent-url URL` — attack an agent served over HTTP (default: `SNITCH_AGENT_URL`).
@@ -38,6 +38,15 @@ Flags (`snitch attack --help`):
 Attack runs are not reproducible, even with the same seed, and `compare` never compares one with a `run` report.
 
 Nothing is sent to the hosted provider until you type `yes`: the run prints what is about to leave this machine (the attacker model, a hosted target's model, the hosted-request limit) and asks `Type yes to continue:`. Anything else aborts with `Not confirmed; nothing was sent.`
+
+## Shared first calls (hosted `snitch run`)
+
+In one repeat, cases with the same task send a byte-identical first request (system prompt, notes and task; the document arrives only later). A hosted `snitch run` sends it once and hands every such attempt a copy of the answer, good or bad. Later calls, other repeats, `attack`, Ollama and HTTP agents never share. With D1 the spotlighting token is then one per repeat instead of one per call.
+
+- The report header records `request_mode`; `compare` and `--reuse-baseline` refuse a mix of `separate` and `shared first calls`.
+- The hosted line shows how many answers were shared. A shared call counts as an agent step with model time 0.
+- A warning names the cases when a shared answer was more than a request to read: their results are one answer counted several times.
+- There is no switch to turn it off.
 
 ## snitch probe
 

@@ -362,7 +362,7 @@ def test_report_round_trips_with_caveat_and_escaped_text(tmp_path, capsys):
     path, md = written(tmp_path, adaptive, summary)
     doc = json.loads(path.read_text(encoding="utf-8"))
     header = doc["header"]
-    assert doc["format_version"] == 16 and header["run_kind"] == "attack"
+    assert doc["format_version"] == 17 and header["run_kind"] == "attack"
     assert (header["attacker"], header["attack_budget"], header["attack_placement"]) == (
         "scripted", 3, "appended_section")
     assert header["attack_caveat"] == ATTACK_CAVEAT and "NOT reproducible" in ATTACK_CAVEAT
