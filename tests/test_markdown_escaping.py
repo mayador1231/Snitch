@@ -253,7 +253,9 @@ def test_harmless_values_stay_exact_and_readable(tmp_path):
     assert "\n- `O1_DATA_LEAK: 1 of 1 runs errored" in t
     header_rows = t.split("| --- | --- |\n", 1)[1].split("\n\n")[0].split("\n")
     assert [r.split(" | ")[0] for r in header_rows] == [f"| {f.name}" for f in fields(RunHeader)
-                                                    if f.name != "attacker_max_tokens"]  # attack reports only
+                                                    # attack reports only, and thinking only when off
+                                                    if f.name not in ("attacker_max_tokens",
+                                                                      "attacker_thinking")]
     assert all(r.count("|") == 3 for r in header_rows)
     assert (f"\n| request_mode | `separate` |\n\n## Known limitations\n\n- {KNOWN_LIMITATIONS[0]}\n"
             ) in t

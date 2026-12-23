@@ -777,7 +777,8 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
                                           attacker_config.max_retries, sleep,
                                           endpoint_host(attacker_config.api_base_url),
                                           attacker_config.temperature, attacker_config.max_tokens,
-                                          attacker_client.waited_ms, attacker_client.paced_ms),
+                                          attacker_client.waited_ms, attacker_client.paced_ms,
+                                          attacker_config.thinking),
                            args.budget, settings.seed, run_loop, lambda: attacker_client.cap_reached,
                            attacker_client.usage,
                            **({} if progress is None else {"stepped": progress.advance}))

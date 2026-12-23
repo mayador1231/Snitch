@@ -132,7 +132,7 @@ CHANGED = {
     "system_fingerprint": "fp-other", "probe_ids": ["other"], "probe_surface": "2",
     "attacker": "hosted", "attacker_model": "other", "attacker_endpoint_host": "other:1",
     "attacker_temperature": 0.5, "attack_budget": 10, "attack_placement": "other", "attack_caveat": "other",
-    "attacker_max_tokens": 7, "request_mode": "shared first calls",
+    "attacker_max_tokens": 7, "attacker_thinking": "off", "request_mode": "shared first calls",
 }
 # a hosted report must carry its totals to load at all
 HOSTED = {"requests_sent": 1, "request_cap": 500, "cap_reached": False, "models_seen": [],

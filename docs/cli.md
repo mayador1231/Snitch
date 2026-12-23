@@ -49,6 +49,7 @@ Flags (`snitch attack --help`):
 - `--max-rpm N` — (with `--auto-rpm`, N is only the starting rate, not a limit) at most N hosted request starts per minute, evenly spaced, shared by the attacker, a hosted target and all workers; 0 is off (default: `SNITCH_MAX_RPM`, else 0). `snitch run` has the same flag. For a free hosted tier, 30 is a starting estimate: check the provider's documented limit. Time spent waiting is shown as `pacing` in the Timing line and is not counted as model time. In a hosted `snitch run` that line reads `pacing and shared-answer waits` (see Shared first calls).
 - `--auto-rpm` — the hosted request rate adjusts itself to HTTP 429s; off by default. `snitch run` has the same flag (see Automatic request rate).
 - `--attacker-max-tokens N` — cap on the attacker model's answer, 0 for none (default: `SNITCH_ATTACKER_MAX_TOKENS`, else 0).
+- `SNITCH_ATTACKER_THINKING=off` (no flag) — adds `chat_template_kwargs: {"enable_thinking": false}` to the attacker's requests, never the target's; empty sends what was sent before. A provider that does not know the field may refuse it (seen at the attacker's preflight) or ignore it. The report header records it only when off, and `compare` and `view` refuse a mix.
 - `--langgraph` — run the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
 - `--agent-url URL` — attack an agent served over HTTP (default: `SNITCH_AGENT_URL`).
 - `--allow-remote-agent` — permit an `--agent-url` host other than this machine; you must also type it.

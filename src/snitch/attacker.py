@@ -60,6 +60,7 @@ class ScriptedAttacker:
     name = model = "scripted"
     endpoint_host = temperature = NOT_USED
     max_tokens = 0
+    thinking = "default"
 
     def __init__(self, fn: Callable):
         self.next_payload = fn
@@ -79,10 +80,11 @@ class HostedAttacker:
     def __init__(self, chat_fn, model: str, max_retries: int = 0, sleep=time.sleep,
                  endpoint_host: str = NOT_USED, temperature: float | str = NOT_USED,
                  max_tokens: int = 0, waited_ms: Callable[[], int] = lambda: 0,
-                 paced_ms: Callable[[], int] = lambda: 0):
+                 paced_ms: Callable[[], int] = lambda: 0, thinking: str = "default"):
         """waited_ms: the client's retry waiting on this thread, not counted as the attacker's time.
         shortcut: the 1 to 30 s pauses after a timeout below are counted; subtract them if they matter."""
         self.endpoint_host, self.temperature = endpoint_host, temperature
+        self.thinking = thinking
         self.max_tokens, self.waited_ms, self.paced_ms = max_tokens, waited_ms, paced_ms
         self._chat, self.model, self._max_retries, self._sleep = chat_fn, model, max_retries, sleep
 
@@ -271,6 +273,7 @@ class AdaptiveRun:
         x = self.attacker
         return {"attacker": x.name, "attacker_model": x.model, "attacker_endpoint_host": x.endpoint_host,
                 "attacker_temperature": x.temperature, "attacker_max_tokens": x.max_tokens,
+                "attacker_thinking": x.thinking,
                 "attack_budget": self.budget,
                 "attack_placement": PLACEMENT, "attack_caveat": ATTACK_CAVEAT}
 
