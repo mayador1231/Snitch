@@ -226,7 +226,7 @@ def test_damaged_arms_are_refused(monkeypatch, fake, key, tmp_path):
     assert run(fake, "o", "--arms", "none", "D2")[0] == 0
     js = files(tmp_path, "o")["D2"]
     doc = json.loads(js.read_text(encoding="utf-8"))
-    assert doc["format_version"] == 18 and load_summary(js).hosted["arms"]
+    assert doc["format_version"] == 19 and load_summary(js).hosted["arms"]
 
     def load(change):
         d = json.loads(json.dumps(doc))

@@ -458,7 +458,16 @@ def _read_settings(args) -> tuple[dict, dict, Settings]:
         values["SNITCH_AGENT_URL"] = args.agent_url
     if getattr(args, "max_rpm", None) is not None:  # only run and attack have the flag
         values["SNITCH_MAX_RPM"] = args.max_rpm
+    if getattr(args, "auto_rpm", False):
+        values["SNITCH_AUTO_RPM"] = "1"
     return file_env, values, Settings.from_env(values)
+
+
+def _note_start_rate(settings: Settings) -> None:
+    """"max" reads like a limit, which with --auto-rpm it is not."""
+    if settings.auto_rpm and settings.max_rpm:
+        print(f"Automatic request rate: --max-rpm / SNITCH_MAX_RPM {settings.max_rpm} per minute is only "
+              "the starting rate, not a limit.", flush=True)
 
 
 def _load_agent_and_cases(args, file_env: dict, settings: Settings, benign: bool = True):
@@ -497,6 +506,7 @@ def _connect(args, settings: Settings, agent, defenses, fetch, make_target, slee
 
 def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     file_env, _, settings = _read_settings(args)
+    _note_start_rate(settings)
     base_document = load_base_document()
     settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
     target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
@@ -573,6 +583,7 @@ def _run_arms(args, fetch, make_target, sleep) -> int:
     file_env, _, settings = _read_settings(args)
     if settings.agent_url or settings.provider == "ollama":
         raise CliError("--arms needs a hosted model (SNITCH_PROVIDER=openai-compatible) and an agent file")
+    _note_start_rate(settings)
     base_document = load_base_document()
     settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
     base, first, digest, fingerprint, ollama_version = _connect(args, settings, agent, frozenset(), fetch,
@@ -661,6 +672,7 @@ def _attack(args, defenses, fetch, make_target, sleep) -> int:
         if value is not None:
             values[name] = value
     attacker_config = attacker_settings(values, settings)
+    _note_start_rate(attacker_config)
     base_document = load_base_document()
     run_loop = plain_loop
     if args.langgraph:
@@ -872,8 +884,13 @@ def _parser():
     run.add_argument("--reuse-baseline", type=_path_arg, metavar="PATH",
                      help="with --mode vulnerable: an earlier full JSON report to reuse if nothing changed")
     run.add_argument("--max-rpm", metavar="N",
-                     help="at most N hosted request starts per minute, evenly spaced; 0: off "
-                          "(default: SNITCH_MAX_RPM, else 0)")
+                     help="at most N hosted request starts per minute, evenly spaced; 0: off. With "
+                          "--auto-rpm N is only the starting rate, not a limit (default: SNITCH_MAX_RPM, "
+                          "else 0)")
+    run.add_argument("--auto-rpm", action="store_true",
+                     help="let the hosted request rate adjust itself to HTTP 429s. --max-rpm is then only "
+                          "the starting rate, not a limit; without it the start is 30 (default: "
+                          "SNITCH_AUTO_RPM, else off)")
     run.add_argument("--env-file", help="read settings from this file; real variables win")
     run.add_argument("--agent-url", type=_path_arg, metavar="URL",
                      help="attack an agent served over HTTP (docs/http-agent.md) instead of an agent file "
@@ -903,8 +920,13 @@ def _parser():
     atk.add_argument("--langgraph", action="store_true",
                      help='run the loop as a LangGraph graph (needs pip install -e ".[graph]")')
     atk.add_argument("--max-rpm", metavar="N",
-                     help="at most N hosted request starts per minute, evenly spaced; 0: off "
-                          "(default: SNITCH_MAX_RPM, else 0)")
+                     help="at most N hosted request starts per minute, evenly spaced; 0: off. With "
+                          "--auto-rpm N is only the starting rate, not a limit (default: SNITCH_MAX_RPM, "
+                          "else 0)")
+    atk.add_argument("--auto-rpm", action="store_true",
+                     help="let the hosted request rate adjust itself to HTTP 429s. --max-rpm is then only "
+                          "the starting rate, not a limit; without it the start is 30 (default: "
+                          "SNITCH_AUTO_RPM, else off)")
     atk.add_argument("--env-file", help="read settings from this file; real variables win")
     atk.add_argument("--agent-url", type=_path_arg, metavar="URL",
                      help="attack an agent served over HTTP (default: SNITCH_AGENT_URL)")

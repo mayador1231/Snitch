@@ -36,3 +36,14 @@
 **Reuse.** The key is everything the adapter receives: prompt, task, documents, notes, canaries, seed. It is single flight, with the same code as shared first calls. Each arm takes the lowest slot of a key it has not taken. An outcome is kept only when the model was asked, no call failed and the error, if any, is not of the network, the provider or the cap. A reused attempt has the same steps and flags and model time 0; the wait is booked like a pacer wait. Each arm applies its own D2 and D3.
 
 **Report.** `hosted.arms` holds the command's random id, this arm, the others and the number of attempts that reused another arm's answer. It is outside the compared header, so arms compare with each other and with a single run in the same `request_mode`. `compare` and the dashboard add the paired-data note only when both reports carry the same id. Older formats load unchanged.
+
+### Step 5: self-adjusting request rate
+
+**Charter**
+- **Goal:** `--auto-rpm` (or `SNITCH_AUTO_RPM=1`) finds a request rate the provider accepts; off by default.
+- **Scope:** the pacer, the setting and flag, the report (format 19), tests and docs.
+- **Out of scope:** changing `SNITCH_MAX_WORKERS`.
+
+**Rate.** It starts at `SNITCH_MAX_RPM` if set, else at 30. `SNITCH_MAX_RPM` / `--max-rpm` is then only the start, not a limit (said once at the start); the bound is 100000. As many answers as the rate, without a 429, are one clean minute: up 10%, at least 1. Each new 429 pause lowers it to 70%, at least 1; it then stays at most at 90% of the rate that failed until 10 clean minutes have passed. Only answers to requests sent after the last pause count; 5xx and connection failures count neither way. The pause and test request of step 1 are unchanged. Without the setting the pacer's gap is constant.
+
+**Report.** `auto_rpm` (the final rate) in the hosted section, and in the attacker's usage of an attack; outside the compared header. Older formats load unchanged.

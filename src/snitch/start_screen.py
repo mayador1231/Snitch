@@ -892,6 +892,7 @@ def _pins(settings: Settings) -> dict:
         pins["SNITCH_API_KEY"] = settings.api_key  # in this process only, for the run; never printed
         pins["SNITCH_MAX_REQUESTS"] = str(settings.max_requests)
         pins["SNITCH_MAX_RPM"] = str(settings.max_rpm)
+        pins["SNITCH_AUTO_RPM"] = "1" if settings.auto_rpm else "0"
     else:
         pins["SNITCH_OLLAMA_URL"] = settings.ollama_url
     if settings.cases_dir:

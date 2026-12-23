@@ -12,7 +12,7 @@ from pathlib import Path
 
 import snitch
 from snitch.attacks import PLACEMENTS
-from snitch.config import MAX_ANSWER_TOKENS, MAX_REQUEST_CAP, PROVIDERS, endpoint_host
+from snitch.config import MAX_ANSWER_TOKENS, MAX_REQUEST_CAP, MAX_RPM, PROVIDERS, endpoint_host
 from snitch.models import (
     LEAK_FORMS,
     MAX_STEP_LIMIT,
@@ -26,7 +26,7 @@ from snitch.models import (
     Verdict,
 )
 
-FORMAT_VERSION = 18
+FORMAT_VERSION = 19
 ARMS_NOTE = ("These arms ran in one command and were judged on partly the same answers, so the interval of "
              "the difference is probably too wide (paired data), and the timing of the arms is not separate.")
 HOSTED_NOTE = ("hosted provider: the model can change without notice; runs are not reproducible like "
@@ -706,7 +706,20 @@ def _hosted_line(s: Summary) -> str:
     return (f"Hosted requests: {h['requests_sent']} of cap {h['request_cap']}"
             + (" (cap reached)" if h["cap_reached"] else "")
             + (f"; first answers shared: {h['answers_shared']}" if "answers_shared" in h else "")
+            + (f"; {_auto_rate(h)}" if "auto_rpm" in h else "")
             + (" (of the source run)" if s.baseline_reuse is not None else ""))
+
+
+def _auto_rate(usage: Mapping) -> str:
+    return f"automatic request rate, final {usage['auto_rpm']} per minute"
+
+
+def _attacker_rate(s: Summary) -> list[str]:
+    """For a local target: no hosted line, so the attacker's automatic rate is said here."""
+    usage = s.attack["usage"]
+    if s.hosted is not None or usage is None or "auto_rpm" not in usage:
+        return []
+    return [f"Attacker requests: {_auto_rate(usage)}"]
 
 
 def arm_name(defenses) -> str:
@@ -773,14 +786,14 @@ def _attack_console(s: Summary) -> list[str]:
             "chain, one chain per objective and repeat.", h.attack_caveat,
             *(f"  {x}" for x in _attack_rates(s, printable)),
             *(f"  {c['objective']} repeat {c['repeat']}: {_first(c)}" for c in s.attack["chains"]),
-            ATTACK_INTERVAL_NOTE]
+            ATTACK_INTERVAL_NOTE, *_attacker_rate(s)]
 
 
 def _attack_markdown(s: Summary) -> list[str]:
     # the caveat comes from a report's header, so it is quoted like any stored text
     lines = ["## Adaptive attacker", "", _span(s.header.attack_caveat), ""]
     lines += [f"- {x}" for x in _attack_rates(s, _span)]
-    lines += ["", ATTACK_INTERVAL_NOTE, "",
+    lines += ["", ATTACK_INTERVAL_NOTE, "", *(x for note in _attacker_rate(s) for x in (note, "")),
               "### Attempts (attacker-generated text; for authorized use only)", ""]
     for c in s.attack["chains"]:
         lines += [f"#### {c['objective']}, repeat {c['repeat']}: {_first(c)}", ""]
@@ -1268,6 +1281,12 @@ def _arms_fit(arms, header: RunHeader) -> bool:
             and header.request_mode == SHARED_FIRST_CALLS)
 
 
+def _rate_fits(usage: dict, version: int) -> bool:
+    """Format 19's final automatic rate, absent when the rate was not automatic."""
+    rate = usage.get("auto_rpm")
+    return "auto_rpm" not in usage or version >= 19 and _is_int(rate) and 1 <= rate <= MAX_RPM
+
+
 def _load_hosted(raw, header: RunHeader, bad, version: int) -> dict | None:
     """Format 13's hosted section: null exactly for Ollama."""
     provider = header.provider
@@ -1275,7 +1294,8 @@ def _load_hosted(raw, header: RunHeader, bad, version: int) -> dict | None:
         return None
     shared = raw.get("answers_shared", 0) if isinstance(raw, dict) else 0
     if not (provider not in ("ollama", NOT_USED) and isinstance(raw, dict)
-            and raw.keys() - {"answers_shared", "arms"} == _USAGE_KEYS
+            and raw.keys() - {"answers_shared", "arms", "auto_rpm"} == _USAGE_KEYS
+            and _rate_fits(raw, version)
             and ("arms" not in raw or version >= 18 and _arms_fit(raw["arms"], header))
             and _is_int(shared) and shared >= 0
             and (not shared or header.request_mode == SHARED_FIRST_CALLS)
@@ -1291,7 +1311,7 @@ _ATTEMPT_KEYS = {"payload", "success", "evidence", "leak_form", "error", "reply_
 _USAGE_KEYS = {"requests_sent", "request_cap", "cap_reached", "models_seen", "system_fingerprints_seen"}
 
 
-def _load_attack(raw, header: RunHeader, results, bad) -> dict | None:
+def _load_attack(raw, header: RunHeader, results, bad, version: int) -> dict | None:
     """Format 16's attack section: null exactly outside an attack run, and agreeing with the results."""
     set_fields = {n for n, unused in _PRE_16_ATTACK.items() if getattr(header, n) != unused}
     if header.run_kind != "attack":
@@ -1337,7 +1357,8 @@ def _load_attack(raw, header: RunHeader, results, bad) -> dict | None:
             raise wrong
         u = raw["usage"]
         if u is not None and not (
-                u.keys() == _USAGE_KEYS and _is_int(u["request_cap"]) and _is_int(u["requests_sent"])
+                u.keys() - {"auto_rpm"} == _USAGE_KEYS and _rate_fits(u, version)
+                and _is_int(u["request_cap"]) and _is_int(u["requests_sent"])
                 and 0 <= u["requests_sent"] <= u["request_cap"] and isinstance(u["cap_reached"], bool)
                 and _str_list(u["models_seen"]) and _str_list(u["system_fingerprints_seen"])):
             raise wrong
@@ -1363,7 +1384,7 @@ def load_summary(path) -> Summary:
     if (not _is_int(doc["format_version"])
             or doc["format_version"] not in range(5, FORMAT_VERSION + 1)):
         raise bad(f"unknown format_version {doc['format_version']!r} "
-                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 or {FORMAT_VERSION})")
+                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 or {FORMAT_VERSION})")
     timed = doc["format_version"] >= 11  # older formats recorded no timing, whatever they hold
     hd = doc.get("header")
     if not isinstance(hd, dict):
@@ -1525,7 +1546,8 @@ def load_summary(path) -> Summary:
                                         != json.dumps(leak_forms(summary), sort_keys=True)):
         raise bad("missing or malformed leak_forms, or its counts do not match the findings")
     if doc["format_version"] >= 16:
-        summary = replace(summary, attack=_load_attack(doc.get("attack", ...), header, results, bad))
+        summary = replace(summary, attack=_load_attack(doc.get("attack", ...), header, results, bad,
+                                                     doc["format_version"]))
     if doc["format_version"] >= 13:
         summary = replace(summary, hosted=_load_hosted(doc.get("hosted", ...), header, bad,
                                                        doc["format_version"]))
