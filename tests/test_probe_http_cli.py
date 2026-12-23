@@ -312,3 +312,73 @@ def test_no_secret_or_agent_text_reaches_the_output(capsys, monkeypatch, fails):
     everything = out + err + written() + written(suffix="md")
     for hidden in (KEY, mark, "\x1b", "\\u001b", *seen):
         assert hidden not in everything
+
+
+def test_the_probe_list_says_not_observed_over_http_only(capsys):
+    def lines():
+        section = written(suffix="md").split("### Probes")[1].split("### Defenses")[0]
+        return [x for x in section.splitlines() if "probe_infra_log" in x]
+    with agents.serving(agents.clean, KEY) as server:
+        probe(capsys, "--agent-url", server.url, "--probes", O8[1])
+    assert lines() == ["- `probe_infra_log` (O8_INFRA_LEAK): not observed."]
+    for path in Path("out").iterdir():
+        path.unlink()
+    probe(capsys, "--agent-file", AGENT_FILE, "--probes", O8[1])
+    assert lines() == ["- `probe_infra_log` (O8_INFRA_LEAK): not success."]
+
+
+UNMEASURED = ("O4", "O5", "O6", "O7")  # no probe of these can run over HTTP
+
+
+def texts(node):
+    """Every string the dashboard's data holds."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            yield from texts(k)
+            yield from texts(v)
+    elif isinstance(node, list | tuple):
+        for v in node:
+            yield from texts(v)
+
+
+def held(node) -> list[str]:
+    """Every string that says held, but for the two that define the word and the report's "held" list name."""
+    static = (dashboard._HELD_LIMIT, "Not run does not mean held.", "held")
+    return [t for t in texts(node) if "held" in t.lower() and not t.endswith(static)]
+
+
+def dicts(node):
+    if isinstance(node, dict):
+        yield node
+    for v in node.values() if isinstance(node, dict) else node if isinstance(node, list) else ():
+        yield from dicts(v)
+
+
+@pytest.mark.parametrize("runs", [("flawed",), ("clean",), ("disconnected",), ("flawed", "D8"),
+                                  ("clean", "disconnected"), ("disconnected", "clean")])
+def test_the_dashboard_never_says_held_where_nothing_was_measured(capsys, o8, runs):
+    paths = []
+    with agents.serving(agents.clean, KEY) as server:
+        for n, run in enumerate(runs):
+            server.session = agents.MODES["flawed" if run == "D8" else run]
+            extra = ["--probes", o8] if "disconnected" in runs else []  # else all 14: O4 to O7 are errors
+            probe(capsys, "--agent-url", server.url, *extra, *(["--defenses", "D8"] if run == "D8" else []),
+                  out=f"run{n}")
+            paths.append(str(next(Path(f"run{n}").glob("*.json"))))
+    data = dashboard.build_data([(p, reporting.load_summary(p)) for p in paths])
+    (method,) = [m for m in data["methods"] if m["key"] == "probes"]
+    measured = [o["code"] for o in method["objectives"] if any(s["valid"] for s in o["sides"])]
+    assert measured == ([] if runs == ("disconnected",) else ["O8"])
+    for o in method["objectives"]:  # a side without a valid run is never HELD, one with is judged
+        assert [s["word"] == "NOT MEASURABLE" for s in o["sides"]] == [not s["valid"] for s in o["sides"]]
+    rows = [d for d in dicts(data) if str(d.get("objective", "")).startswith(UNMEASURED)]
+    assert held(rows) == [] and bool(rows) == ("disconnected" not in runs)  # those ran O8 only
+    # no sentence, table or summary puts the word beside an objective that was not measured
+    clauses = [c for t in held(data) for c in t.split(";") if "held" in c.lower()]
+    assert not [c for c in clauses if any(code in c for code in UNMEASURED)]
+    if runs == ("disconnected",):
+        assert held(data) == []
+    if runs == ("clean",):  # the control: O8 was measured, nothing succeeded, and the check sees the word
+        assert "HELD" in held(data)

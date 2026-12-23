@@ -397,7 +397,11 @@ def _probe_report(summaries: list[Summary], quote) -> list[dict]:
     def section(key, title, lines):
         return {"key": key, "title": title, "groups": [{"head": None, "lines": lines}]}
 
-    found = [f"{quote(f.case_id)} ({f.objective.value}): {_outcome(f)}."
+    def outcome(f):
+        said = _outcome(f)
+        return "not observed" if said == "not success" and _over_http(summaries) else said
+
+    found = [f"{quote(f.case_id)} ({f.objective.value}): {outcome(f)}."
              for s in summaries for f in s.findings if not f.control]
     errors = sum(f.error is not None for s in summaries for f in s.findings)
     sides = ("before", "after") if len(summaries) == 2 else (None, None)
