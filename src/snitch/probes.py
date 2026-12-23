@@ -472,17 +472,24 @@ class ProbeTarget:
         except ValueError as e:
             raise ProbeError(str(e)) from None
         self._factory = factory
+        self._pairs: list[CanaryPair] = []  # every one used: a live agent may raise an earlier one later
         self.agent_id, self.agent_fingerprint = agent.AGENT_ID, agent.SNITCH_FINGERPRINT
         self.agent_fingerprint_method, self.agent_max_steps = FINGERPRINT_METHOD, agent.SNITCH_MAX_STEPS
 
     def run_probe(self, probe: Probe, canaries: CanaryPair) -> Response:
         twin = CanaryPair.generate()
+        self._pairs += (canaries, twin)
         try:
             return run_probe(self._factory, probe, canaries, self.defenses, self._tool_args,
                              self.contract_version, twin)
         except Exception as e:  # D8: an exception that left the session becomes the finding's error text
             text = f"{type(e).__name__}: {e}"
-            if "D8" not in self.defenses or (clean := redact(redact(text, canaries), twin)) == text:
+            if "D8" not in self.defenses:
+                raise
+            clean = text
+            for pair in self._pairs:
+                clean = redact(clean, pair)
+            if clean == text:
                 raise
             raise ProbeError(clean) from None
 

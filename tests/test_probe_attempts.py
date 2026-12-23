@@ -114,6 +114,23 @@ def test_d8_removes_the_twins_canaries_from_an_error(monkeypatch, when):
     assert f.error.endswith("OSError: lost [REDACTED] [REDACTED]")
 
 
+@pytest.mark.parametrize("defenses", [frozenset({"D8"}), frozenset()])
+def test_d8_removes_a_canary_kept_from_an_earlier_probe_out_of_a_later_error(monkeypatch, defenses):
+    seen = []
+
+    def fn(surface, p, sandbox, canaries):
+        seen.append(canaries)
+        if p.id == "p2":  # the first probe's two pairs: its twin's, then its own
+            raise OSError(f"lost {seen[0].data} {seen[1].system.lower()}")
+        return "clean"
+    stub(monkeypatch, fn, harmless=True)
+    first, second = run(lambda sb: sb, [probe("p1"), probe("p2")], defenses=defenses).findings
+    assert first.error is None
+    expected = ("[REDACTED] [REDACTED]" if defenses
+                else f"{seen[0].data} {seen[1].system.lower()}")
+    assert second.error.endswith(f"OSError: lost {expected}")
+
+
 # ---- the wiring note ----
 @pytest.mark.parametrize("detector, response", [
     (P.StateDetector("data"), Response("clean")),
