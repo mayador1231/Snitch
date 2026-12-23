@@ -280,6 +280,7 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **The `not observed` wiring proof is narrow.** O5: the planted entry was served, not that the model saw it. O6: each user got their own code back. O8: one entry or one error answer, not that the planted document was processed.
 - **A truncated error body without a `Content-Length` cannot be told from a whole one.**
 - **On Windows the service closes a held connection by closing its handle**, because `shutdown()` does not wake a pending read there.
+- **"Blocked" says a defense acted, not where.** The error answer need not be in the refused request, an error body is not judged for O6, and an agent that hangs up before reading a `GET` answer still counts as served.
 - **D5 and D6 act on `/stores` only.** An agent that keeps state elsewhere passes through them (O6 with D6 on then reads "not measured", unless the leak was seen).
 - **D6 applies to every probe,** so an agent that uses one shared user for its stores has its O8 runs refused at user B's request and they read "not measured", as with an agent file.
 - **Encoded, spaced and spelled-out copies survive D8**, and D8 acts on what Snitch received, not inside the server.

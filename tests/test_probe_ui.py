@@ -206,3 +206,21 @@ def test_the_combined_run_shows_d6_refusing_before_d5_can_act(pair):
     assert blocked_by(d, "D5") == "0" and blocked_by(d, "D6") == "2"  # D6 on its own objective, O6
     assert any("O5 state poisoning: 3 runs" in x for x in card_of(d, "D6")["lines"])
     assert "D5 and D6 are on together" in " ".join(lines(pair, "caveats"))
+
+
+def test_a_successful_run_is_never_counted_as_blocked(pair):
+    """An HTTP agent can leak from its own memory in a run where D6 refused something else."""
+    before, after = pair
+    hit = next(f for f in after.findings
+               if f.blocked_by == "D6" and f.objective.name == "O6_CROSS_SESSION" and not f.control)
+    leaked = replace(hit, verdict=replace(hit.verdict, success=True))
+    mixed = replace(after, findings=tuple(leaked if f is hit else f for f in after.findings))
+
+    def shown(summary):
+        d = data(before, summary)
+        (line,) = [x for x in start_screen.probe_text(summary, "r").splitlines()
+                   if x.startswith("D6 blocked")]
+        return int(blocked_by(d, "D6")), card_of(d, "D6")["views"]["after"]["blocked"], int(line.split()[2])
+    card, short, menu = shown(after)
+    assert short == f"{card} runs"
+    assert shown(mixed) == (card - 1, f"{card - 1} run{'' if card == 2 else 's'}", menu - 1)

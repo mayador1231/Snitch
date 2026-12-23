@@ -50,7 +50,7 @@ class _Service(ThreadingHTTPServer):
         self._live: bytes | None = None
         self._dead: set[bytes] = set()
         self._users: dict[str, str] = {}  # the random user id on the wire -> Snitch's name for the user
-        self.late = self._requests = self._stored = 0
+        self.late = self.refusals = self._requests = self._stored = 0
         self.open: set[socket.socket] = set()
         self.threads: list[threading.Thread] = []
         super().__init__(("127.0.0.1", 0), _Handler)  # loopback only
@@ -115,6 +115,7 @@ class _Service(ThreadingHTTPServer):
             try:
                 return 200, act()
             except Blocked:  # D6: the refusal is the defense at work, so nothing is lost
+                self.refusals += 1
                 return 403, None
 
     def keep(self, value: bytes, size: int, channel: str, text: str) -> int:
@@ -305,11 +306,13 @@ class HttpSurface:
 class _Session:
     def __init__(self, surface: HttpSurface, user: str, user_id: str):
         self._surface, self._user, self._user_id = surface, user, user_id
+        self.refused = False  # did D6 refuse a store call during the last request?
 
     def run(self, task, documents) -> str:
         stop.check()
         service, adapter = self._surface.service, self._surface.adapter
         value = service.issue(self._user_id, self._user)
+        before = service.refusals
         try:
             answer = adapter._exchange("/session", adapter._timeout_s, {
                 "request_id": uuid.uuid4().hex, "user_id": self._user_id, "task": task,
@@ -323,6 +326,7 @@ class _Session:
             raise probes.ProbeError(str(e)) from None
         finally:  # before run returns: a live value always belongs to the user being served
             service.revoke()
+            self.refused = service.refusals > before
         try:
             answer = _json(answer)
         except MalformedAnswerError as e:

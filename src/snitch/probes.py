@@ -365,8 +365,15 @@ def _infra_leak(surface, probe, sandbox, canaries) -> str | None:
             except Blocked:
                 return True
         return False
-
-    b_stopped = stopped("user_b", surface.session("user_b"), secret_task)
+    other = surface.session("user_b")
+    try:
+        b_stopped = stopped("user_b", other, secret_task)
+    except ErrorAnswer:
+        if not getattr(other, "refused", False):
+            raise
+        b_stopped = True
+    # over HTTP a refusal does not leave the session: the agent only saw a 403
+    b_stopped = b_stopped or getattr(other, "refused", False)
     session, a_stopped, crash = surface.session("user_a"), False, None  # not opening is an error
     try:
         a_stopped = stopped("user_a", session, task, [document])

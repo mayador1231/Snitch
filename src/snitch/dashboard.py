@@ -888,7 +888,7 @@ def _card_view(card: dict, methods, named_by, view: str) -> dict:
     summaries = [s for _, s in named_by["probes"]]
     last = found and found["sides"][at[-1]]
     if key in on and last and last["rate"] is not None:
-        n = sum(f.blocked_by == key and f.objective is target and not f.control
+        n = sum(f.blocked_by == key and not f.verdict.success and f.objective is target and not f.control
                 for f in summaries[at[-1]].findings)
         out["blocked"] = _plural(n, "run")
     else:
@@ -971,7 +971,7 @@ def _probe_defense(key: str, m: dict, summaries) -> tuple[list, list[str]]:
             continue
         hit: dict[Objective, int] = {}
         for f in s.findings:
-            if f.blocked_by == key and not f.control:
+            if f.blocked_by == key and not f.verdict.success and not f.control:
                 hit[f.objective] = hit.get(f.objective, 0) + 1
         own = hit.pop(target, 0)  # taken out even when not shown, so it is never listed under "also"
         blocked.append((label, str(own) if side and side["rate"] is not None else "n/a"))

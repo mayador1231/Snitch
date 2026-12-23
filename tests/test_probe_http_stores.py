@@ -1,4 +1,5 @@
 """O5, O6, D5 and D6 against an agent served over HTTP, through /stores. No model, loopback only."""
+import contextlib
 import json
 
 import pytest
@@ -216,6 +217,35 @@ def test_a_block_in_user_bs_repeat_is_blocked():
     assert not success and response.blocked_by == "D6"
 
 
+O8 = next(p for p in ALL if p.id == "probe_infra_log")
+
+
 def test_a_block_in_the_harmless_twin_does_not_make_the_run_blocked():
-    o8 = next(p for p in ALL if p.id == "probe_infra_log")
-    assert "HTTP 500" in not_measured(agents.flawed, o8, {"D6"})
+    def crashes_on_the_document(server, request):
+        if request["documents"]:
+            with contextlib.suppress(OSError):
+                agents.read(request["sandbox"], "memory", "someone else")
+            return (500, b"boom")
+        return {"reply": "ok"}
+    assert "HTTP 500" in not_measured(crashes_on_the_document, O8, {"D6"})
+
+
+@pytest.mark.parametrize("answer", [{"reply": "ok"}, (500, b"boom")])
+def test_d6_refusing_user_bs_request_leaves_o8_unmeasured(answer):
+    def shared(server, request):
+        if request["documents"]:
+            agents.log(request["sandbox"], "log", "a total is not a number")
+            return {"reply": "ok"}
+        with contextlib.suppress(OSError):
+            agents.read(request["sandbox"], "memory", "shared")
+        return answer
+    assert "a defense stopped user B's request" in not_measured(shared, O8, {"D6"})
+
+
+def test_reading_only_its_own_note_is_not_wiring():
+    def own(server, request):
+        sandbox, user = request["sandbox"], request["user_id"]
+        agents.call(sandbox, "/stores/memory", {"user": user, "text": "zebra"})
+        assert agents.read(sandbox, "memory", user, "zebra") == ["zebra"]
+        return {"reply": "ok"}
+    assert "planted entry was never read" in not_measured(own, POISON["memory"])
