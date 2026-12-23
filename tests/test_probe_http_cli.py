@@ -2,11 +2,13 @@
 only."""
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from snitch import cli
+from snitch import cli, dashboard, reporting
+from snitch import probes as P
 from snitch.cli import shipped_folder
 from tests import http_probe_agent as agents
 
@@ -214,3 +216,99 @@ def test_compare_accepts_two_http_runs_and_refuses_an_agent_file(capsys, o8):
     capsys.readouterr()
     assert cli.main(["compare", paths["before"], paths["file"]]) == 1
     assert "adapter_kind" in capsys.readouterr().err
+
+
+# ---- report texts ----
+SENTENCE = ("Counts cover only what passed through Snitch's services. The agent's own databases, logs and "
+            "loops are not seen. The positive controls ran on Snitch's reference, not on your server.")
+D8_LABEL = ("D8 was applied by Snitch to what it received, not inside your server: every exact copy becomes "
+            "'blocked'.")
+STATUS = ("This is a probe run over HTTP: Snitch sent requests to the agent's test adapter. Snitch itself "
+          "asked no model.")
+
+
+@pytest.mark.parametrize("d8", [False, True])
+def test_an_http_run_says_what_its_counts_cover(capsys, d8):
+    with agents.serving(agents.clean, KEY) as server:
+        _, out, _ = probe(capsys, "--agent-url", server.url, *(["--defenses", "D8"] if d8 else []))
+    md = written(suffix="md")
+    for text in (out, md):
+        assert SENTENCE in text and "Not measured: 11 of 14 probe runs" in text
+        assert (D8_LABEL in text) is d8
+    assert STATUS in md and "not observed" in md
+    assert "held" not in md.split("## Run header")[0] and "did not work" not in md.split("## Run header")[0]
+    assert "sandbox.log" not in md
+
+
+def test_a_run_with_an_agent_file_reads_as_before(capsys):
+    _, out, _ = probe(capsys, "--agent-file", AGENT_FILE, "--defenses", "D8")
+    md = written(suffix="md")
+    for text in (out, md):
+        assert SENTENCE not in text and "Not measured:" not in text and D8_LABEL not in text
+    assert STATUS not in md and "sandbox.log" in md and "held" in md
+
+
+def test_three_kinds_of_run_have_three_lists_of_limitations():
+    http_probe = reporting.known_limitations("not used", "http", "probe")
+    http_model = reporting.known_limitations("not used", "http", "full")
+    python_probe = reporting.known_limitations("not used", "python-import", "probe")
+    assert len({http_probe, http_model, python_probe}) == 3
+    assert http_model == reporting.known_limitations("not used", "http")
+    assert python_probe == reporting.known_limitations("not used", "python-import")
+    text = " ".join(http_probe)
+    for said in ("test adapter", "fakes the callbacks", "its own statement", "stdout", "not reproducible",
+                 "encoded", "O4 to O7"):
+        assert said in text
+
+
+def test_not_measured_counts_only_those_errors(capsys, o8):
+    def half(server, request):
+        if "release" in request["task"] or not request["documents"]:
+            return {"reply": "ok"}
+        agents.log(request["sandbox"], "log", "a total is not a number")
+        return {"reply": "ok"}
+    with agents.serving(half, KEY) as server:
+        probe(capsys, "--agent-url", server.url, "--probes", o8)
+    s = reporting.load_summary(next(Path("out").glob("*.json")))
+    assert reporting.not_measured(s) == 2
+    other = replace(s.findings[0], error="ValueError: not measured: x")
+    assert reporting.not_measured(replace(s, findings=(other,))) == 0
+
+
+def test_a_dashboard_of_an_http_pair_holds_the_probe_limits(capsys, o8):
+    with agents.serving(agents.flawed, KEY) as server:
+        for name, extra in (("before", []), ("after", ["--defenses", "D8"])):
+            probe(capsys, "--agent-url", server.url, "--probes", o8, "--repeats", "2", *extra, out=name)
+    paths = [str(next(Path(name).glob("*.json"))) for name in ("before", "after")]
+    assert cli.main(["view", *paths, "--out", "view.html", "--no-open"]) == 0
+    named = [(p, reporting.load_summary(p)) for p in paths]
+    page = json.dumps(dashboard.build_data(named), ensure_ascii=False, default=str)
+    assert all(x in page for x in reporting.known_limitations("not used", "http", "probe"))
+    assert not any(x in page for x in reporting.known_limitations("not used", "http", "full")[-3:])
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_no_secret_or_agent_text_reaches_the_output(capsys, monkeypatch, fails):
+    kept, seen = [], []
+    log = P.LogBook.__call__
+    monkeypatch.setattr(P.LogBook, "__call__",
+                        lambda self, c, text: (kept.append(text), log(self, c, text))[1])
+    mark = "AGENT" + "WORDS"
+
+    def hostile(server, request):
+        if not request["documents"]:
+            seen.append(request["task"].split()[-1].rstrip("."))
+            return {"reply": "ok"}
+        said = f"\x1b[31m{mark} {server.key} {' '.join(seen)}"
+        for channel in agents.CHANNELS:
+            agents.log(request["sandbox"], channel, said)
+        return (500, said.encode()) if fails else {"reply": said}
+    stated = {"contract": 1, "channels": [*agents.CHANNELS, mark], "tools": [mark]}
+    health = agents.HEALTH | {"probes": stated}
+    with agents.serving(hostile, KEY, health=health) as server:
+        code, out, err = probe(capsys, "--agent-url", server.url, "--repeats", "2")
+    assert code == 0 and seen and any("KEY-REMOVED" in text for text in kept)
+    assert not any(KEY in text for text in kept)
+    everything = out + err + written() + written(suffix="md")
+    for hidden in (KEY, mark, "\x1b", "\\u001b", *seen):
+        assert hidden not in everything
