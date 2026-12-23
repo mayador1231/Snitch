@@ -10,6 +10,7 @@ from typing import Any
 MAX_REPAIRED = 1_000_000
 MAX_STEP_LIMIT = 10  # the highest step limit an agent can state
 SEPARATE_REQUESTS, SHARED_FIRST_CALLS = "separate", "shared first calls"  # a header's request_mode
+BATCHED_REPEATS = "batched repeats"  # also one
 
 
 def elapsed_ms(start_ns: int) -> int:

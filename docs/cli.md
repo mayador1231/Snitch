@@ -59,6 +59,34 @@ In one repeat, cases with the same task send a byte-identical first request (sys
 - A warning names the cases when a shared answer was more than a request to read: their results are one answer counted several times.
 - There is no switch to turn it off.
 
+## Batched repeats (`run --batch-repeats`)
+
+`--batch-repeats` (or `SNITCH_BATCH_REPEATS=1`; `0` or empty is off, the default) asks for all repeats' answers in one request, with the API's `n`. It needs a hosted model and an agent file, 2 to 10 repeats and a temperature above 0, and cannot be used with `--smoke`, `--reuse-baseline` or `attack`. It works with `--mode` and `--arms`.
+
+- Every model call of an attempt is sent with `n` = repeats and the base seed, never the agent's or the repeat's. Repeat r takes choice number r of the request whose body is byte-identical to its own. Repeats whose earlier answers differ send different bodies, each its own request; choices nobody asks for are discarded unseen.
+- Cases of one repeat still share the first answer. Two attempts of one repeat never get the same choice of a later call. A positive control's third repeat of a two-repeat run has a request of its own.
+- With D1 the spotlighting token is one for the whole run.
+- **The run stops, with no report,** when a request does not return `n` numbered choices, or when two of them are the same reply of 200 characters or more. It never makes up the difference with extra requests. With `--arms`, an arm that had already finished keeps its report.
+- An unreadable choice is an error for its repeat only. No token count is recorded per answer, and findings have no seed of their own.
+- The report's `request_mode` is `batched repeats`. `compare` and `--reuse-baseline` refuse it against any other mode. Reports, and so `compare` and `view`, carry a warning: the answers of one request may be dependent, and then the intervals are too narrow.
+
+### Validate the model first
+
+`scripts/validate_batch.py` compares, for three attack cases of your choice, single requests with groups of 5 from one request, undefended and alternating. Run it once per model:
+
+```
+python scripts/validate_batch.py --env-file .env --attacks SET --cases ID1 ID2 ID3 --out validate.txt
+```
+
+It prints how many requests it plans, asks for a typed `yes`, is paced (`SNITCH_MAX_RPM`, else 30 per minute) and honours `SNITCH_MAX_REQUESTS`. `--samples` (default 40, per case and side) raises the sample. The limits are constants in the file:
+
+- success and error rate: Fisher's exact test per case, at 0.05 divided over all nine tests; the pooled difference: at most 0.10 passes, over 0.10 up to 0.18 is inconclusive (run again with more `--samples`), over 0.18 fails;
+- dependence within a request: permutation tests on agreeing outcomes and on the word overlap of replies;
+- identical long replies: a permutation test of copies inside a request against the same replies in shuffled groups, so a common canned reply does not fail it. (The client itself still stops when one request returns two identical replies of 200 characters or more.)
+- errors are left out of the dependence tests: whether they cluster inside a request is not tested.
+
+The output is `PASS`, `FAIL` or `INCONCLUSIVE` per check and overall, with counts and no reply text (exit code 0, 1, 2). Fewer than 30 valid answers on a side, or outcomes that never vary, is inconclusive, not a pass. **A `PASS` is weak evidence.** In a simulation (success near one half, 3 cases, 40 samples, independent answers, no errors) identical modes did not pass in roughly 11 to 13% of runs, and a true difference of 18 points still passed in about 12%. Only groups of 5 are validated, not up to 10, and `compare` still never mixes the modes.
+
 ## Several arms in one command (`run --arms`)
 
 `snitch run --arms none D1,D2,D3` runs several defense arms side by side, each a normal run with its own report pair, written in the order given. Each selection is `none` or some of D1,D2,D3; at least two, all different. It replaces `--mode` and cannot be used with `--defenses`, `--smoke` or `--reuse-baseline`. It needs a hosted model and an agent file (not Ollama, not an HTTP agent).

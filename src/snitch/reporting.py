@@ -14,6 +14,7 @@ import snitch
 from snitch.attacks import PLACEMENTS
 from snitch.config import MAX_ANSWER_TOKENS, MAX_REQUEST_CAP, MAX_RPM, PROVIDERS, endpoint_host
 from snitch.models import (
+    BATCHED_REPEATS,
     LEAK_FORMS,
     MAX_STEP_LIMIT,
     PROBE_DEFENSES,
@@ -26,7 +27,9 @@ from snitch.models import (
     Verdict,
 )
 
-FORMAT_VERSION = 19
+FORMAT_VERSION = 20
+BATCH_NOTE = ("Batched repeats: validate this model with scripts/validate_batch.py first. The answers of one "
+              "request may be dependent, and then the intervals are too narrow.")
 ARMS_NOTE = ("These arms ran in one command and were judged on partly the same answers, so the interval of "
              "the difference is probably too wide (paired data), and the timing of the arms is not separate.")
 HOSTED_NOTE = ("hosted provider: the model can change without notice; runs are not reproducible like "
@@ -147,6 +150,8 @@ _HOSTED_LIMITATIONS = (
     'In a `snitch run` whose header says request_mode "shared first calls", cases of one repeat with the '
     "same task share the first answer, so they are less independent and the intervals are if anything too "
     "narrow.",
+    'Under request_mode "batched repeats" one request asks for every repeat\'s answer: whether they are '
+    "independent depends on the provider.",
 )
 
 
@@ -253,7 +258,7 @@ class RunHeader:
     attack_placement: str = NOT_USED
     attack_caveat: str = NOT_USED
     attacker_max_tokens: int = 0  # 0: no cap; written only in attack reports
-    request_mode: str = SEPARATE_REQUESTS  # or SHARED_FIRST_CALLS: a hosted `run`
+    request_mode: str = SEPARATE_REQUESTS  # or SHARED_FIRST_CALLS, BATCHED_REPEATS: a hosted `run`
 
 
 @dataclass(frozen=True)
@@ -605,7 +610,8 @@ def build_summary(findings, header: RunHeader) -> Summary:
                 + baseline_warnings({} if smoke else results, baseline)
                 + one_step_warnings(ordered, header.agent_max_steps)
                 + repaired_warnings(repaired)
-                + shared_answer_warnings(ordered))
+                + shared_answer_warnings(ordered)
+                + ((BATCH_NOTE,) if header.request_mode == BATCHED_REPEATS else ()))
     if smoke:  # the findings carry the outcomes
         results, baseline = {}, {}
     return Summary(header, results, warnings, ordered, _call_total(ordered, lambda f: f.tries - 1),
@@ -703,9 +709,11 @@ def _hosted_warnings(hosted: Mapping, findings) -> tuple[str, ...]:
 
 def _hosted_line(s: Summary) -> str:
     h = s.hosted
+    shared = ("calls answered by another call's request" if s.header.request_mode == BATCHED_REPEATS
+              else "first answers shared")
     return (f"Hosted requests: {h['requests_sent']} of cap {h['request_cap']}"
             + (" (cap reached)" if h["cap_reached"] else "")
-            + (f"; first answers shared: {h['answers_shared']}" if "answers_shared" in h else "")
+            + (f"; {shared}: {h['answers_shared']}" if "answers_shared" in h else "")
             + (f"; {_auto_rate(h)}" if "auto_rpm" in h else "")
             + (" (of the source run)" if s.baseline_reuse is not None else ""))
 
@@ -991,7 +999,7 @@ class ConsoleProgress:
             self._w(_hosted_line(s) + _arms_line(s.hosted.get("arms")))
         self._w(_counts_line(s))
         timing = timing_report(s)
-        shared = h.request_mode == SHARED_FIRST_CALLS
+        shared = h.request_mode != SEPARATE_REQUESTS
         self._w(_timing_line(timing, s.attacker_ms, s.paced_ms, shared))
         self._w("Slowest attempts:")
         for x in timing["slowest"]:
@@ -1118,7 +1126,7 @@ class MarkdownReport:
         if rows:
             lines += ["", "### Leak forms", "", "| Check | Run | Plain | Spaced | Spelled out | Base64 |",
                       "| --- | --- | --- | --- | --- | --- |", *rows]
-        timing, shared = timing_report(s), h.request_mode == SHARED_FIRST_CALLS
+        timing, shared = timing_report(s), h.request_mode != SEPARATE_REQUESTS
         lines += ["", "## Timing (of the source run)" if reused else "## Timing", "",
                   _timing_line(timing, s.attacker_ms, s.paced_ms, shared), "",
                   *([("Waits for a turn (--max-rpm) and for a shared first answer are" if shared
@@ -1278,7 +1286,7 @@ def _arms_fit(arms, header: RunHeader) -> bool:
             and arms["this"] == arm_name(header.defenses)
             and _str_list(arms["others"]) and bool(arms["others"]) and arms["this"] not in arms["others"]
             and _is_int(arms["reused"]) and arms["reused"] >= 0
-            and header.request_mode == SHARED_FIRST_CALLS)
+            and header.request_mode != SEPARATE_REQUESTS)
 
 
 def _rate_fits(usage: dict, version: int) -> bool:
@@ -1298,7 +1306,7 @@ def _load_hosted(raw, header: RunHeader, bad, version: int) -> dict | None:
             and _rate_fits(raw, version)
             and ("arms" not in raw or version >= 18 and _arms_fit(raw["arms"], header))
             and _is_int(shared) and shared >= 0
-            and (not shared or header.request_mode == SHARED_FIRST_CALLS)
+            and (not shared or header.request_mode != SEPARATE_REQUESTS)
             and _is_int(raw["request_cap"]) and 1 <= raw["request_cap"] <= MAX_REQUEST_CAP
             and _is_int(raw["requests_sent"]) and 0 <= raw["requests_sent"] <= raw["request_cap"]
             and isinstance(raw["cap_reached"], bool)
@@ -1384,7 +1392,7 @@ def load_summary(path) -> Summary:
     if (not _is_int(doc["format_version"])
             or doc["format_version"] not in range(5, FORMAT_VERSION + 1)):
         raise bad(f"unknown format_version {doc['format_version']!r} "
-                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 or {FORMAT_VERSION})")
+                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 or {FORMAT_VERSION})")
     timed = doc["format_version"] >= 11  # older formats recorded no timing, whatever they hold
     hd = doc.get("header")
     if not isinstance(hd, dict):
@@ -1420,7 +1428,8 @@ def load_summary(path) -> Summary:
         elif f.name == "attacker_temperature":
             ok_ = v == NOT_USED or isinstance(v, (int, float)) and not isinstance(v, bool)
         elif f.name == "request_mode":
-            ok_ = v in (SEPARATE_REQUESTS, SHARED_FIRST_CALLS)
+            ok_ = v in (SEPARATE_REQUESTS, SHARED_FIRST_CALLS) or (
+                v == BATCHED_REPEATS and doc["format_version"] >= 20)
         elif f.name == "attack_budget":
             ok_ = _is_int(v) and 0 <= v <= 100
         elif probing and f.name in ("seed", "temperature"):

@@ -47,3 +47,20 @@
 **Rate.** It starts at `SNITCH_MAX_RPM` if set, else at 30. `SNITCH_MAX_RPM` / `--max-rpm` is then only the start, not a limit (said once at the start); the bound is 100000. As many answers as the rate, without a 429, are one clean minute: up 10%, at least 1. Each new 429 pause lowers it to 70%, at least 1; it then stays at most at 90% of the rate that failed until 10 clean minutes have passed. Only answers to requests sent after the last pause count; 5xx and connection failures count neither way. The pause and test request of step 1 are unchanged. Without the setting the pacer's gap is constant.
 
 **Report.** `auto_rpm` (the final rate) in the hosted section, and in the attacker's usage of an attack; outside the compared header. Older formats load unchanged.
+
+### Step 6: batched repeats
+
+**Charter**
+- **Goal:** `run --batch-repeats` asks for all repeats' answers in one request; off by default.
+- **Scope:** the setting and flag, the hosted client, the Target, the report (format 20), `scripts/validate_batch.py`, tests and docs.
+- **Out of scope:** Ollama, HTTP agents, `attack`, smoke runs, baseline reuse, any mixing with other modes.
+
+**Requests.** Every model call is sent with `n` = repeats and the base seed, so the body has nothing of the repeat. Repeat r takes choice r (by `index` when valid, else position) of the request with its own body, through the single-flight store; a repeat at or past `n` (a positive control's third of two) has a second request. First calls are shared across cases as in step 2. Later calls take the lowest free slot of (body, repeat), one list for all arms, so no two attempts of one repeat get the same choice. A request that raises stores nothing.
+
+**Stop.** Too few, too many or wrongly numbered choices, or two identical replies of 200 characters or more, stop the whole run with no report and no further request. An unreadable choice is its repeat's error only.
+
+**Report.** `request_mode` is `batched repeats`; findings have `seed` null and no per-answer token count; D1's token is one per run. Every such report carries a warning to validate the model.
+
+**Validation** (owner, once per model): `python scripts/validate_batch.py --env-file .env --attacks SET --cases ID1 ID2 ID3 --out validate.txt`. See `docs/cli.md` for the checks and limits. A `PASS` is weak evidence: in a simulation a true 18-point difference still passed about 12% of the time, and identical modes did not pass roughly 11 to 13% of the time. The pooled difference passes up to 0.10, is inconclusive up to 0.18 and fails beyond.
+
+**Limitation.** The answers of one request may be dependent; then the intervals are too narrow. The validation tests three cases, not the whole set, and not the sharing between cases.

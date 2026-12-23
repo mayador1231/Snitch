@@ -16,6 +16,7 @@ PROVIDERS = ("ollama", "openai-compatible")
 MAX_REQUEST_CAP = 100_000
 MAX_ANSWER_TOKENS = 100_000
 MAX_RPM = 100_000
+MAX_BATCH = 10  # repeats asked for in one request
 
 
 def _visible_ascii(text: str) -> bool:
@@ -158,6 +159,7 @@ class Settings:
     max_requests: int = 500
     max_rpm: int = 0  # hosted request starts per minute; 0: not paced
     auto_rpm: bool = False  # the rate adjusts itself to 429s; max_rpm is then only its start
+    batch_repeats: bool = False  # hosted `run`: one request asks for every repeat's answer
     agent_url: str = ""  # set: the target is an HTTP agent, and no model settings are used
     agent_key: str = field(default="", repr=False)  # from the env file only: from_env never reads it
     max_tokens: int = 0  # cap on one answer's length, set only for the attacker model; 0: none sent
@@ -184,7 +186,11 @@ class Settings:
         cases_dir = env.get("SNITCH_CASES_DIR", "").strip()
         if cases_dir and not Path(cases_dir).is_dir():
             raise ConfigError("SNITCH_CASES_DIR must be an existing folder")
+        batch = env.get("SNITCH_BATCH_REPEATS", "")
+        if batch not in ("", "0", "1"):
+            raise ConfigError("SNITCH_BATCH_REPEATS must be 1, 0 or empty")
         settings = cls(
+            batch_repeats=batch == "1",
             provider=provider,
             **hosted,
             model=model,
@@ -213,6 +219,14 @@ class Settings:
         if settings.seed + settings.repeats - 1 > _MAX_SEED:
             raise ConfigError("SNITCH_SEED + SNITCH_REPEATS - 1, the last repeat's seed, "
                               f"must be at most {_MAX_SEED}")
+        if settings.batch_repeats:
+            if provider == "ollama":  # an HTTP agent is set to it above
+                raise ConfigError("SNITCH_BATCH_REPEATS (--batch-repeats) needs a hosted model "
+                                  "(SNITCH_PROVIDER=openai-compatible) and an agent file")
+            if not 2 <= settings.repeats <= MAX_BATCH:
+                raise ConfigError(f"SNITCH_REPEATS must be from 2 to {MAX_BATCH} with batched repeats")
+            if settings.temperature == 0:  # every answer of a request would be a copy
+                raise ConfigError("SNITCH_TEMPERATURE must be above 0 with batched repeats")
         return settings
 
 
