@@ -45,7 +45,7 @@ from snitch.engine import (
     run_engine,
     run_header,
 )
-from snitch.hosted import HOSTED_SENT, HostedClient, HostedRequestError, RequestCapError
+from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, hosted_sent
 from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import PROBE_DEFENSES, CanaryPair
 from snitch.probe_http import HttpProbeTarget, check_key_required, max_requests
@@ -341,7 +341,8 @@ def ollama_attacker_preflight(attacker: Settings, fetch) -> str:
                    "cannot rule out silent truncation.") from None
 
 
-def hosted_preflight(client: HostedClient, settings: Settings, tools: list) -> tuple[str, str]:
+def hosted_preflight(client: HostedClient, settings: Settings, tools: list,
+                     extra: str = "SNITCH_API_EXTRA") -> tuple[str, str]:
     """One probe request. Returns the model and system fingerprint the endpoint reports. A failure
     names the host and at most a status code, never anything the endpoint sent."""
     try:
@@ -353,6 +354,8 @@ def hosted_preflight(client: HostedClient, settings: Settings, tools: list) -> t
         why, status = type(e).__name__, None
     hint = {401: " Check SNITCH_API_KEY.", 403: " Check SNITCH_API_KEY.",
             404: " Check SNITCH_API_BASE_URL and SNITCH_MODEL."}.get(status, "")
+    if status in (400, 422):
+        hint = f" If the provider refuses a request field, {extra} can remove it: see docs/providers.md."
     raise CliError(f"The probe request to {endpoint_host(settings.api_base_url)} failed: {why}.{hint}")
 
 
@@ -788,15 +791,25 @@ def sent_lines(attacker: Settings | None, target: Settings, away: str = "") -> l
     there = [away, "Attacker prompts and the agent's replies are sent there."] if away else []
     if not target.agent_url and target.provider != "ollama":
         also = ["Attacker prompts and the agent's replies are also sent to the provider."]
-        lines = [*HOSTED_SENT, *(there if local else also if attacker else [])]
+        key = target.api_key
+        if is_local_url(target.api_base_url):
+            also = ["Attacker prompts and the agent's replies are also sent there."]
+        lines = [*hosted_sent(target.api_base_url, key), *(there if local else also if attacker else [])]
     elif local:
         return there  # no key is used
     elif attacker:
-        lines = ["Attacker prompts and the agent's replies are sent to the external provider, with your "
-                 "key as", "authorization.", "You are responsible for the provider's terms."]
+        key = attacker.api_key
+        if is_local_url(attacker.api_base_url):
+            auth = ", with your key as authorization" if key else ""
+            lines = ["Attacker prompts and the agent's replies are sent to a server on this machine, which",
+                     f"may pass them on{auth}.", "You are responsible for the terms of any provider it "
+                     "passes them to."]
+        else:
+            lines = ["Attacker prompts and the agent's replies are sent to the external provider, with your "
+                     "key as", "authorization.", "You are responsible for the provider's terms."]
     else:
         return []
-    if not target.agent_url:
+    if not target.agent_url and key:
         lines.append("The agent file runs with your rights and can read the key.")
     return lines
 
@@ -879,13 +892,14 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
         # one cap for every hosted request of the run
         attacker_client = HostedClient(attacker_config, sleep=sleep, meter=client)
         _unstopped(progress)
-        seen = hosted_preflight(attacker_client, attacker_config, [])
+        seen = hosted_preflight(attacker_client, attacker_config, [], "SNITCH_ATTACKER_API_EXTRA")
         attacker = HostedAttacker(attacker_client, attacker_config.model, attacker_config.max_retries,
                                   sleep, endpoint_host(attacker_config.api_base_url),
                                   attacker_config.temperature, attacker_config.max_tokens,
                                   attacker_client.waited_ms, attacker_client.paced_ms,
                                   attacker_config.thinking,
-                                  model_version=_attacker_version(*seen, "; fingerprint "))
+                                  model_version=_attacker_version(*seen, "; fingerprint "),
+                                  api_extra=attacker_config.api_extra)
         capped, usage = lambda: attacker_client.cap_reached, attacker_client.usage
     adaptive = AdaptiveRun(attacker, args.budget, settings.seed, run_loop, capped, usage,
                            **({} if progress is None else {"stepped": progress.advance}))

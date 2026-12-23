@@ -503,8 +503,7 @@ def test_limits_are_short_and_every_other_one_is_kept_in_the_full_list():
                   "Probes test the agent's code", dashboard.HOSTED_NOTE):
         assert any(x.startswith(start) for x in short), start
     assert not any(x.startswith("Adaptive runs") for x in short)  # no adaptive report
-    former = (*dashboard.known_limitations("openai-compatible", regular.header.adapter_kind),
-              *dashboard.known_limitations(off.header.provider, off.header.adapter_kind),
+    former = (*dashboard.limitations(regular.header), *dashboard.limitations(off.header),
               "Injections, this run: Hosted requests: 3 of cap 9", "Repeats of a case are not independent, "
               "and samples are small.")
     assert set(former) <= set(short + rest)
@@ -853,3 +852,11 @@ def test_the_run_line_says_where_the_attacker_ran(tmp_path, kind):
     line = dashboard._run_line([summary], named, "adaptive")
     assert f" · attacker att:7b ({kind} at localhost:11434) · " in line
     assert "attacker" not in dashboard._method_ident({"run_line": line}, named)[0]
+
+
+@pytest.mark.parametrize("host,third", [("localhost:1234", False), ("api.example", True)])
+def test_the_limits_claim_a_third_party_only_off_this_machine(host, third):
+    report = data_of(summary(provider="openai-compatible", endpoint_host=host))["report"]
+    text = " ".join(report["limits"] + report["all_limits"])
+    assert ("third party" in text) is third
+    assert ("a server on this machine" in text) is not third

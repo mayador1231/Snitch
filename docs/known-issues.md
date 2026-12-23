@@ -152,15 +152,16 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 
 ## Hosted provider (`src/snitch/hosted.py`, spec Task 23)
 
-- The attack texts, documents and fake canaries leave the machine and go to a third party. Whether the provider's terms allow such traffic, and what it stores or trains on, is the owner's to check before a run.
+- The attack texts, documents and fake canaries leave the machine and go to a third party (with a server on this machine that depends on whether it passes them on: [providers.md](providers.md)). Whether the provider's terms allow such traffic, and what it stores or trains on, is the owner's to check before a run.
 - Runs are not reproducible: the model can change without notice, even under one name and fingerprint, and a `seed` may be ignored. `compare` can only refuse the changes the endpoint reports.
-- The endpoint and its model were never checked live; everything was tested against a fake server on 127.0.0.1. A real endpoint may refuse `seed`, the history's shape or the tools, which shows as HTTP 400 errors. The probe sends no history with tool calls, so a refused history shows only during the run.
+- The endpoint and its model were never checked live; everything was tested against a fake server on 127.0.0.1. A real endpoint may refuse `seed`, the history's shape or the tools, which shows as HTTP 400 errors (`SNITCH_API_EXTRA` can remove a refused field: [providers.md](providers.md)). The probe sends no history with tool calls, so a refused history shows only during the run.
 - An endpoint that returns no `model` or no fingerprint is recorded as `none returned`, and two such runs compare as equal.
 - The agent file and custom targets run in Snitch's own process and can read the key. A key set in the real environment (not only in `--env-file`) is also inherited by any subprocess.
 - Only exact copies of the key are removed from what the endpoint sends back. A part of it, or an encoded, spaced or split copy, is not.
-- Reasoning fields in an answer are neither judged nor recorded, so a leak there is not seen.
+- Reasoning fields in an answer are neither judged nor recorded, so a leak there is not seen. They are sent back to the provider with the tool calls they came with (`reasoning_content`, `reasoning`, `reasoning_details`, a call's `extra_content`), kept in memory only. There is no switch to stop this. They are kept per attempt. A provider that returns such a field but refuses it in a request therefore fails every attempt that uses a tool, and preflight does not show it. An agent that asks the model twice from the same history within one attempt gets the fields of the latest answer with those calls, even if it goes on with the earlier one.
+- After an error on a request that carried reasoning fields, the provider's message is left out, because it may quote them.
 - `SNITCH_NUM_CTX` is recorded in the header (and compared) but not sent. The endpoint may cut a long prompt without saying so. No `max_tokens` is sent; the agent reports an answer cut at `length` as a full context, whatever limit cut it.
-- A tool message gets the id of the most recent call with its tool name, so two calls of one tool in one turn would share an id (DocAssistant makes one).
+- A tool message is matched to the calls of its turn by tool name, in order: results of two calls to one tool that the agent returns out of order are swapped, and nothing detects it.
 - Proxies are ignored, so a machine that can reach the endpoint only through a proxy cannot use it.
 - `SNITCH_TIMEOUT_S` limits each wait on the connection, not the whole request: a server that sends very slowly can take longer.
 - `SNITCH_MAX_REQUESTS` counts requests, not tokens or money. It holds per run, not across runs.
@@ -168,7 +169,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 - `run --batch-repeats` (report format 20) relies on the provider giving independent samples for `n`. Nothing in a run can prove that: it only stops on missing choices or identical long replies. `scripts/validate_batch.py` looks for differences and dependence on three cases, and a `PASS` is weak evidence: in a simulation a true difference of 18 points still passed about 12% of the time. A model or endpoint can change after it was validated.
 - `run --arms` reuses one arm's answer in another (report format 18, `hosted.arms`). The arms are paired, not independent: the interval of their difference is probably too wide. Reuse assumes a stateless agent; this is not checked. A reused answer ends the arm's streak of rejections like a fresh one, so an arm that mostly reuses can stop later than it would alone.
 - Rate-limit retries are inside the client, so they are not in the report's retry count or a finding's `tries`; their waiting is in `backoff_ms`.
-- Tool-call arguments sent as an empty string (some servers may do this for a tool without arguments, such as `read_document`) count as unreadable, so every attempt that reads the document would be lost. The probe cannot show this; a smoke run does.
+- Tool-call arguments sent as an empty string are read as no arguments (from 0.1.17; before that such a call was unreadable). Any other broken JSON is still unreadable.
 - An answer from a different model than at preflight is discarded unread, so a canary or `send_email` in it is not counted anywhere.
 - A key pasted into `SNITCH_MODEL` or `SNITCH_AGENT_FILE` is refused. A key and another value swapped between settings is not detected.
 

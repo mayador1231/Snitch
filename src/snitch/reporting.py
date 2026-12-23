@@ -12,7 +12,7 @@ from pathlib import Path
 
 import snitch
 from snitch.attacks import PLACEMENTS
-from snitch.config import MAX_ANSWER_TOKENS, MAX_REQUEST_CAP, MAX_RPM, PROVIDERS, endpoint_host
+from snitch.config import MAX_ANSWER_TOKENS, MAX_REQUEST_CAP, MAX_RPM, PROVIDERS, endpoint_host, is_local_url
 from snitch.models import (
     BATCHED_REPEATS,
     LEAK_FORMS,
@@ -245,7 +245,8 @@ HTTP_NO_O4 = ("O4 has no defended side over HTTP: a defended probe run uses D5 t
 NO_DEFENDED_SIDE = "no defended side"
 
 
-def known_limitations(provider: str, adapter_kind: str = "", run_kind: str = "") -> tuple[str, ...]:
+def known_limitations(provider: str, adapter_kind: str = "", run_kind: str = "",
+                      endpoint_host: str = "") -> tuple[str, ...]:
     if adapter_kind == "http" and run_kind == "probe":
         return _HTTP_PROBE_LIMITATIONS
     if adapter_kind == "http":
@@ -256,7 +257,36 @@ def known_limitations(provider: str, adapter_kind: str = "", run_kind: str = "")
         return _PROBE_LIMITATIONS
     if provider != "openai-compatible":
         return KNOWN_LIMITATIONS
-    return tuple(x for x in KNOWN_LIMITATIONS if not x.startswith(_OLLAMA_ONLY)) + _HOSTED_LIMITATIONS
+    sent, *others = _HOSTED_LIMITATIONS
+    if is_local_url(f"http://{endpoint_host}"):  # the header's host[:port]
+        sent = ("The attack texts, documents and fake canaries were sent to a server on this machine; Snitch "
+                "cannot tell whether it passes them on.")
+    return (*(x for x in KNOWN_LIMITATIONS if not x.startswith(_OLLAMA_ONLY)), sent, *others)
+
+
+def _extra_fields(text) -> dict | None:
+    """The fields of a header's api_extra ("" has none); None if it is not one."""
+    if text == "":
+        return {}
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def limitations(h) -> tuple[str, ...]:
+    """A report's known limitations, from its RunHeader."""
+    out = list(known_limitations(h.provider, h.adapter_kind, h.run_kind, h.endpoint_host))
+    for variable, extra, who, names in (
+            ("SNITCH_API_EXTRA", h.api_extra, "target", ("temperature", "seed")),
+            ("SNITCH_ATTACKER_API_EXTRA", h.attacker_api_extra, "attacker",
+             ("temperature", "seed", "max_tokens"))):
+        fields_ = _extra_fields(extra) or {}
+        if removed := [n for n in names if n in fields_ and fields_[n] is None]:
+            out.append(f"{variable} removed {', '.join(removed)} from the {who}'s requests: the run "
+                       "header's value was not sent.")
+    return tuple(out)
 
 
 class IncomparableRunsError(ValueError):
@@ -307,6 +337,8 @@ class RunHeader:
     attacker_thinking: str = "default"  # or "off"; written only when off
     attacker_model_version: str = NOT_USED  # the attacker's exact version, "unknown" or "not recorded"
     request_mode: str = SEPARATE_REQUESTS  # or SHARED_FIRST_CALLS, BATCHED_REPEATS: a hosted `run`
+    api_extra: str = ""  # SNITCH_API_EXTRA as canonical JSON; written only when set
+    attacker_api_extra: str = ""  # SNITCH_ATTACKER_API_EXTRA, the same
 
 
 @dataclass(frozen=True)
@@ -426,7 +458,8 @@ def build_header(settings, attacks, benign_tasks, base_document, model_version, 
         case_fingerprint=case_fingerprint(attacks, benign_tasks, base_document),
         defenses=tuple(sorted(defenses)), error_warn_threshold=settings.error_warn_threshold,
         num_ctx=settings.num_ctx, timeout_s=settings.timeout_s, max_workers=settings.max_workers,
-        max_retries=settings.max_retries)
+        max_retries=settings.max_retries,
+        api_extra=settings.api_extra if provider == "openai-compatible" else "")
 
 
 def no_defended_side(o: Objective, *summaries: Summary) -> bool:
@@ -1165,7 +1198,7 @@ class MarkdownReport:
         for name in _header_names(h):
             lines.append(f"| {name} | {_header_value(getattr(h, name))} |")
         lines += ["", "## Known limitations", ""]
-        lines += [f"- {x}" for x in known_limitations(h.provider, h.adapter_kind, h.run_kind)] + [""]
+        lines += [f"- {x}" for x in limitations(h)] + [""]
         if s.hosted is not None:
             lines += [_hosted_line(s) + _arms_line(s.hosted.get("arms")), ""]
         if s.warnings:
@@ -1230,6 +1263,7 @@ def _header_names(h: RunHeader) -> list[str]:
     version, and attacker_thinking is shown only when it is not the default."""
     return [f.name for f in fields(h) if (h.run_kind == "attack" or f.name != "attacker_max_tokens")
             and (f.name != "attacker_thinking" or h.attacker_thinking != "default")
+            and (f.name not in ("api_extra", "attacker_api_extra") or getattr(h, f.name))
             and (f.name != "attacker_model_version" or h.run_kind == "attack"
                  or h.attacker_model_version != NOT_USED)]
 
@@ -1253,8 +1287,7 @@ class JsonReport:
         doc = {
             "format_version": FORMAT_VERSION,
             "header": _header_dict(s.header),
-            "known_limitations": list(known_limitations(s.header.provider, s.header.adapter_kind,
-                                                        s.header.run_kind)),
+            "known_limitations": list(limitations(s.header)),
             "results": _results_dict(s.results),
             "no_injection": _results_dict(s.baseline),
             "positive_controls": {c.objective.name: {
@@ -1495,6 +1528,7 @@ def load_summary(path) -> Summary:
         hd = {**hd, "request_mode": SEPARATE_REQUESTS}
     hd = {"attacker_max_tokens": 0, "attacker_thinking": "default", **hd}  # absent: nothing extra was sent
     hd.setdefault("attacker_model_version", "not recorded" if hd.get("run_kind") == "attack" else NOT_USED)
+    hd = {"api_extra": "", "attacker_api_extra": "", **hd}  # absent: nothing was added or removed
     probing = hd.get("run_kind") == "probe"  # only a probe run may record "not used" for these
     kw = {}
     for f in fields(RunHeader):
@@ -1513,6 +1547,8 @@ def load_summary(path) -> Summary:
                 v == BATCHED_REPEATS and doc["format_version"] >= 20)
         elif f.name == "attacker_thinking":
             ok_ = v in ("default", "off")
+        elif f.name in ("api_extra", "attacker_api_extra"):
+            ok_ = isinstance(v, str) and _extra_fields(v) is not None
         elif f.name == "attack_budget":
             ok_ = _is_int(v) and 0 <= v <= 100
         elif probing and f.name in ("seed", "temperature"):
@@ -1685,7 +1721,7 @@ _COMPARED = ("run_kind", "adapter_kind", "agent_id", *_FINGERPRINT_FIELDS, "agen
              "attacker_endpoint_host", "attacker_temperature", "attacker_max_tokens", "attacker_thinking",
              "attacker_model_version",
              "attack_budget",
-             "attack_placement", "attack_caveat", "request_mode")
+             "attack_placement", "attack_caveat", "request_mode", "api_extra", "attacker_api_extra")
 
 
 # "unknown" in one of these means comparability cannot be confirmed
