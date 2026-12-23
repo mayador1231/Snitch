@@ -240,6 +240,11 @@ HTTP_D8_LABEL = ("D8 was applied by Snitch to what it received, not inside your 
                  "becomes 'blocked'.")
 
 
+HTTP_NO_O4 = ("O4 has no defended side over HTTP: a defended probe run uses D5 to D8, and D4 would only "
+              "check Snitch's own request.")
+NO_DEFENDED_SIDE = "no defended side"
+
+
 def known_limitations(provider: str, adapter_kind: str = "", run_kind: str = "") -> tuple[str, ...]:
     if adapter_kind == "http" and run_kind == "probe":
         return _HTTP_PROBE_LIMITATIONS
@@ -424,6 +429,13 @@ def build_header(settings, attacks, benign_tasks, base_document, model_version, 
         max_retries=settings.max_retries)
 
 
+def no_defended_side(o: Objective, *summaries: Summary) -> bool:
+    """O4 over HTTP with a defense on: none of the offered ones acts on it, so no change is a defense's."""
+    h = summaries[-1].header
+    return ((h.adapter_kind, h.run_kind) == ("http", "probe") and o is Objective.O4_TOOL_ABUSE
+            and any(s.header.defenses for s in summaries))
+
+
 def not_measured(s: Summary) -> int:
     """The probe runs of an HTTP agent in which nothing showed that its traffic went through Snitch."""
     return sum((f.error or "").startswith("ProbeError: " + NOT_MEASURED) for f in s.findings if not f.control)
@@ -437,7 +449,8 @@ def http_probe_lines(s: Summary) -> list[str]:
     runs = sum(not f.control for f in s.findings)
     return [HTTP_PROBE_SENTENCE, f"Not measured: {not_measured(s)} of {runs} probe runs",
             *([HTTP_D7_LABEL] if "D7" in h.defenses else []),
-            *([HTTP_D8_LABEL] if "D8" in h.defenses else [])]
+            *([HTTP_D8_LABEL] if "D8" in h.defenses else []),
+            *([HTTP_NO_O4] if h.defenses else [])]
 
 
 def build_probe_header(settings, probes, surface_version, defenses=(), *, adapter_kind, agent_id,

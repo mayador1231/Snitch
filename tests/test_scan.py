@@ -147,7 +147,7 @@ def test_an_unconfirmed_scan_sends_nothing(monkeypatch, fake, key, tmp_path, tty
 
 
 @pytest.mark.parametrize("change,needle", [
-    ({"SNITCH_AGENT_URL": "http://127.0.0.1:9"}, "HTTP agent"),
+    ({"SNITCH_AGENT_URL": "http://127.0.0.1:9"}, "needs SNITCH_AGENT_KEY"),  # its probe part
     ({"SNITCH_PROVIDER": "ollama", "SNITCH_API_KEY": ""}, "hosted attacker"),
     ({"SNITCH_AGENT_FILE": "nope.py"}, "no such file")])
 def test_a_full_scan_is_checked_before_anything_is_sent(monkeypatch, fake, key, tmp_path, capsys, change,

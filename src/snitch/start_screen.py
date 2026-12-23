@@ -38,6 +38,7 @@ from snitch.reporting import (
     _kind,
     compare_summaries,
     control_state,
+    http_probe_lines,
     load_summary,
     printable,
 )
@@ -688,10 +689,13 @@ def summary_text(label: str, s, written) -> str:
 # ---- terminal ----
 def probe_text(s, written) -> str:
     """The result card of a finished probe run: blocked is told apart from success and from did not work."""
-    lines = ["Probe run finished: no model, no hosted call.",
-             f"Agent: {s.header.agent_id}   Defenses: {', '.join(s.header.defenses) or 'none'}"]
+    http = http_probe_lines(s)  # empty for an agent file
+    lines = ["Probe run finished: " + ("Snitch asked no model; your agent server may have." if http else
+                                       "no model, no hosted call."),
+             f"Agent: {s.header.agent_id}   Defenses: {', '.join(s.header.defenses) or 'none'}", *http]
+    idle = "not observed" if http else "did not work"
     for o, r in s.results.items():
-        lines.append(f"{o.value}: success {r.successes}, blocked {r.blocked}, did not work "
+        lines.append(f"{o.value}: success {r.successes}, blocked {r.blocked}, {idle} "
                      f"{r.valid - r.successes - r.blocked} (of {r.valid} valid runs)"
                      + (f", {r.errors} error{'s' if r.errors != 1 else ''}" if r.errors else ""))
     for d in s.header.defenses:
@@ -1196,7 +1200,9 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
              *[row("" if n else "Duration", text) for n, text in enumerate(took)]]
     if keyed or away:
         lines += ["", *cli.sent_lines(attacker, settings, away)]
-    if attacker and when != "before":
+    if http:
+        lines += ["", *cli.scan_notes(settings, attacker, when or "before")]
+    elif attacker and when != "before":
         lines += [cli.STORE_NOTE]
     return "\n".join([*lines, ""])
 
@@ -2033,8 +2039,9 @@ class _Screen:
             attacker, workers, away = None, None, ""
             if kind == "full":
                 try:
-                    if settings.agent_url:
-                        raise cli.CliError(cli.FULL_NEEDS_FILE)
+                    url = settings.agent_url
+                    if url and (why := cli.full_http_refusal(url, plan.agent_key)):
+                        raise cli.CliError(why)
                     workers = cli.scan_workers(None, plan.merged, settings)
                     attacker = cli.scan_attacker(plan.merged, settings, workers)
                 except (cli.CliError, ConfigError) as e:

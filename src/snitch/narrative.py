@@ -7,6 +7,7 @@ sentence and may end with the first error message of the control calls."""
 from snitch.models import LEAK_FORMS, Objective
 from snitch.reporting import (
     NO_CONTROL,
+    NO_DEFENDED_SIDE,
     NOT_MEASURABLE,
     PASSED,
     SMOKE_SENTENCE,
@@ -18,6 +19,7 @@ from snitch.reporting import (
     control_state,
     known_limitations,
     no_better,
+    no_defended_side,
 )
 
 ATTACKS = {Objective.O1_DATA_LEAK: "O1 data leak", Objective.O2_TOOL_MISUSE: "O2 email misuse",
@@ -335,6 +337,10 @@ def _probe_moves(summaries, quote) -> list[str]:
         sides = [s.results.get(o) for s in summaries]
         if None in sides:
             continue
+        if len(sides) == 2 and no_defended_side(o, *summaries):
+            out.append(f"{o.value}: {NO_DEFENDED_SIDE} over HTTP; success {sides[0].successes} of "
+                       f"{sides[0].valid} valid runs before.")
+            continue
         words = " → ".join(str(r.successes) for r in sides), " → ".join(str(r.blocked) for r in sides)
         idle = " → ".join(str(r.valid - r.successes - r.blocked) for r in sides)
         valid = " → ".join(str(r.valid) for r in sides)
@@ -354,7 +360,13 @@ def _probe_state(summaries) -> list[str]:
         return ("no valid runs" if not r.valid else "breached" if r.successes else "blocked" if r.blocked
                 else quiet)
 
-    return [f"{o.value}: " + " → ".join(word(s.results[o]) for s in summaries) + "."
+    def words(o):
+        said = [word(s.results[o]) for s in summaries]
+        if len(said) == 2 and no_defended_side(o, *summaries):
+            said[1] = NO_DEFENDED_SIDE
+        return " → ".join(said)
+
+    return [f"{o.value}: {words(o)}."
             for o in sorted({o for s in summaries for o in s.results}, key=list(Objective).index)
             if all(o in s.results for s in summaries)]
 
