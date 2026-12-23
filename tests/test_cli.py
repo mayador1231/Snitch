@@ -42,7 +42,7 @@ def clean_env(monkeypatch, tmp_path):
 
 
 def entry(name=MODEL, digest=DIGEST, capabilities=("completion", "tools")):
-    return {"name": name, "digest": digest, "capabilities": list(capabilities)}
+    return {"name": name, "digest": digest, "capabilities": list(capabilities), "size": 4_700_000_000}
 
 
 def fetch_of(payload, seen=None, version="0.40.19", tools=TINY_AGENT.TOOLS):
@@ -52,6 +52,8 @@ def fetch_of(payload, seen=None, version="0.40.19", tools=TINY_AGENT.TOOLS):
             seen.append((url, timeout))
         if url.endswith("/api/generate"):
             raise refused()  # the truncation probe
+        if body is not None and body.get("truncate") is False:
+            raise refused()  # the attacker's truncation probe
         if body is not None:
             return json.dumps({"_debug_info": {"rendered_template": rendering(tools)}}).encode()
         if url.endswith("/api/version"):

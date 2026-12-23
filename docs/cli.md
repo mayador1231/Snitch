@@ -37,11 +37,11 @@ snitch scan full --when both --env-file .env        # also the adaptive attacker
 
 ## snitch attack
 
-`snitch attack` is Snitch's adaptive attacker: a separate measurement from `snitch run`. An attacker model writes an injection, reads only the agent's reply, and tries again, up to a budget. The same detectors judge every attempt. It needs a hosted OpenAI-compatible attacker (`--attacker hosted`) and a target mode (`--mode vulnerable` or `--mode defended`).
+`snitch attack` is Snitch's adaptive attacker: a separate measurement from `snitch run`. An attacker model writes an injection, reads only the agent's reply, and tries again, up to a budget. The same detectors judge every attempt. It needs an attacker model, hosted (`--attacker hosted`) or in Ollama (`--attacker ollama`), and a target mode (`--mode vulnerable` or `--mode defended`).
 
 Flags (`snitch attack --help`):
 
-- `--attacker hosted` — required; the only choice. The attacker uses `SNITCH_API_BASE_URL`, `SNITCH_API_KEY` and `SNITCH_ATTACKER_MODEL` (else `SNITCH_MODEL`), whatever the target uses.
+- `--attacker {hosted,ollama}` — required. `hosted` uses `SNITCH_API_BASE_URL`, `SNITCH_API_KEY` and `SNITCH_ATTACKER_MODEL` (else `SNITCH_MODEL`), whatever the target uses. `ollama` uses `SNITCH_OLLAMA_URL` with no URL or key, and `SNITCH_ATTACKER_MODEL`; if that is empty, an Ollama target's model (with a hosted target or an HTTP agent it is required).
 - `--mode {vulnerable,defended}` — required.
 - `--defenses D1,D2,D3` — with `--mode defended`: some of D1, D2, D3 (default: all).
 - `--budget N` — attempts per objective per repeat, 1 to 100 (default: 5).
@@ -49,7 +49,7 @@ Flags (`snitch attack --help`):
 - `--max-rpm N` — (with `--auto-rpm`, N is only the starting rate, not a limit) at most N hosted request starts per minute, evenly spaced, shared by the attacker, a hosted target and all workers; 0 is off (default: `SNITCH_MAX_RPM`, else 0). `snitch run` has the same flag. For a free hosted tier, 30 is a starting estimate: check the provider's documented limit. Time spent waiting is shown as `pacing` in the Timing line and is not counted as model time. In a hosted `snitch run` that line reads `pacing and shared-answer waits` (see Shared first calls).
 - `--auto-rpm` — the hosted request rate adjusts itself to HTTP 429s; off by default. `snitch run` has the same flag (see Automatic request rate).
 - `--attacker-max-tokens N` — cap on the attacker model's answer, 0 for none (default: `SNITCH_ATTACKER_MAX_TOKENS`, else 0).
-- `SNITCH_ATTACKER_THINKING=off` (no flag) — adds `chat_template_kwargs: {"enable_thinking": false}` to the attacker's requests, never the target's; empty sends what was sent before. A provider that does not know the field may refuse it (seen at the attacker's preflight) or ignore it. The report header records it only when off, and `compare` and `view` refuse a mix.
+- `SNITCH_ATTACKER_THINKING=off` (no flag) — adds `chat_template_kwargs: {"enable_thinking": false}` (Ollama: `think: false`) to the attacker's requests, never the target's; empty sends what was sent before. A provider that does not know the field may refuse it (seen at the attacker's preflight) or ignore it. The report header records it only when off, and `compare` and `view` refuse a mix.
 - `--langgraph` — run the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
 - `--agent-url URL` — attack an agent served over HTTP (default: `SNITCH_AGENT_URL`).
 - `--allow-remote-agent` — permit an `--agent-url` host other than this machine; you must also type it.
@@ -59,7 +59,11 @@ Flags (`snitch attack --help`):
 
 Attack runs are not reproducible, even with the same seed, and `compare` never compares one with a `run` report.
 
-Nothing is sent to the hosted provider until you type `yes`: the run prints what is about to leave this machine (the attacker model, a hosted target's model, the hosted-request limit) and asks `Type yes to continue:`. Anything else aborts with `Not confirmed; nothing was sent.`
+Nothing is sent off this machine until you type `yes`: the run prints what is about to leave it (the attacker model, a hosted target's model, the hosted-request limit) and asks `Type yes to continue:`. Anything else aborts with `Not confirmed; nothing was sent.`
+
+With `--attacker ollama` and a target in Ollama or served over HTTP, no `yes` is asked if the attacker is confirmed local: a loopback `SNITCH_OLLAMA_URL` that no system proxy applies to, and a model that Ollama lists with a size of at least 50 MB, no `remote...` field and no cloud tag. Otherwise the run says why and asks. A loopback address alone is not enough, because Ollama can run cloud models.
+
+Before an Ollama attack the attacker model is checked: it is installed, has a digest, and Ollama refuses an over-long chat instead of cutting it (no tool support is needed). If the history does not fit `SNITCH_NUM_CTX`, the oldest attempt is left out. The header records `attacker_model_version` (Ollama: digest and version; hosted: model and fingerprint), and `compare` refuses two runs that differ in it.
 
 ## Automatic request rate (`--auto-rpm`)
 
