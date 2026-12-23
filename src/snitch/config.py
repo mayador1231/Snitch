@@ -242,6 +242,14 @@ class Settings:
         return settings
 
 
+def attacker_provider(env: Mapping[str, str]) -> str:
+    """Where a full scan's attacker runs. `snitch attack` goes by its --attacker flag instead."""
+    provider = env.get("SNITCH_ATTACKER_PROVIDER", "") or "openai-compatible"
+    if provider not in PROVIDERS:
+        raise ConfigError(f"SNITCH_ATTACKER_PROVIDER must be {' or '.join(PROVIDERS)}, or empty")
+    return provider
+
+
 def attacker_settings(env: Mapping[str, str], settings: Settings,
                       provider: str = "openai-compatible") -> Settings:
     """The attacker model's connection, whatever the target uses. openai-compatible: the hosted

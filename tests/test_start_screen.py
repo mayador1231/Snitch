@@ -1607,3 +1607,19 @@ def test_a_file_that_breaks_while_the_submenu_is_open_starts_nothing(tmp_path, c
 def test_a_step_limit_that_cannot_be_read_is_said():
     part = cli.Part("injections", ((),), [], 10, None)
     assert "requests unknown: the agent's step limit cannot be read" in cli.part_requests(part, 500)
+
+
+def test_the_adaptive_duration_needs_the_same_attacker(tmp_path):
+    from tests.attack_sample import synthetic
+    (tmp_path / "reports").mkdir()
+    path, _ = synthetic(tmp_path / "reports")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["header"].update(attacker="ollama", attacker_model="att:7b")
+    data["timing"]["run_wall_ms"] = 125_000
+    path.write_text(json.dumps(data), encoding="utf-8")
+    model, repeats = data["header"]["model"], data["header"]["repeats"]
+    took = start_screen.estimate("attack", model, repeats, attacker=("ollama", "att:7b"))
+    assert took == "about 2m05s (rough)"
+    for other in (("hosted", "att:7b"), ("ollama", "other:1b")):
+        assert start_screen.estimate("attack", model, repeats, attacker=other) == (
+            "tens of minutes to hours (a guess)")
