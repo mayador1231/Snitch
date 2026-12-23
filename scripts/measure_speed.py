@@ -104,7 +104,8 @@ def _run(args, sleep) -> None:
     first = HostedClient(replace(base, thinking="default"), sleep=sleep)
     clients = {"default": first,
                "off": HostedClient(replace(base, thinking="off"), sleep=sleep, meter=first)}
-    batch = HostedClient(replace(base, model=target.model, thinking="default", max_tokens=0),
+    batch = HostedClient(replace(base, model=target.model, thinking="default", max_tokens=0,
+                                 api_extra=target.api_extra),
                          sleep=sleep, meter=first)
     calls = {mode: [] for mode in MODES}
     goals = list(GOALS.items())

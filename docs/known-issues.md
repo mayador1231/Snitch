@@ -154,7 +154,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 
 - The attack texts, documents and fake canaries leave the machine and go to a third party (with a server on this machine that depends on whether it passes them on: [providers.md](providers.md)). Whether the provider's terms allow such traffic, and what it stores or trains on, is the owner's to check before a run.
 - Runs are not reproducible: the model can change without notice, even under one name and fingerprint, and a `seed` may be ignored. `compare` can only refuse the changes the endpoint reports.
-- The endpoint and its model were never checked live; everything was tested against a fake server on 127.0.0.1. A real endpoint may refuse `seed`, the history's shape or the tools, which shows as HTTP 400 errors. The probe sends no history with tool calls, so a refused history shows only during the run.
+- The endpoint and its model were never checked live; everything was tested against a fake server on 127.0.0.1. A real endpoint may refuse `seed`, the history's shape or the tools, which shows as HTTP 400 errors (`SNITCH_API_EXTRA` can remove a refused field: [providers.md](providers.md)). The probe sends no history with tool calls, so a refused history shows only during the run.
 - An endpoint that returns no `model` or no fingerprint is recorded as `none returned`, and two such runs compare as equal.
 - The agent file and custom targets run in Snitch's own process and can read the key. A key set in the real environment (not only in `--env-file`) is also inherited by any subprocess.
 - Only exact copies of the key are removed from what the endpoint sends back. A part of it, or an encoded, spaced or split copy, is not.

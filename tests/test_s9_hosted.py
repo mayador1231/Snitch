@@ -1073,3 +1073,38 @@ def test_limitations_claim_a_third_party_only_off_this_machine(host, local):
     text = " ".join(known_limitations("openai-compatible", endpoint_host=host))
     assert ("third party" in text) is not local
     assert ("a server on this machine" in text) is local
+
+
+# ---- SNITCH_API_EXTRA ----
+def test_api_extra_merges_and_removes_fields(fake, key):
+    extra = '{"seed":null,"temperature":null,"random_seed":7,"provider":{"order":["x"]},"absent":null}'
+    client_for(fake, key, SNITCH_API_EXTRA=extra)(MSGS, [], 11)
+    assert fake.seen[0][2] == {"model": "asked-model", "messages": MSGS, "stream": False,
+                               "random_seed": 7, "provider": {"order": ["x"]}}
+
+
+def test_api_extra_is_sent_at_preflight_and_can_replace_thinking(fake, key):
+    settings = replace(settings_for(fake, key, **dict(SNITCH_API_EXTRA='{"chat_template_kwargs":{"a":1}}')),
+                       thinking="off")
+    HostedClient(settings).probe(cli.PROBE_MESSAGES, [], 0)
+    assert fake.seen[0][2]["chat_template_kwargs"] == {"a": 1}
+
+
+def test_clients_with_different_extras_never_share_a_first_call(fake, key):
+    line = client_for(fake, key, **dict(SNITCH_API_EXTRA='{"a":1}'))
+    same = HostedClient(line._settings, line=line)
+    other = HostedClient(settings_for(fake, key, **dict(SNITCH_API_EXTRA='{"a":2}')), line=line)
+    for client, reused in ((line, False), (same, True), (other, False)):
+        assert client.shared(MSGS, [], 1, attempt_seed=1)[2] is reused
+    assert [body["a"] for _, _, body in fake.seen] == [1, 2]
+
+
+@pytest.mark.parametrize("status,hinted", [(400, True), (422, True), (404, False), (500, False)])
+def test_a_refused_field_at_preflight_points_to_the_setting(fake, key, status, hinted):
+    fake.reply = lambda n, body: (status, {}, b"no")
+    settings = settings_for(fake, key, **dict(SNITCH_MAX_RETRIES="0"))
+    for variable in ("SNITCH_API_EXTRA", "SNITCH_ATTACKER_API_EXTRA"):
+        with pytest.raises(cli.CliError) as e:
+            cli.hosted_preflight(HostedClient(settings), settings, [], variable)
+        assert (variable in str(e.value)) is hinted
+        assert ("docs/providers.md" in str(e.value)) is hinted

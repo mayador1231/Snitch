@@ -1034,3 +1034,18 @@ def test_no_attacker_check_without_a_local_adaptive_part(monkeypatch, fake, key,
     terminal(monkeypatch)
     assert scan(kind, "--when", "before", make_target=Targets()) == 0
     assert attacker_checks(ollama) == []
+
+
+def test_each_report_records_and_sends_its_own_extra(monkeypatch, fake, key, tmp_path):
+    provider(monkeypatch, fake, key, tmp_path, SNITCH_API_EXTRA='{"who":"target"}',
+             SNITCH_ATTACKER_API_EXTRA='{"who":"attacker","seed":null}')
+    terminal(monkeypatch)
+    assert scan("full", "--when", "before") == 0
+    heads = {s.header.run_kind: s.header for s in map(load_summary, Path("reports").glob("*.json"))}
+    target, attack = '{"who":"target"}', '{"seed":null,"who":"attacker"}'
+    assert (heads["full"].api_extra, heads["full"].attacker_api_extra) == (target, "")
+    assert (heads["attack"].api_extra, heads["attack"].attacker_api_extra) == (target, attack)
+    assert heads["probe"].api_extra == "" == heads["probe"].attacker_api_extra
+    bodies = [body for _, _, body in fake.seen]
+    assert {(b["who"], "tools" in b, "seed" in b) for b in bodies} == \
+        {("target", True, True), ("attacker", False, False)}

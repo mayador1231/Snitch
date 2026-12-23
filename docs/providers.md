@@ -45,3 +45,39 @@ The default `SNITCH_PROVIDER=ollama` reads the model's raw output and works only
 - The model's digest (its exact version) is not recorded.
 
 For the attacker alone, use `--attacker ollama` instead: it needs no URL and refuses a prompt that does not fit.
+
+## Hosted providers
+
+None of these was tested live. The base URLs were read on the linked pages on 2026-12-23; everything else is from the providers' documentation, and "unverified" marks what was not read there.
+
+"Extra" is the value for `SNITCH_API_EXTRA` (see below). A "multi-step" agent is one that calls the model again after a tool result.
+
+| Provider | Base URL | Extra | Watch for | Status |
+|---|---|---|---|---|
+| [OpenAI](https://github.com/openai/openai-openapi) | `https://api.openai.com/v1` | With reasoning: `{"temperature": null, "reasoning_effort": "none"}` (unverified) | Some models reject `max_tokens` or `n`. GPT-6 Astra and GPT-6.1 Sol have no function calling in Chat Completions, so they cannot be a target | not tested live |
+| [Anthropic](https://platform.claude.com/docs/en/api/openai-sdk) | `https://api.anthropic.com/v1/` | - | Set `SNITCH_TEMPERATURE=1`: newer models refuse a lower one. `seed` is ignored. Anthropic calls this layer meant for testing | not tested live |
+| [Gemini](https://ai.google.dev/gemini-api/docs/openai) | `https://generativelanguage.googleapis.com/v1beta/openai/` | - | Gemini 3 and 4: a multi-step agent gets HTTP 400, because Snitch does not yet send the thought signature back. `seed` unverified | not tested live |
+| [Mistral](https://docs.mistral.ai/resources/migration-guides) | `https://api.mistral.ai/v1` | `{"seed": null}` | Its field is [`random_seed`](https://docs.mistral.ai/api/endpoint/chat) and unknown fields are refused. Older tokenizers refuse Snitch's tool call ids | not tested live |
+| [Groq](https://console.groq.com/docs/openai) | `https://api.groq.com/openai/v1` | - | `n` only 1 | not tested live |
+| [OpenRouter](https://openrouter.ai/docs/quickstart) | `https://openrouter.ai/api/v1` | `{"provider": {"order": ["<slug>"], "allow_fallbacks": false, "require_parameters": true}}` | Without it each request may reach another provider, and unsupported parameters are ignored | not tested live |
+| [Together](https://docs.together.ai/docs/openai-api-compatibility) | `https://api.together.ai/v1` | - | `n` not on every model | not tested live |
+| [DeepSeek](https://api-docs.deepseek.com/) | `https://api.deepseek.com` | `{"thinking": {"type": "disabled"}}` | With thinking on, a multi-step agent gets HTTP 400 | not tested live |
+| [xAI](https://docs.x.ai/docs/guides/chat-completions) | `https://api.grok.com/v1` | - | Chat Completions is marked deprecated. `seed` unverified | not tested live |
+| [Cerebras](https://inference-docs.cerebras.ai/resources/openai) | `https://api.cerebras.ai/v1` | - | `n` only 1 | not tested live |
+| [Azure OpenAI](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/api-version-lifecycle) | `https://YOUR-RESOURCE-NAME.openai.azure.com/openai/v1/` | As for OpenAI (unverified) | `SNITCH_MODEL` is the deployment name. A content filter can answer 400, which counts as an error, not as a failed attack | not tested live |
+| [AWS Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html) | `https://bedrock-runtime.<region>.amazonaws.com/openai/v1` | - | Needs a Bedrock API key (no SigV4). Only models with Chat Completions | not tested live |
+
+## `SNITCH_API_EXTRA`
+
+A JSON object merged into the body of every request, at the top level: a field with a value is added or replaced, a field with `null` is removed. `SNITCH_API_EXTRA` is for the target and `SNITCH_ATTACKER_API_EXTRA` for a hosted attacker; neither is used for the other. Both are ignored with Ollama and with an HTTP agent.
+
+```
+SNITCH_API_EXTRA={"seed": null}
+```
+
+- **Never put a secret in it.** The value goes into the report. A value holding `SNITCH_API_KEY` is refused, but other secrets cannot be recognised.
+- `model`, `messages`, `tools`, `stream`, `n`, `tool_choice`, `functions` and `function_call` cannot be set or removed.
+- `temperature`, `seed` and `max_tokens` can only be removed: Snitch has `SNITCH_TEMPERATURE`, `SNITCH_SEED` and `SNITCH_ATTACKER_MAX_TOKENS` for them, and the report records those.
+- At most 2,000 characters, no repeated names.
+- The report records the value, `compare` refuses two runs whose values differ, and the report says when a recorded temperature or seed was not sent.
+- Other fields are not checked. One that changes how the model answers changes what is measured.

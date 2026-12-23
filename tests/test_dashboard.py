@@ -503,8 +503,7 @@ def test_limits_are_short_and_every_other_one_is_kept_in_the_full_list():
                   "Probes test the agent's code", dashboard.HOSTED_NOTE):
         assert any(x.startswith(start) for x in short), start
     assert not any(x.startswith("Adaptive runs") for x in short)  # no adaptive report
-    former = (*dashboard.known_limitations("openai-compatible", regular.header.adapter_kind),
-              *dashboard.known_limitations(off.header.provider, off.header.adapter_kind),
+    former = (*dashboard.limitations(regular.header), *dashboard.limitations(off.header),
               "Injections, this run: Hosted requests: 3 of cap 9", "Repeats of a case are not independent, "
               "and samples are small.")
     assert set(former) <= set(short + rest)

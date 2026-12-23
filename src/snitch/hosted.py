@@ -556,11 +556,17 @@ class HostedClient:
     def _body(self, messages, tools, seed, n: int | None = None) -> bytes:
         s = self._settings
         extra = {"chat_template_kwargs": {"enable_thinking": False}} if s.thinking == "off" else {}
-        return json.dumps({"model": s.model, "messages": _history(messages),
+        body = {"model": s.model, "messages": _history(messages),
                            **({"tools": tools} if tools else {}),  # OpenAI refuses []
                            **({"max_tokens": s.max_tokens} if s.max_tokens else {}),
                            "temperature": s.temperature, "seed": seed, **({"n": n} if n else {}),
-                           "stream": False, **extra}).encode()
+                           "stream": False, **extra}
+        for name, value in json.loads(s.api_extra or "{}").items():  # SNITCH_API_EXTRA: null removes
+            if value is None:
+                body.pop(name, None)
+            else:
+                body[name] = value
+        return json.dumps(body).encode()
 
     def _exchange(self, data: bytes) -> tuple[dict, str, str]:
         """One request: (the answer's JSON object, its model, its system fingerprint)."""
