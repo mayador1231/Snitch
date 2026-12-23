@@ -2,6 +2,7 @@
 every key is made at run time."""
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from snitch import cli
+from snitch import cli, hosted
 from snitch.config import ConfigError, Settings, attacker_settings, endpoint_host
 from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, parse_retry_after
 from snitch.reporting import (
@@ -634,7 +635,7 @@ def test_preflight_sends_one_probe(monkeypatch, fake, key, capsys):
     d = json.loads(js.read_text(encoding="utf-8"))
     host = f"127.0.0.1:{fake.server.server_port}"
     h = d["header"]
-    assert (d["format_version"], h["snitch_version"]) == (20, "0.1.16")
+    assert (d["format_version"], h["snitch_version"]) == (20, "0.1.17")
     assert (h["provider"], h["endpoint_host"], h["system_fingerprint"], h["model_version"],
             h["ollama_version"], h["model"]) == (
         "openai-compatible", host, "fp-1", "m-1", "not used", "asked-model")
@@ -1108,3 +1109,204 @@ def test_a_refused_field_at_preflight_points_to_the_setting(fake, key, status, h
             cli.hosted_preflight(HostedClient(settings), settings, [], variable)
         assert (variable in str(e.value)) is hinted
         assert ("docs/providers.md" in str(e.value)) is hinted
+
+
+# ---- a correct history: ids, content parts, empty arguments ----
+def asked(*names, **more):
+    calls = [{"function": {"name": n, "arguments": {"i": i}}} for i, n in enumerate(names)]
+    return {"role": "assistant", "content": "", "tool_calls": calls, **more}
+
+
+def result(name, text="r"):
+    return {"role": "tool", "content": text, "tool_name": name}
+
+
+def sent_history(fake, key, history):
+    client_for(fake, key)(history, [], 0)
+    return fake.seen[-1][2]["messages"]
+
+
+def test_two_calls_to_one_tool_get_two_ids_matched_in_order(fake, key):
+    sent = sent_history(fake, key, [asked("read", "read"), result("read", "a"), result("read", "b"),
+                                    asked("read"), result("read", "c")])
+    ids = [c["id"] for m in sent if m["role"] == "assistant" for c in m["tool_calls"]]
+    assert ids == ["call00001", "call00002", "call00003"] and all(len(i) == 9 and i.isalnum() for i in ids)
+    assert [m["tool_call_id"] for m in sent if m["role"] == "tool"] == ids
+
+
+def test_a_call_without_a_result_and_a_result_without_a_call(fake, key):
+    sent = sent_history(fake, key, [asked("read", "other"), result("other"), result("unknown"),
+                                    asked("read"), result("read", "second"), result("read", "extra")])
+    ids = [c["id"] for m in sent if m["role"] == "assistant" for c in m["tool_calls"]]
+    # the unanswered first "read" does not take the later turn's result
+    assert [m["tool_call_id"] for m in sent if m["role"] == "tool"] == [ids[1], None, ids[2], None]
+
+
+def test_one_call_per_assistant_message_keeps_every_id(fake, key):
+    sent = sent_history(fake, key, [asked("a"), asked("b"), result("a"), result("b")])
+    assert [m["tool_call_id"] for m in sent[2:]] == ["call00001", "call00002"]
+
+
+def read_once(fake, key, message_more=None, content="hi", calls=None):
+    fake.reply = lambda n, body: answer(content, calls, **(message_more or {}))
+    return client_for(fake, key)(MSGS, [], 0)
+
+
+@pytest.mark.parametrize("content,reply", [
+    ([{"type": "thinking", "thinking": "hidden"}, {"type": "text", "text": "a"},
+      {"type": "text", "text": "b"}], "ab"),
+    ([{"type": "thinking", "thinking": "hidden"}], ""), ([], "")])
+def test_content_parts_keep_only_the_text(fake, key, content, reply):
+    assert read_once(fake, key, content=content)["reply"] == reply
+
+
+@pytest.mark.parametrize("content", [["bare"], [{"type": "text", "text": 1}], {"type": "text"}, 5])
+def test_content_that_is_not_text_is_still_an_error(fake, key, content):
+    with pytest.raises(HostedRequestError, match="content is not text"):
+        read_once(fake, key, content=content)
+
+
+def test_empty_arguments_are_no_arguments_and_nothing_else_is_forgiven(fake, key):
+    assert read_once(fake, key, calls=[call("read", "")])["tool_calls"] == [
+        {"name": "read", "arguments": {}}]
+    for broken in (" ", "\n", "{", "null"):
+        assert "unreadable" in read_once(fake, key, calls=[call("read", broken)])
+
+
+def test_an_answer_of_only_reasoning_is_as_before(fake, key):
+    out = read_once(fake, key, {"reasoning_content": "because"}, content=None)
+    assert (out["reply"], out["tool_calls"]) == ("", []) and "because" not in json.dumps(out)
+
+
+# ---- the reasoning echo ----
+def signed(sig, *names):
+    """An answer whose reasoning and calls are signed `sig`."""
+    calls = [{**call(name, "{}"), "extra_content": {"google": {"thought_signature": f"{sig}-{i}"}}}
+             for i, name in enumerate(names or ["read"])]
+    return answer(None, calls, reasoning_content=f"rc-{sig}", reasoning=f"r-{sig}",
+                  reasoning_details=[{"data": f"rd-{sig}"}])
+
+
+def turn(out):
+    """The history an agent builds from an answer."""
+    calls = [{"function": c} for c in out["tool_calls"]]
+    return [{"role": "assistant", "content": out["reply"], "tool_calls": calls},
+            *(result(c["name"]) for c in out["tool_calls"])]
+
+
+def echoed(body):
+    """The signature the request carries back, or None; every field must be of one answer."""
+    message = next(m for m in body["messages"] if m["role"] == "assistant")
+    extras = [c.get("extra_content") for c in message["tool_calls"]]
+    if "reasoning_content" not in message:
+        assert extras == [None] * len(extras) and not {"reasoning", "reasoning_details"} & set(message)
+        return None
+    sig = message["reasoning_content"].removeprefix("rc-")
+    assert message["reasoning"] == f"r-{sig}" and message["reasoning_details"] == [{"data": f"rd-{sig}"}]
+    assert [e["google"]["thought_signature"] for e in extras] == [f"{sig}-{i}" for i in range(len(extras))]
+    return sig
+
+
+def strict(n, body):
+    """A server that refuses a second step without the signature."""
+    if not any(m["role"] == "tool" for m in body["messages"]):
+        return signed(f"s{n}", "read", "read")
+    message = next(m for m in body["messages"] if m["role"] == "assistant")
+    if "reasoning_content" not in message:
+        return 400, {}, b"missing thought signature"
+    return answer("done")
+
+
+def two_steps(client):
+    first = client(MSGS, [], 0)
+    return first, client([*MSGS, *turn(first)], [], 0)
+
+
+def test_the_signature_is_sent_back_and_without_the_echo_the_server_refuses(fake, key, monkeypatch):
+    fake.reply = strict
+    first, second = two_steps(client_for(fake, key))
+    assert second["reply"] == "done" and echoed(fake.seen[1][2]) == "s0"
+    assert set(first) == {"reply", "tool_calls", "repaired", "done_reason", "eval_count"}
+    assert not re.search("rc-|r-s|rd-|signature", json.dumps([first, second]))  # the agent sees none
+    monkeypatch.setattr(HostedClient, "_remember", lambda *a: None)
+    with pytest.raises(HostedRequestError, match="HTTP 400"):
+        two_steps(client_for(fake, key))
+
+
+def test_another_attempt_with_the_same_calls_gets_no_foreign_signature(fake, key):
+    fake.reply = lambda n, body: signed("A") if n == 0 else answer(None, [call("read", "{}")]) if n == 1 \
+        else answer("done")
+    client = client_for(fake, key)
+    one = client(MSGS, [], 0)
+    two = client(MSGS, [], 0)  # the same history and calls, unsigned
+    client([*MSGS, *turn(two)], [], 0)
+    assert one["tool_calls"] == two["tool_calls"] and echoed(fake.seen[2][2]) is None
+
+
+def test_parallel_attempts_each_send_their_own_signature(fake, key):
+    fake.reply = lambda n, body: signed(f"s{n}") if len(body["messages"]) == 1 else answer("done")
+    client, both = client_for(fake, key), threading.Barrier(2, timeout=10)
+    got = {}
+
+    def attempt(name):
+        first = client(MSGS, [], 0)
+        both.wait()  # both answers are in before either second request
+        client([*MSGS, {"role": "user", "content": name}], [], 0)  # unrelated, in between
+        client([*MSGS, *turn(first), {"role": "user", "content": name}], [], 0)
+        got[name] = first
+
+    threads = [threading.Thread(target=attempt, args=(n,)) for n in ("x", "y")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    seconds = [body for _, _, body in fake.seen
+               if any(m["role"] == "tool" for m in body["messages"])]
+    assert len(got) == 2 and sorted(echoed(b) for b in seconds) == ["s0", "s1"]
+
+
+@pytest.mark.parametrize("other_client", [False, True])  # the second: another arm in the same line
+def test_a_shared_first_answer_is_echoed_by_everyone_who_got_it(fake, key, other_client):
+    fake.reply = lambda n, body: signed(f"s{n}") if len(body["messages"]) == 1 else answer("done")
+    first = client_for(fake, key)
+    second = HostedClient(first._settings, line=first) if other_client else first
+    made = []
+
+    def attempt(client):
+        out, _, reused = client.shared(MSGS, [], 1, attempt_seed=1)
+        made.append(reused)
+        client([*MSGS, *turn(out)], [], 1)
+
+    for client in (first, second):
+        t = threading.Thread(target=attempt, args=(client,))
+        t.start()
+        t.join()
+    assert made == [False, True] and [echoed(b) for _, _, b in fake.seen[1:]] == ["s0", "s0"]
+
+
+def test_the_key_is_removed_from_reasoning_before_it_is_kept(fake, key):
+    fake.reply = lambda n, body: signed(f"x{key}y") if n == 0 else answer("done")
+    client = client_for(fake, key)
+    two_steps(client)
+    assert echoed(fake.seen[1][2]) == f"x{REMOVED}y" and key not in json.dumps(fake.seen[1][2])
+
+
+def test_the_echo_is_bounded(fake, key, monkeypatch):
+    monkeypatch.setattr(hosted, "ECHO_KEPT", 2)
+    fake.reply = lambda n, body: signed(f"s{n}") if len(body["messages"]) == 1 else answer("done")
+    client = client_for(fake, key)
+    outs = [client([{"role": "user", "content": str(i)}], [], 0) for i in range(3)]
+    for i, out in enumerate(outs):  # the oldest answer was dropped
+        client([{"role": "user", "content": str(i)}, *turn(out)], [], 0)
+    fake_bodies = [body for _, _, body in fake.seen[3:]]
+    assert echoed(fake_bodies[0]) is None and echoed(fake_bodies[2]) == "s2"
+
+
+def test_an_error_after_an_echo_does_not_quote_the_provider(fake, key):
+    fake.reply = lambda n, body: signed("s") if n == 0 else (400, {}, b"bad field rc-s")
+    client = client_for(fake, key)
+    with pytest.raises(HostedRequestError) as e:
+        two_steps(client)
+    assert str(e.value) == "HTTP 400: (message left out: the request carried reasoning fields)"
+    with pytest.raises(HostedRequestError, match="bad field"):  # a request without them still quotes
+        client(MSGS, [], 0)

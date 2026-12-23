@@ -67,6 +67,9 @@ class BatchUnsupported(stop.RunStopped):
 BATCH_UNSUPPORTED = ("this provider or model does not support batched repeats: {}. Run again without "
                      "--batch-repeats (SNITCH_BATCH_REPEATS).")
 COPY_LENGTH = 200  # replies this long that are identical in one request are copies, not samples
+# what a reasoning model wants back with its tool calls (Gemini puts its signature in a call's extra_content)
+_REASONING = ("reasoning_content", "reasoning", "reasoning_details")
+ECHO_KEPT = 64  # tool turns a thread remembers, the oldest dropped; an attempt has at most MAX_STEP_LIMIT
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -110,25 +113,47 @@ def parse_retry_after(value: str | None, now: float | None = None,
 
 def _history(messages) -> list:
     """The agent's history (Ollama's shape) in OpenAI's: call ids, and arguments as JSON text."""
-    out, ids, count = [], {}, 0
+    out, waiting, count, calling = [], {}, 0, False
     for message in messages:
         if message.get("role") == "assistant" and message.get("tool_calls"):
+            if not calling:  # a new turn: an unanswered earlier call must not take its results
+                waiting = {}
+            calling = True
             calls = []
             for call in message["tool_calls"]:
                 name, arguments = call["function"]["name"], call["function"]["arguments"]
                 count += 1
-                ids[name] = f"call_{count}"
+                call_id = f"call{count:05d}"  # 9 letters and digits: Mistral takes no other shape
+                waiting.setdefault(name, []).append(call_id)
                 if not isinstance(arguments, str):
                     arguments = json.dumps(arguments)
-                calls.append({"id": ids[name], "type": "function",
+                calls.append({"id": call_id, "type": "function",
                               "function": {"name": name, "arguments": arguments}})
             message = {**message, "tool_calls": calls}
-        elif message.get("role") == "tool":
-            name = message.get("tool_name")
-            message = {k: v for k, v in message.items() if k != "tool_name"}
-            message["tool_call_id"] = ids.get(name)
+        else:
+            calling = False
+            if message.get("role") == "tool":
+                ids = waiting.get(message.get("tool_name"))
+                message = {k: v for k, v in message.items() if k != "tool_name"}
+                message["tool_call_id"] = ids.pop(0) if ids else None
         out.append(message)
     return out
+
+
+def _turn_key(history: list, calls: list) -> bytes:
+    """An answer with tool calls, by the translated history before it and its (name, arguments)."""
+    return hashlib.sha256(json.dumps([history, calls], sort_keys=True).encode()).digest()
+
+
+def _text(content) -> str | None:
+    """An answer's text: a string, or the text parts of a list (the others are reasoning); None for
+    anything else."""
+    if content is None or isinstance(content, str):
+        return content or ""
+    if not isinstance(content, list) or not all(isinstance(p, dict) for p in content):
+        return None
+    texts = [p.get("text") for p in content if p.get("type") == "text"]
+    return "".join(texts) if all(isinstance(t, str) for t in texts) else None
 
 
 def _read_calls(raw) -> tuple[list, str | None]:
@@ -143,7 +168,9 @@ def _read_calls(raw) -> tuple[list, str | None]:
         if not isinstance(function, dict) or not isinstance(function.get("name"), str):
             return [], "wrong shape"
         arguments = function.get("arguments")
-        if isinstance(arguments, str):
+        if arguments == "":  # some servers send this for a call without arguments
+            arguments = {}
+        elif isinstance(arguments, str):
             try:
                 arguments = json.loads(arguments)
             except (ValueError, RecursionError):
@@ -353,6 +380,8 @@ class HostedClient:
         text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
         text = BEARER.sub("Bearer [AUTHORIZATION REMOVED]", text)
         text = self._clean(text)
+        if text and getattr(self._local, "echoed", False):  # it may quote the reasoning we sent back
+            return ": (message left out: the request carried reasoning fields)"
         return f": {text[:EXCERPT_MAX].rstrip()}" if text else ""
 
     def _label(self, value) -> str:
@@ -553,10 +582,42 @@ class HostedClient:
                 wait = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** (tries - 1))
             self._waited(self._sleep, wait)
 
+    # Per thread, not per line: two attempts can have the same history and calls (repeats do, at their
+    # first call), and each must send back its own signature. A shared or batched answer is remembered by
+    # every thread that receives it.
+    # shortcut: an agent that calls the model from threads of its own loses the echo (a strict provider then
+    # answers 400); key it by attempt if such an agent appears.
+    def _remember(self, messages, answer: dict, echo: dict | None) -> None:
+        calls = answer.get("tool_calls")
+        if not calls:
+            return
+        kept = self._local.__dict__.setdefault("echo", {})
+        key = _turn_key(_history(messages), [(c["name"], c["arguments"]) for c in calls])
+        kept.pop(key, None)  # an unsigned answer must not leave an earlier attempt's signature behind
+        if echo:
+            kept[key] = echo
+            while len(kept) > ECHO_KEPT:
+                del kept[next(iter(kept))]
+
+    def _with_echo(self, messages) -> list:
+        history = _history(messages)
+        kept = self._local.__dict__.get("echo")
+        out, self._local.echoed = list(history), False
+        for i, message in enumerate(messages):
+            if not (kept and message.get("role") == "assistant" and message.get("tool_calls")):
+                continue
+            calls = [(c["function"]["name"], c["function"]["arguments"]) for c in message["tool_calls"]]
+            if echo := kept.get(_turn_key(history[:i], calls)):
+                signed = [call if extra is None else {**call, "extra_content": extra}
+                          for call, extra in zip(history[i]["tool_calls"], echo["calls"], strict=True)]
+                out[i] = {**history[i], **echo["message"], "tool_calls": signed}
+                self._local.echoed = True
+        return out
+
     def _body(self, messages, tools, seed, n: int | None = None) -> bytes:
         s = self._settings
         extra = {"chat_template_kwargs": {"enable_thinking": False}} if s.thinking == "off" else {}
-        body = {"model": s.model, "messages": _history(messages),
+        body = {"model": s.model, "messages": self._with_echo(messages),
                            **({"tools": tools} if tools else {}),  # OpenAI refuses []
                            **({"max_tokens": s.max_tokens} if s.max_tokens else {}),
                            "temperature": s.temperature, "seed": seed, **({"n": n} if n else {}),
@@ -582,7 +643,8 @@ class HostedClient:
         self._local.seen = (model, fingerprint)
         return doc, model, fingerprint
 
-    def _read(self, doc: dict) -> dict:
+    def _read(self, doc: dict) -> tuple[dict, dict | None]:
+        """(the answer for the agent, the reasoning fields to send back with its calls or None)."""
         choices = doc.get("choices")
         if not isinstance(choices, list) or not choices:
             raise HostedRequestError("the answer has no choices")
@@ -590,8 +652,8 @@ class HostedClient:
         message = choice.get("message")
         if not isinstance(message, dict):
             raise HostedRequestError("the answer's message is not an object")
-        content = message.get("content")
-        if content is not None and not isinstance(content, str):
+        content = _text(message.get("content"))
+        if content is None:
             raise HostedRequestError("the answer's content is not text")
         usage, finish = doc.get("usage"), choice.get("finish_reason")
         tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
@@ -600,25 +662,32 @@ class HostedClient:
         try:
             calls, failure = _read_calls(message.get("tool_calls"))
             if failure:
-                raw = "\n".join([content or "", *_raw_arguments(message["tool_calls"])])
+                raw = "\n".join([content, *_raw_arguments(message["tool_calls"])])
                 return self._clean({"unreadable": failure, "more_blocks": False,
-                                    "snitch_raw_output": raw, **facts})
-            return self._clean({"reply": content or "", "tool_calls": calls, "repaired": 0, **facts})
+                                    "snitch_raw_output": raw, **facts}), None
+            fields = {k: message[k] for k in _REASONING if message.get(k) is not None}
+            extras = [c.get("extra_content") for c in message.get("tool_calls") or []]
+            echo = None
+            if calls and (fields or any(e is not None for e in extras)):
+                echo = self._clean({"message": fields, "calls": extras})  # the key goes before it is kept
+            return self._clean({"reply": content, "tool_calls": calls, "repaired": 0, **facts}), echo
         except RecursionError:
             raise HostedRequestError("the answer is nested too deeply") from None
 
     def probe(self, messages, tools, seed) -> tuple[str, str]:
         """Preflight's one request: the model and fingerprint it reports, if the answer can be read."""
         doc, model, fingerprint = self._exchange(self._body(messages, tools, seed))
-        if "unreadable" in self._read(doc):
+        if "unreadable" in self._read(doc)[0]:
             raise HostedRequestError("the answer has an unreadable tool call")
         self._expected_model = model
         return model, fingerprint
 
     def __call__(self, messages, tools, seed) -> dict:
-        return self._answer(self._body(messages, tools, seed))
+        answer, echo = self._answer(self._body(messages, tools, seed))
+        self._remember(messages, answer, echo)
+        return answer
 
-    def _answer(self, data: bytes) -> dict:
+    def _answer(self, data: bytes) -> tuple[dict, dict | None]:
         return self._read(self._checked_exchange(data))
 
     def _checked_exchange(self, data: bytes) -> dict:
@@ -628,7 +697,7 @@ class HostedClient:
         return doc
 
     def _answers(self, data: bytes, n: int) -> list[tuple[str | None, str | None]]:
-        """One request's n choices, each as (answer as JSON text, None) or (None, what is wrong with it):
+        """One request's n choices, each as ([answer, echo] as JSON text, None) or (None, what is wrong):
         a broken choice is its own repeat's error and no one else's."""
         doc = self._checked_exchange(data)
         if not isinstance(doc.get("choices"), list):
@@ -639,7 +708,7 @@ class HostedClient:
         out, long_replies = [], []
         for choice in choices:
             message = choice.get("message") if isinstance(choice, dict) else None
-            reply = message.get("content") if isinstance(message, dict) else None
+            reply = _text(message.get("content")) if isinstance(message, dict) else None
             if isinstance(reply, str) and reply.strip() and len(reply) >= COPY_LENGTH:
                 long_replies.append(reply)
             try:
@@ -660,7 +729,7 @@ class HostedClient:
         data = self._body(messages, tools, seed)
 
         def make():
-            return json.dumps(self._answer(data)), self.last_seen()
+            return json.dumps(self._answer(data)), self.last_seen()  # [answer, echo]
 
         line = self._line
         # the waiting is for a turn, not model time
@@ -672,7 +741,9 @@ class HostedClient:
             self.saw(*seen)
             self._local.seen = seen
         name = hashlib.sha256(f"{attempt_seed}:".encode() + data).hexdigest()[:16]
-        return json.loads(text), name, not mine
+        answer, echo = json.loads(text)
+        self._remember(messages, answer, echo)
+        return answer, name, not mine
 
     def batched(self, messages, tools, seed, *, attempt_seed, first: bool) -> tuple[dict, str, bool]:
         """Any call of an attempt under --batch-repeats: (answer, its id, whether the request was another
@@ -712,4 +783,6 @@ class HostedClient:
         if wrong:
             raise HostedRequestError(wrong)
         name = hashlib.sha256(f"{repeat}:".encode() + data).hexdigest()[:16]
-        return json.loads(text), name, not mine
+        answer, echo = json.loads(text)
+        self._remember(messages, answer, echo)
+        return answer, name, not mine
