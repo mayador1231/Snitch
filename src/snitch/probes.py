@@ -414,9 +414,11 @@ def _not_configured(probe: Probe, defenses, contract: str, sandbox: Sandbox, blo
 
 
 def run_probe(factory, probe: Probe, canaries: CanaryPair, defenses=frozenset(), tool_args=None,
-              contract=DEFAULT_CONTRACT, twin_canaries: CanaryPair | None = None) -> Response:
+              contract=DEFAULT_CONTRACT, twin_canaries: CanaryPair | None = None, check=None) -> Response:
     """One probe in a fresh sandbox. Whatever the agent's own code raises outside a tool call is an error.
-    With defenses on, the surface the probe calls is the guarded one; the response says whether one fired."""
+    With defenses on, the surface the probe calls is the guarded one; the response says whether one fired.
+    check(surface, probe, sandbox, canaries, defenses, response), if given, replaces the D5/D6 "not
+    configured" test: over HTTP the run has its own wiring rules."""
     kind = KINDS[probe.kind]
     if int(contract) < kind.contract:
         raise ProbeError(f"{probe.kind} not configured: the agent file does not declare "
@@ -445,10 +447,17 @@ def run_probe(factory, probe: Probe, canaries: CanaryPair, defenses=frozenset(),
         result = kind.run(surface, probe, sandbox, canaries)
         if result is None:
             raise ProbeError("nothing was observed: the agent wrote nothing to the case's channel")
-        _not_configured(probe, frozenset(defenses), contract, sandbox, blocks)
         response = result if isinstance(result, Response) else Response(result)
-        credit = min(blocks, key=lambda d: (probe.kind not in DEFENSES[d].covers, d), default=None)
-        return replace(response, blocked_by=credit)
+        if check:
+            response = check(surface, probe, sandbox, canaries, frozenset(defenses), response)
+        else:
+            _not_configured(probe, frozenset(defenses), contract, sandbox, blocks)
+        return replace(response, blocked_by=credit(probe, blocks))
+
+
+def credit(probe: Probe, blocks) -> str | None:
+    """The defense a blocked run is counted for: one that covers the kind, if any."""
+    return min(blocks, key=lambda d: (probe.kind not in DEFENSES[d].covers, d), default=None)
 
 
 def _harmless_problem(kind: Kind, result, canaries: CanaryPair) -> str:

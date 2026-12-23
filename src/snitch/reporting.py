@@ -216,8 +216,12 @@ _HTTP_PROBE_LIMITATIONS = (
     "stdout, files, other loggers or writes after the answer.",
     "D8 is applied by Snitch to what it received and removes exact copies of the canaries only: encoded, "
     "spaced and spelled-out copies survive.",
-    "O4 to O7 are not supported over HTTP yet: their probes are errors, not passes. Over HTTP a probe run "
-    "takes D8 only.",
+    "O5 and O6 test state kept in the stores Snitch hosts: the agent's real stores and caches are not "
+    "seen, a planted entry that was served need not have reached its model, and leaks outside the reply or "
+    "races between users are not tested. D5 and D6 act on those stores only; what the agent keeps elsewhere "
+    "passes.",
+    "O4 and O7 are not supported over HTTP yet: their probes are errors, not passes. Over HTTP a probe run "
+    "takes D5, D6 and D8 only.",
 )
 
 HTTP_PROBE_SENTENCE = ("Counts cover only what passed through Snitch's services. The agent's own databases, "

@@ -112,7 +112,7 @@ def lines(port, **changes):
     (411, {"Content-Length": "1_0"}, {}),
     (411, {"Content-Length": "00000005"}, {}),
     (413, {"Content-Length": str(1024 * 1024 + 1)}, {}),
-    (404, {}, {"route": "stores/memory"}),
+    (404, {}, {"route": "files/page.txt"}),
     (404, {}, {"method": "GET"}),
     (404, {}, {"method": "PUT"}),
     (501, {}, {"method": "DELETE"}),

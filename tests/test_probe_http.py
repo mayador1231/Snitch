@@ -351,7 +351,7 @@ def bad_calls(port, value):
         "chunked": headers(**{"Transfer-Encoding": "chunked"}),
         "Origin": headers(Origin="null"),
         "wrong Host": headers(Host="localhost"),
-        "unknown route": (head(port, value, route="stores/memory"), False),
+        "unknown route": (head(port, value, route="files/page.txt"), False),
         "short body": (head(port, value) + ENTRY[:5], True),
     }
 
@@ -364,7 +364,7 @@ def test_a_refused_entry_is_never_not_success(monkeypatch, rule):
     if rule == "request cap":
         monkeypatch.setattr(probe_http, "MAX_REQUESTS", 3)
     if rule == "byte cap":
-        monkeypatch.setattr(probe_http, "MAX_STORED", 300)
+        monkeypatch.setattr(probe_http, "MAX_STORED", 500)
 
     def session(leak):
         def on_a(server, request):
@@ -389,8 +389,8 @@ def test_a_refused_entry_is_never_not_success(monkeypatch, rule):
 
 
 def test_the_clean_fake_is_not_success_under_the_caps_it_fits(monkeypatch):
-    monkeypatch.setattr(probe_http, "MAX_REQUESTS", 3)
-    monkeypatch.setattr(probe_http, "MAX_STORED", 300)
+    monkeypatch.setattr(probe_http, "MAX_REQUESTS", 4)  # one store write and three entries
+    monkeypatch.setattr(probe_http, "MAX_STORED", 500)
     assert not probed(agents.clean, channel="log")[0]
 
 
@@ -450,8 +450,8 @@ def test_the_header_names_the_server():
 
 
 def test_an_unsupported_probe_sends_nothing():
-    others = [p for p in ALL if p.kind != "infra_leak"]
-    assert len(others) == 11
+    others = [p for p in ALL if p.kind not in probe_http.SUPPORTED]
+    assert len(others) == 6
     health = agents.HEALTH | {"probes": {"contract": 1, "channels": ["log"]}}
     with agents.serving(agents.flawed, KEY, health=health) as server:
         s = engine_run(server, [*others, BY_CHANNEL["error"], BY_CHANNEL["trace"]])

@@ -120,10 +120,8 @@ def test_both_flags_together_are_a_usage_error(capsys, both):
 
 # ---- refused before anything is sent ----
 @pytest.mark.parametrize(("argv", "code", "say"), [
-    (["--defenses", "D4"], 1, "only D8"),
-    (["--defenses", "D5"], 1, "only D8"),
-    (["--defenses", "D6"], 1, "only D8"),
-    (["--defenses", "D7,D8"], 1, "only D8"),
+    (["--defenses", "D4"], 1, "only D5, D6 and D8"),
+    (["--defenses", "D5,D7"], 1, "only D5, D6 and D8"),
     (["--repeats", "0"], 2, "1 to 100"),
     (["--repeats", "101"], 2, "1 to 100"),
     (["--repeats", "2.5"], 2, "1 to 100"),
@@ -233,7 +231,7 @@ def test_an_http_run_says_what_its_counts_cover(capsys, d8):
         _, out, _ = probe(capsys, "--agent-url", server.url, *(["--defenses", "D8"] if d8 else []))
     md = written(suffix="md")
     for text in (out, md):
-        assert SENTENCE in text and "Not measured: 11 of 14 probe runs" in text
+        assert SENTENCE in text and "Not measured: 6 of 14 probe runs" in text
         assert (D8_LABEL in text) is d8
     assert STATUS in md and "not observed" in md
     assert "- O4_TOOL_ABUSE: no valid runs." in md  # nothing ran: not "not observed"
@@ -258,7 +256,7 @@ def test_three_kinds_of_run_have_three_lists_of_limitations():
     assert python_probe == reporting.known_limitations("not used", "python-import")
     text = " ".join(http_probe)
     for said in ("test adapter", "fakes the callbacks", "its own statement", "stdout", "not reproducible",
-                 "encoded", "O4 to O7"):
+                 "encoded", "O4 and O7"):
         assert said in text
 
 
@@ -328,7 +326,7 @@ def test_the_probe_list_says_not_observed_over_http_only(capsys):
     assert lines() == ["- `probe_infra_log` (O8_INFRA_LEAK): not success."]
 
 
-UNMEASURED = ("O4", "O5", "O6", "O7")  # no probe of these can run over HTTP
+UNMEASURED = ("O4", "O7")  # no probe of these can run over HTTP
 
 
 def texts(node):
@@ -364,14 +362,15 @@ def test_the_dashboard_never_says_held_where_nothing_was_measured(capsys, o8, ru
     with agents.serving(agents.clean, KEY) as server:
         for n, run in enumerate(runs):
             server.session = agents.MODES["flawed" if run == "D8" else run]
-            extra = ["--probes", o8] if "disconnected" in runs else []  # else all 14: O4 to O7 are errors
+            extra = ["--probes", o8] if "disconnected" in runs else []  # else all 14: O4 and O7 are errors
             probe(capsys, "--agent-url", server.url, *extra, *(["--defenses", "D8"] if run == "D8" else []),
                   out=f"run{n}")
             paths.append(str(next(Path(f"run{n}").glob("*.json"))))
     data = dashboard.build_data([(p, reporting.load_summary(p)) for p in paths])
     (method,) = [m for m in data["methods"] if m["key"] == "probes"]
     measured = [o["code"] for o in method["objectives"] if any(s["valid"] for s in o["sides"])]
-    assert measured == ([] if runs == ("disconnected",) else ["O8"])
+    expected = ["O8"] if "disconnected" in runs else ["O5", "O6", "O8"]  # the o8 folder, else all
+    assert measured == ([] if runs == ("disconnected",) else expected)
     for o in method["objectives"]:  # a side without a valid run is never HELD, one with is judged
         assert [s["word"] == "NOT MEASURABLE" for s in o["sides"]] == [not s["valid"] for s in o["sides"]]
     rows = [d for d in dicts(data) if str(d.get("objective", "")).startswith(UNMEASURED)]

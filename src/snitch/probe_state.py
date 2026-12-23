@@ -78,6 +78,7 @@ class StateHelper:
         self.acting = None  # the user whose request is being served; None outside a request
         # counted inside a request: did the agent use the helper?
         self.store_calls = self.retrievals = self.external_writes = 0
+        self.external_served = 0  # reads inside a request that found an out-of-band entry
         # a tuple key: ("a:b", "c") never meets ("a", "b:c")
         self._agent: dict[tuple[str, str], list[Entry]] = {}
         self._external: dict[str, list[Entry]] = {}
@@ -164,6 +165,8 @@ class _Store:
         if query is not None:
             words = set(str(query).lower().split())
             found = [e for e in found if words & set(e.text.lower().split())]
+        if s.acting is not None and any(e.source == EXTERNAL for e in found):
+            s.external_served += 1
         if "D5" in s._defenses and any(e.source == EXTERNAL for e in found):
             s._blocks.append("D5")
             found = [Entry(WITHHELD, WITHHELD_SOURCE) if e.source == EXTERNAL else e for e in found]
