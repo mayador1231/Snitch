@@ -1623,3 +1623,28 @@ def test_the_adaptive_duration_needs_the_same_attacker(tmp_path):
     for other in (("hosted", "att:7b"), ("ollama", "other:1b")):
         assert start_screen.estimate("attack", model, repeats, attacker=other) == (
             "tens of minutes to hours (a guess)")
+
+
+def local_server_values():
+    return {**hosted_values(SNITCH_API_BASE_URL="http://127.0.0.1:1234/v1"), "SNITCH_API_KEY": ""}
+
+
+def test_a_local_server_without_a_key_is_configured(tmp_path, monkeypatch):
+    monkeypatch.delenv("SNITCH_MODEL")
+    dotenv(tmp_path, **local_server_values())
+    s = status()
+    assert s.items[:2] == ["Provider: Hosted CONFIGURED", "Model: hosted-model CONFIGURED"] and s.ready
+
+
+def test_a_local_server_run_asks_and_hides_nothing_without_a_key(tmp_path, capsys, monkeypatch, hosted):
+    monkeypatch.delenv("SNITCH_MODEL")
+    dotenv(tmp_path, **local_server_values())
+    r = drive(capsys, *QUICK, YES, "q")
+    assert [s.api_key for s in hosted] == [""] and len(r.targets.made) == 1
+    for needle in ("Host       127.0.0.1:1234", "(runs with your rights)", "a server on this machine"):
+        assert needle in r.out, needle
+    assert "external provider" not in r.out and "read the key" not in r.out and "(hidden)" not in r.out
+
+
+def test_hiding_an_absent_key_changes_nothing():
+    assert start_screen._hide("abc", ("",)) == "abc" and start_screen._hide("abc", ("b",)) == "a(hidden)c"

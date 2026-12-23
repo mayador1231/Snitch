@@ -770,7 +770,7 @@ def test_a_hosted_target_with_a_local_attacker_asks_and_its_cap_ends_the_chains(
     host = target.url.split("/")[2]
     assert f"Target model {MODEL} at {host}" in out and "in Ollama on this machine" in out
     assert f"Limit: {cap} hosted requests per run." in out
-    assert "also sent to the provider" not in out
+    assert "also sent" not in out
     if cap == 8:
         assert len(target.seen) == 8 and len(server.requests) < 15
         assert saved_report().hosted["cap_reached"]

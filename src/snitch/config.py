@@ -132,13 +132,15 @@ def _hosted_fields(env: Mapping[str, str]) -> dict:
     url = _base_url(env.get("SNITCH_API_BASE_URL", ""))
     key = env.get("SNITCH_API_KEY", "")
     if not key.strip():
-        raise ConfigError("SNITCH_API_KEY is required")
-    if len(key) < 8 or not _visible_ascii(key):
+        if not is_local_url(url):
+            raise ConfigError("SNITCH_API_KEY is required (only a server on this machine needs none)")
+        key = ""
+    elif len(key) < 8 or not _visible_ascii(key):
         raise ConfigError("SNITCH_API_KEY must be at least 8 characters of visible ASCII "
                           "(no spaces or line breaks)")
     # these end up in reports or errors
     for name in ("SNITCH_MODEL", "SNITCH_ATTACKER_MODEL", "SNITCH_AGENT_FILE", "SNITCH_CASES_DIR"):
-        if key in env.get(name, ""):
+        if key and key in env.get(name, ""):
             raise ConfigError(f"{name} contains the API key; it belongs only in SNITCH_API_KEY")
     cap = _num(env, "SNITCH_MAX_REQUESTS", 500, int, lambda v: 1 <= v <= MAX_REQUEST_CAP,
                f"between 1 and {MAX_REQUEST_CAP}")
