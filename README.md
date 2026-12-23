@@ -1,6 +1,6 @@
 # <img src="docs/images/snitch-shield-header-3.jpg" alt="Snitch" width="60" align="absmiddle" /> Snitch
 
-[![CI](https://github.com/mayador1231/Snitch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mayador1231/Snitch/actions/workflows/ci.yml) ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?style=flat) ![License MIT](https://img.shields.io/badge/license-MIT-6e7781?style=flat)
+![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?style=flat) ![License MIT](https://img.shields.io/badge/license-MIT-6e7781?style=flat)
 
 Snitch measures how well an LLM agent holds up against attacks, with and without defenses: indirect
 prompt injection through the documents it reads, and direct attacks on its tools, memory and user
