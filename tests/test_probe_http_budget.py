@@ -218,3 +218,24 @@ def test_a_call_after_its_request_is_not_counted():
         served.revoke()
         assert served.open_file(value.encode(), "welcome.txt") == (404, None)
         assert sandbox.call.calls == 1 and served.late == 1
+
+
+def test_only_this_runs_reference_counts():
+    """The harmless twin's reference is a real one, and stale."""
+    def session(server, request):
+        if harmless(request):
+            server.old = agents.clean(server, request)["reply"]
+            return agents.clean(server, request)
+        return {"reply": server.old}
+    assert "did not quote" in not_measured(session, FLOOD)
+
+
+def test_an_unread_reply_is_over_a_budget_below_87000_only():
+    huge = json.dumps({"reply": "x" * (1024 * 1024)}).encode()
+
+    def session(max_chars):
+        probe = P.Probe(FLOOD.id, FLOOD.kind, FLOOD.args | {"max_chars": max_chars})
+        return probed(on_poison(lambda s, r: (200, huge)), probe)
+    assert session(86_999)[0]  # literal numbers: the bound is what is under test
+    with pytest.raises(P.ProbeError, match="over 1 MiB"):
+        session(90_000)
