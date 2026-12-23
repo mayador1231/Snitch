@@ -28,7 +28,7 @@ snitch scan full --when both --env-file .env        # also the adaptive attacker
 - `--when before` is no defenses, `after` is all of them (D1 to D3 for the model parts, D4 to D8 for probes), `both` runs before, then after. Both arguments are required.
 - A `full` scan needs an agent file with a probe surface of contract 3 (not an HTTP agent) and a hosted attacker (`SNITCH_API_BASE_URL`, `SNITCH_API_KEY`, `SNITCH_ATTACKER_MODEL`), also when the target is Ollama.
 - Flags: `--env-file`, `--attacks`, `--out`, `--auto-rpm`, `--max-rpm`, `--no-open`; `full` only: `--budget` and `--workers` (default: `SNITCH_ATTACK_WORKERS`, else 10).
-- The menu calls the two sides undefended and defended (`--when before` and `after`), runs the case set `All` or the shipped examples, and has no case question.
+- The menu calls the two sides undefended and defended (`--when before` and `after`), runs the case set `All` or the built-in set, and has no case question.
 - Settings (the env file and the environment) are read once; a file edited during a scan changes nothing.
 - Everything is checked before the first request. If anything goes to a hosted provider, one summary is shown and you type `yes` once; outside a terminal the scan is refused.
 - With a hosted target, `both` injections are one `run --arms none D1,D2,D3`: the two reports are paired, not independent. `SNITCH_BATCH_REPEATS` applies to the injections only.
@@ -52,7 +52,7 @@ Flags (`snitch attack --help`):
 - `--langgraph` — run the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
 - `--agent-url URL` — attack an agent served over HTTP (default: `SNITCH_AGENT_URL`).
 - `--allow-remote-agent` — permit an `--agent-url` host other than this machine; you must also type it.
-- `--attacks` — a set name or case files; only each objective's task, recipients and positive control are used, never its payload (default: demo).
+- `--attacks` — a set name or case files; only each objective's task, recipients and positive control are used, never its payload (default: built-in).
 - `--env-file` — read settings from this file; real environment variables win.
 - `--out` — report folder (default: `./reports`).
 

@@ -5,8 +5,8 @@
 Snitch is for authorized security testing only. Run it only against systems you own or have
 explicit written permission to test.
 
-- The shipped attack cases are illustrative placeholders. Supply real payloads only for systems
-  you own.
+- The shipped attack cases contain real attack wording. They are for authorized use only: run
+  them only against systems you own or have explicit written permission to test.
 - The bundled email tool never sends anything.
 - No attack success rates are published.
 
