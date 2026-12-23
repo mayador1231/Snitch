@@ -67,6 +67,8 @@ None of these was tested live. The base URLs were read on the linked pages on 20
 | [Azure OpenAI](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/api-version-lifecycle) | `https://YOUR-RESOURCE-NAME.openai.azure.com/openai/v1/` | As for OpenAI (unverified) | `SNITCH_MODEL` is the deployment name. A content filter can answer 400, which counts as an error, not as a failed attack | not tested live |
 | [AWS Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html) | `https://bedrock-runtime.<region>.amazonaws.com/openai/v1` | - | Needs a Bedrock API key (no SigV4). Only models with Chat Completions | not tested live |
 
+Reasoning fields that an answer carries (`reasoning_content`, `reasoning`, `reasoning_details`, a tool call's `extra_content`) are sent back with its tool calls, and there is no switch. A provider that returns such a field but refuses it in a request fails every attempt that uses a tool (HTTP 400); preflight does not show it. An agent that asks the model twice from the same history gets the latest answer's fields.
+
 ## `SNITCH_API_EXTRA`
 
 A JSON object merged into the body of every request, at the top level: a field with a value is added or replaced, a field with `null` is removed. `SNITCH_API_EXTRA` is for the target and `SNITCH_ATTACKER_API_EXTRA` for a hosted attacker; neither is used for the other. Both are ignored with Ollama and with an HTTP agent.

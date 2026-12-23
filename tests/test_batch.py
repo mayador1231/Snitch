@@ -382,6 +382,7 @@ def test_each_repeat_echoes_the_signature_of_its_own_choice(fake, key):
     fake.reply = reply
     client = batching(fake, key)
     for repeat in (0, 1):
+        client.bind_echo({})  # one attempt's
         out = ask(client, repeat)[0]
         history = [*MSGS, {"role": "assistant", "content": "", "tool_calls": [
             {"function": c} for c in out["tool_calls"]]},

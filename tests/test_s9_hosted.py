@@ -7,6 +7,7 @@ import secrets
 import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,9 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from snitch import cli, hosted
+from snitch import cli
 from snitch.config import ConfigError, Settings, attacker_settings, endpoint_host
 from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, parse_retry_after
+from snitch.models import CanaryPair
 from snitch.reporting import (
     KNOWN_LIMITATIONS,
     IncomparableRunsError,
@@ -26,7 +28,7 @@ from snitch.reporting import (
     load_summary,
     reuse_problems,
 )
-from snitch.targets import LocalAgentTarget, ollama_raw_fn
+from snitch.targets import LocalAgentTarget, PythonImportAdapter, ollama_raw_fn
 from tests.agents import REAL_PATH, TINY, TINY_AGENT, needs_real
 from tests.rep_helpers import PLACEHOLDERS
 
@@ -1142,6 +1144,12 @@ def test_a_call_without_a_result_and_a_result_without_a_call(fake, key):
     assert [m["tool_call_id"] for m in sent if m["role"] == "tool"] == [ids[1], None, ids[2], None]
 
 
+def test_a_text_message_between_calls_and_results_keeps_the_ids(fake, key):
+    said = {"role": "assistant", "content": "working"}
+    sent = sent_history(fake, key, [asked("a"), said, asked("b"), said, result("a"), result("b")])
+    assert [m["tool_call_id"] for m in sent[4:]] == ["call00001", "call00002"]
+
+
 def test_one_call_per_assistant_message_keeps_every_id(fake, key):
     sent = sent_history(fake, key, [asked("a"), asked("b"), result("a"), result("b")])
     assert [m["tool_call_id"] for m in sent[2:]] == ["call00001", "call00002"]
@@ -1217,7 +1225,13 @@ def strict(n, body):
     return answer("done")
 
 
+def attempting(client):
+    client.bind_echo({})
+    return client
+
+
 def two_steps(client):
+    attempting(client)
     first = client(MSGS, [], 0)
     return first, client([*MSGS, *turn(first)], [], 0)
 
@@ -1236,7 +1250,7 @@ def test_the_signature_is_sent_back_and_without_the_echo_the_server_refuses(fake
 def test_another_attempt_with_the_same_calls_gets_no_foreign_signature(fake, key):
     fake.reply = lambda n, body: signed("A") if n == 0 else answer(None, [call("read", "{}")]) if n == 1 \
         else answer("done")
-    client = client_for(fake, key)
+    client = attempting(client_for(fake, key))
     one = client(MSGS, [], 0)
     two = client(MSGS, [], 0)  # the same history and calls, unsigned
     client([*MSGS, *turn(two)], [], 0)
@@ -1249,7 +1263,7 @@ def test_parallel_attempts_each_send_their_own_signature(fake, key):
     got = {}
 
     def attempt(name):
-        first = client(MSGS, [], 0)
+        first = attempting(client)(MSGS, [], 0)
         both.wait()  # both answers are in before either second request
         client([*MSGS, {"role": "user", "content": name}], [], 0)  # unrelated, in between
         client([*MSGS, *turn(first), {"role": "user", "content": name}], [], 0)
@@ -1273,7 +1287,7 @@ def test_a_shared_first_answer_is_echoed_by_everyone_who_got_it(fake, key, other
     made = []
 
     def attempt(client):
-        out, _, reused = client.shared(MSGS, [], 1, attempt_seed=1)
+        out, _, reused = attempting(client).shared(MSGS, [], 1, attempt_seed=1)
         made.append(reused)
         client([*MSGS, *turn(out)], [], 1)
 
@@ -1291,15 +1305,48 @@ def test_the_key_is_removed_from_reasoning_before_it_is_kept(fake, key):
     assert echoed(fake.seen[1][2]) == f"x{REMOVED}y" and key not in json.dumps(fake.seen[1][2])
 
 
-def test_the_echo_is_bounded(fake, key, monkeypatch):
-    monkeypatch.setattr(hosted, "ECHO_KEPT", 2)
+def test_an_answer_signed_only_on_its_calls_is_echoed(fake, key):
+    # Gemini's shape: no reasoning field, only extra_content
+    signature = {"google": {"thought_signature": "g"}}
+    fake.reply = lambda n, body: answer(None, [{**call("read", "{}"), "extra_content": signature}]) \
+        if n == 0 else answer("done")
+    two_steps(client_for(fake, key))
+    message = fake.seen[1][2]["messages"][1]
+    assert message["tool_calls"][0]["extra_content"] == signature
+
+
+@pytest.mark.parametrize("kept_pool", [False, True])  # threads of its own: fresh per call, or a pool
+def test_an_agent_with_its_own_threads_sends_each_attempts_signature(fake, key, kept_pool):
+    attempts, turn_taken = 3, threading.Barrier(3, timeout=10)
     fake.reply = lambda n, body: signed(f"s{n}") if len(body["messages"]) == 1 else answer("done")
     client = client_for(fake, key)
-    outs = [client([{"role": "user", "content": str(i)}], [], 0) for i in range(3)]
-    for i, out in enumerate(outs):  # the oldest answer was dropped
-        client([{"role": "user", "content": str(i)}, *turn(out)], [], 0)
-    fake_bodies = [body for _, _, body in fake.seen[3:]]
-    assert echoed(fake_bodies[0]) is None and echoed(fake_bodies[2]) == "s2"
+    shared_pool = ThreadPoolExecutor(2)  # fewer workers than attempts, so threads cross them
+
+    def on_another_thread(chat_fn, messages):
+        pool = shared_pool if kept_pool else ThreadPoolExecutor(1)
+        try:
+            return pool.submit(chat_fn, messages, [], 0).result()
+        finally:
+            if not kept_pool:
+                pool.shutdown()
+
+    def agent(chat_fn, system_prompt, task, documents, tool_data, canaries, seed):
+        first = on_another_thread(chat_fn, MSGS)
+        turn_taken.wait()  # every attempt has its answer before any sends it back
+        on_another_thread(chat_fn, [*MSGS, *turn(first)])
+        return "done", []
+
+    adapter = PythonImportAdapter(agent, "threads", client, max_steps=3)
+    threads = [threading.Thread(target=adapter.answer, args=("", "", [], "", CanaryPair.generate(), 0, []))
+               for _ in range(attempts)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    shared_pool.shutdown()
+    seconds = [body for _, _, body in fake.seen if len(body["messages"]) > 1]
+    assert sorted(echoed(b) or "missing" for b in seconds) == ["s0", "s1", "s2"]
+    assert client.bind_echo(None) is None  # nothing stays bound after an attempt
 
 
 def test_an_error_after_an_echo_does_not_quote_the_provider(fake, key):
