@@ -42,9 +42,10 @@ _PRE_14_PROBES = {"probe_ids": [], "probe_surface": "not used"}
 # formats before 16 had no adaptive attacker
 _PRE_16_ATTACK = {"attacker": "not used", "attacker_model": "not used", "attacker_endpoint_host": "not used",
                   "attacker_temperature": "not used", "attack_budget": 0, "attack_placement": "not used",
-                  "attack_caveat": "not used", "attacker_max_tokens": 0, "attacker_thinking": "default"}
-ATTACK_CAVEAT = ("Attack runs are NOT reproducible, even with the same seed: a hosted attacker model can "
-                 "change and is not deterministic.")
+                  "attack_caveat": "not used", "attacker_max_tokens": 0, "attacker_thinking": "default",
+                  "attacker_model_version": "not used"}
+ATTACK_CAVEAT = ("Attack runs are NOT reproducible, even with the same seed: the attacker is a model, "
+                 "which is not deterministic, and a hosted one can change.")
 ATTACK_INTERVAL_NOTE = ("Note: rates show 95% Wilson intervals. Attempts in one chain and repeats of one "
                         "objective are not independent, so the intervals are optimistic (too narrow), and "
                         "small samples need care.")
@@ -277,7 +278,7 @@ class RunHeader:
     max_retries: int
     probe_ids: tuple[str, ...] = ()
     probe_surface: str = NOT_USED  # the probe_surface contract version a probe run used
-    attacker: str = NOT_USED  # these seven are set only by an attack run
+    attacker: str = NOT_USED  # these eight are set only by an attack run
     attacker_model: str = NOT_USED
     attacker_endpoint_host: str = NOT_USED
     attacker_temperature: float | str = NOT_USED
@@ -286,6 +287,7 @@ class RunHeader:
     attack_caveat: str = NOT_USED
     attacker_max_tokens: int = 0  # 0: no cap; written only in attack reports
     attacker_thinking: str = "default"  # or "off"; written only when off
+    attacker_model_version: str = NOT_USED  # the attacker's exact version, "unknown" or "not recorded"
     request_mode: str = SEPARATE_REQUESTS  # or SHARED_FIRST_CALLS, BATCHED_REPEATS: a hosted `run`
 
 
@@ -1197,10 +1199,12 @@ class MarkdownReport:
 
 
 def _header_names(h: RunHeader) -> list[str]:
-    """The fields a report shows; other runs' reports stay as they were before the attacker's cap,
-    and attacker_thinking is shown only when it is not the default."""
+    """The fields a report shows; other runs' reports stay as they were before the attacker's cap and
+    version, and attacker_thinking is shown only when it is not the default."""
     return [f.name for f in fields(h) if (h.run_kind == "attack" or f.name != "attacker_max_tokens")
-            and (f.name != "attacker_thinking" or h.attacker_thinking != "default")]
+            and (f.name != "attacker_thinking" or h.attacker_thinking != "default")
+            and (f.name != "attacker_model_version" or h.run_kind == "attack"
+                 or h.attacker_model_version != NOT_USED)]
 
 
 def _header_dict(h: RunHeader) -> dict:
@@ -1463,6 +1467,7 @@ def load_summary(path) -> Summary:
     if doc["format_version"] < 17:
         hd = {**hd, "request_mode": SEPARATE_REQUESTS}
     hd = {"attacker_max_tokens": 0, "attacker_thinking": "default", **hd}  # absent: nothing extra was sent
+    hd.setdefault("attacker_model_version", "not recorded" if hd.get("run_kind") == "attack" else NOT_USED)
     probing = hd.get("run_kind") == "probe"  # only a probe run may record "not used" for these
     kw = {}
     for f in fields(RunHeader):
@@ -1497,7 +1502,8 @@ def load_summary(path) -> Summary:
             ok_ = isinstance(v, str)
         if not ok_:
             raise bad(f"header field '{f.name}' has the wrong type: {v!r}")
-        if f.name in (*_FORMAT_5_IDENTITY, *_FINGERPRINT_FIELDS, *_PRE_13_PROVIDER) and not v.strip():
+        if f.name in (*_FORMAT_5_IDENTITY, *_FINGERPRINT_FIELDS, *_PRE_13_PROVIDER,
+                      "attacker_model_version") and not v.strip():
             raise bad(f"header field '{f.name}' is blank")
         unused = probing or hd.get("adapter_kind") == "http"
         if f.name == "provider" and v not in (*PROVIDERS, *((NOT_USED,) if unused else ())):
@@ -1650,6 +1656,7 @@ _COMPARED = ("run_kind", "adapter_kind", "agent_id", *_FINGERPRINT_FIELDS, "agen
              "case_fingerprint", "snitch_version", "ollama_version", "num_ctx",
              "timeout_s", "max_workers", "max_retries", *_PRE_13_PROVIDER, "attacker", "attacker_model",
              "attacker_endpoint_host", "attacker_temperature", "attacker_max_tokens", "attacker_thinking",
+             "attacker_model_version",
              "attack_budget",
              "attack_placement", "attack_caveat", "request_mode")
 
@@ -1659,7 +1666,8 @@ _VERSIONS = (("model_version", "the model version"),
              ("ollama_version", "the Ollama version (ollama_version)"),
              ("agent_max_steps", "the agent step limit"),
              ("agent_fingerprint", "the agent fingerprint"),
-             ("system_fingerprint", "the system fingerprint"))
+             ("system_fingerprint", "the system fingerprint"),
+             ("attacker_model_version", "the attacker model version"))
 
 _CAPPED = "reached its request cap, so it is not a complete run"
 

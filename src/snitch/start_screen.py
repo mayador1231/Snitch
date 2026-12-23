@@ -18,13 +18,13 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from snitch import __version__, case_sets, cli, stop
 from snitch import run_screen as views
 from snitch.attacker import DEFAULT_BUDGET
 from snitch.attacks import CaseFileError, load_benign_tasks
-from snitch.config import ConfigError, Settings, _loopback, endpoint_host, parse_agent_url
+from snitch.config import ConfigError, Settings, endpoint_host, parse_agent_url
+from snitch.config import is_local_url as _is_local
 from snitch.engine import _smoke_cases, planned_attempts
 from snitch.http_agent import AgentRequestError, HttpAdapter
 from snitch.reporting import (
@@ -918,17 +918,6 @@ def resolve(session: Session, environ: dict) -> Plan:
                "Nothing was created; cd to your project folder.")
     return Plan(path, word, merged, settings, problem, overrides, refusal, keys, missing, outside,
                 agent_key)
-
-
-def _is_local(url: str) -> bool:
-    """An address on this machine. Anything that could be read two ways does not count."""
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname
-    except ValueError:
-        return False
-    return (parts.scheme in ("http", "https") and bool(host) and not set("@%\\") & set(parts.netloc)
-            and _loopback(host))
 
 
 def _installed(url: str, fetch) -> list | None:

@@ -16,6 +16,7 @@ import threading
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from contextlib import suppress
@@ -27,7 +28,14 @@ from pathlib import Path
 from snitch import __version__, case_sets, stop, targets
 from snitch.attacker import DEFAULT_BUDGET, MAX_BUDGET, AdaptiveRun, HostedAttacker, plain_loop, templates
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
-from snitch.config import ConfigError, Settings, attacker_settings, endpoint_host, parse_agent_url
+from snitch.config import (
+    ConfigError,
+    Settings,
+    attacker_settings,
+    endpoint_host,
+    is_local_url,
+    parse_agent_url,
+)
 from snitch.detectors import default_detectors
 from snitch.engine import (
     MAX_CONSECUTIVE_REJECTIONS,
@@ -153,9 +161,8 @@ def _shown_url(url: str) -> str:
     return re.split(r"[?#]", url)[0].rstrip("/")
 
 
-def preflight(settings: Settings, tools: list, fetch=_fetch) -> tuple[str, str]:
-    """Check that Ollama can run the model with tools in raw mode. Returns the model's digest (its
-    exact version) and Ollama's version ("unknown" if it cannot be read)."""
+def _ollama_entry(settings: Settings, fetch) -> tuple[dict, str]:
+    """(the model's entry in Ollama's list, its digest)."""
     base = settings.ollama_url.rstrip("/")
     try:
         data = json.loads(fetch(base + "/api/tags", PREFLIGHT_TIMEOUT_S))
@@ -169,6 +176,15 @@ def preflight(settings: Settings, tools: list, fetch=_fetch) -> tuple[str, str]:
     digest = entry.get("digest")
     if not isinstance(digest, str) or not digest.strip():
         raise CliError(f"Ollama reports no digest for model '{tag}', so its exact version is unknown.")
+    return entry, digest
+
+
+def preflight(settings: Settings, tools: list, fetch=_fetch) -> tuple[str, str]:
+    """Check that Ollama can run the model with tools in raw mode. Returns the model's digest (its
+    exact version) and Ollama's version ("unknown" if it cannot be read)."""
+    base = settings.ollama_url.rstrip("/")
+    tag = settings.model
+    entry, digest = _ollama_entry(settings, fetch)
     capabilities = entry.get("capabilities")
     if not isinstance(capabilities, list) or "tools" not in capabilities:
         raise CliError(f"Model '{tag}' does not report the 'tools' capability, so tool misuse could "
@@ -261,6 +277,63 @@ def _json_or_none(line: str):
 
 def _full_name(tag: str) -> str:
     return tag if ":" in tag else tag + ":latest"
+
+
+# ---- the Ollama attacker ----
+MIN_LOCAL_BYTES = 50_000_000  # a model on this disk is far larger; a cloud entry should be only a stub
+
+
+def attacker_away(attacker: Settings, fetch) -> str:
+    """"" when the Ollama attacker is confirmed to run on this machine, else why it is not. An address
+    elsewhere is said without any request."""
+    if not is_local_url(attacker.ollama_url):
+        return f"Ollama at {endpoint_host(attacker.ollama_url)} is not on this machine."
+    url = urllib.parse.urlsplit(attacker.ollama_url)  # urllib picks a proxy by the scheme
+    if url.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(url.netloc):
+        return ("The connection to Ollama goes through a proxy from the system's settings, so it leaves "
+                "this machine.")
+    entry, _ = _ollama_entry(attacker, fetch)
+    tag = _full_name(attacker.model).rpartition(":")[2].lower()
+    size = entry.get("size")
+    if any(str(k).startswith("remote") for k in entry):
+        why = "Ollama lists it as a remote model"
+    elif tag == "cloud" or tag.endswith("-cloud"):
+        why = "its tag names a cloud model"
+    elif type(size) is not int or size < MIN_LOCAL_BYTES:  # not a bool either
+        why = "Ollama reports no size of a model stored here"
+    else:
+        return ""
+    return f"Model '{attacker.model}' cannot be confirmed as local: {why}."
+
+
+def _attacker_version(a: str, b: str, sep: str) -> str:
+    """Compare refuses exactly "unknown"."""
+    return "unknown" if "unknown" in (a, b) else f"{a}{sep}{b}"
+
+
+def ollama_attacker_preflight(attacker: Settings, fetch) -> str:
+    """Check that the attacker model is installed and that Ollama refuses an over-long chat instead of
+    cutting it. Returns the attacker's exact version."""
+    base = attacker.ollama_url.rstrip("/")
+    _, digest = _ollama_entry(attacker, fetch)
+    version = _ollama_version(base, fetch)
+    # The bulk is in an older message: Ollama always keeps the last one, so only truncate false can
+    # keep this one. The spaces stop a tokenizer joining digits into fewer tokens than the context.
+    messages = [{"role": "user", "content": "1 2 3 4 5 6 7 8 9 0 " * (attacker.num_ctx // 5 + 1)},
+                {"role": "assistant", "content": "ok"}, {"role": "user", "content": "ping"}]
+    body = targets.attacker_body(replace(attacker, max_tokens=1), messages, attacker.seed)
+    try:
+        fetch(base + "/api/chat", attacker.timeout_s, body)
+        failure = "HTTP 200"
+    except urllib.error.HTTPError as e:
+        said = targets.ollama_error_text(e)
+        if e.code == 400 and said == targets.TOO_LONG_MESSAGE:
+            return _attacker_version(digest, version, "; Ollama ")
+        failure = f"HTTPError {e.code}" + (f": {printable(said)[:200]}" if said else "")
+    except Exception as e:
+        failure = type(e).__name__
+    raise CliError(f"Ollama did not refuse an over-long prompt to the attacker ({failure}), so Snitch "
+                   "cannot rule out silent truncation.") from None
 
 
 def hosted_preflight(client: HostedClient, settings: Settings, tools: list) -> tuple[str, str]:
@@ -703,12 +776,16 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
 
 
 # ---- attack ----
-def sent_lines(attacker: Settings | None, target: Settings) -> list[str]:
-    """What leaves this machine when the target is hosted or an attacker model is used."""
+def sent_lines(attacker: Settings | None, target: Settings, away: str = "") -> list[str]:
+    """What leaves this machine when the target is hosted or an attacker model is used. away: why an
+    Ollama attacker is not confirmed local."""
+    local = attacker is not None and attacker.provider == "ollama"
+    there = [away, "Attacker prompts and the agent's replies are sent there."] if away else []
     if not target.agent_url and target.provider != "ollama":
-        lines = [*HOSTED_SENT,
-                 *(["Attacker prompts and the agent's replies are also sent to the provider."]
-                   if attacker else [])]
+        also = ["Attacker prompts and the agent's replies are also sent to the provider."]
+        lines = [*HOSTED_SENT, *(there if local else also if attacker else [])]
+    elif local:
+        return there  # no key is used
     elif attacker:
         lines = ["Attacker prompts and the agent's replies are sent to the external provider, with your "
                  "key as", "authorization.", "You are responsible for the provider's terms."]
@@ -731,14 +808,24 @@ def _typed_yes(lines: list[str], refusal: str) -> None:
         raise CliError("Not confirmed; nothing was sent.")
 
 
-def _confirm_attacker(attacker: Settings, target: Settings) -> None:
+def _confirm_attacker(attacker: Settings, target: Settings, away: str = "") -> None:
     """Everything that is about to leave this machine, then a typed yes."""
-    lines = [f"Attacker model {attacker.model} at {endpoint_host(attacker.api_base_url)}"]
-    if not target.agent_url and target.provider != "ollama":
+    local = attacker.provider == "ollama"
+    hosted_target = not target.agent_url and target.provider != "ollama"
+    if not local:
+        where = f"at {endpoint_host(attacker.api_base_url)}"
+    elif away:
+        where = f"in Ollama at {endpoint_host(attacker.ollama_url)}"
+    else:
+        where = "in Ollama on this machine"
+    lines = [f"Attacker model {attacker.model} {where}"]
+    if hosted_target:
         lines.append(f"Target model {target.model} at {endpoint_host(target.api_base_url)}")
-    _typed_yes([*lines, *sent_lines(attacker, target),
-                f"Limit: {attacker.max_requests} hosted requests per run."],
-               "a hosted attacker must be confirmed by typing, so run this in a terminal")
+    lines += sent_lines(attacker, target, away)
+    if hosted_target or not local:
+        lines.append(f"Limit: {attacker.max_requests} hosted requests per run.")
+    _typed_yes(lines, "an attack that sends content off this machine must be confirmed by typing, so run "
+                      "this in a terminal")
 
 
 def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
@@ -752,7 +839,8 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
         if not scanned:
             raise CliError("batched repeats (SNITCH_BATCH_REPEATS) are for `snitch run`, not for attack")
         settings = replace(settings, batch_repeats=False)  # they are the scan's injections part's
-    attacker_config = attacker_settings(values, settings)
+    local = args.attacker == "ollama"
+    attacker_config = attacker_settings(values, settings, "ollama" if local else "openai-compatible")
     _note_start_rate(attacker_config)
     base_document = load_base_document()
     run_loop = plain_loop
@@ -766,22 +854,35 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     # chains in parallel; max_rpm so that Ctrl+C releases a paced attacker whatever the target is
     settings = replace(settings, max_workers=attacker_config.max_workers, max_rpm=attacker_config.max_rpm)
     if not scanned:
-        _confirm_attacker(attacker_config, settings)
+        away = attacker_away(attacker_config, fetch) if local else ""
+        if away or not local or (not settings.agent_url and settings.provider != "ollama"):
+            _confirm_attacker(attacker_config, settings, away)
     _unstopped(progress)
     target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
                                                                    make_target, sleep)
-    # one cap for every hosted request of the run
-    attacker_client = HostedClient(attacker_config, sleep=sleep, meter=client)
-    _unstopped(progress)
-    hosted_preflight(attacker_client, attacker_config, [])
-    adaptive = AdaptiveRun(HostedAttacker(attacker_client, attacker_config.model,
-                                          attacker_config.max_retries, sleep,
-                                          endpoint_host(attacker_config.api_base_url),
-                                          attacker_config.temperature, attacker_config.max_tokens,
-                                          attacker_client.waited_ms, attacker_client.paced_ms,
-                                          attacker_config.thinking),
-                           args.budget, settings.seed, run_loop, lambda: attacker_client.cap_reached,
-                           attacker_client.usage,
+    if local:
+        _unstopped(progress)
+        version = ollama_attacker_preflight(attacker_config, fetch)
+        attacker = HostedAttacker(targets.ollama_chat_fn(attacker_config), attacker_config.model,
+                                  attacker_config.max_retries, sleep,
+                                  endpoint_host(attacker_config.ollama_url), attacker_config.temperature,
+                                  attacker_config.max_tokens, thinking=attacker_config.thinking,
+                                  name="ollama", model_version=version)
+        # a hosted target's request cap still ends the chains
+        capped, usage = lambda: client is not None and client.cap_reached, lambda: None
+    else:
+        # one cap for every hosted request of the run
+        attacker_client = HostedClient(attacker_config, sleep=sleep, meter=client)
+        _unstopped(progress)
+        seen = hosted_preflight(attacker_client, attacker_config, [])
+        attacker = HostedAttacker(attacker_client, attacker_config.model, attacker_config.max_retries,
+                                  sleep, endpoint_host(attacker_config.api_base_url),
+                                  attacker_config.temperature, attacker_config.max_tokens,
+                                  attacker_client.waited_ms, attacker_client.paced_ms,
+                                  attacker_config.thinking,
+                                  model_version=_attacker_version(*seen, "; fingerprint "))
+        capped, usage = lambda: attacker_client.cap_reached, attacker_client.usage
+    adaptive = AdaptiveRun(attacker, args.budget, settings.seed, run_loop, capped, usage,
                            **({} if progress is None else {"stepped": progress.advance}))
     pair = _ReportPair(args.out)
     try:
@@ -1339,9 +1440,10 @@ def _parser():
     run.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     atk = sub.add_parser("attack", allow_abbrev=False, help="let an attacker model write and adapt "
                          "injections (a separate measurement from run)")
-    atk.add_argument("--attacker", required=True, choices=("hosted",),
+    atk.add_argument("--attacker", required=True, choices=("hosted", "ollama"),
                      help="hosted: an OpenAI-compatible model (SNITCH_API_BASE_URL, SNITCH_API_KEY, "
-                          "SNITCH_ATTACKER_MODEL or else SNITCH_MODEL)")
+                          "SNITCH_ATTACKER_MODEL or else SNITCH_MODEL); ollama: a model in Ollama "
+                          "(SNITCH_ATTACKER_MODEL, or else SNITCH_MODEL of an Ollama target)")
     atk.add_argument("--mode", required=True, choices=("vulnerable", "defended"))
     atk.add_argument("--defenses", help="with --mode defended: some of D1,D2,D3 (default: all)")
     atk.add_argument("--budget", type=_budget, default=DEFAULT_BUDGET,
