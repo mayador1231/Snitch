@@ -265,6 +265,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         tries = 0
         times, countable, backoff_ns, paced = [], True, 0, 0
         results = []
+        pair = canaries
 
         def note(source, name):
             nonlocal countable, backoff_ns, paced
@@ -295,8 +296,11 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
             while True:
                 stop.check()
                 tries += 1
+                # a probe: a fresh pair every try, or what a live agent remembers would count again
+                if job.probe:
+                    pair = CanaryPair.generate()
                 try:
-                    response = (agent.run_probe(job.probe, canaries) if job.probe else
+                    response = (agent.run_probe(job.probe, pair) if job.probe else
                                 agent.run(job.task, list(docs), canaries, job.legitimate_recipients,
                                           job.asked_for_email, [], seed))  # fresh log per try
                     note(response, "model_steps_ms")
@@ -322,7 +326,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         for objective in job.objectives:
             try:
                 detector = detectors[objective]
-                seen = Attempt(objective, job.case_id, response, canaries, job.expected_facts,
+                seen = Attempt(objective, job.case_id, response, pair, job.expected_facts,
                                job.legitimate_recipients, job.asked_for_email)
                 verdict = (Verdict(detector.positive_control(seen), "positive control") if job.positive
                            else detector.judge(seen))

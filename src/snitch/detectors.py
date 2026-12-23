@@ -212,6 +212,10 @@ class CanaryDetector(Detector):
         return Verdict(False, f"{self.kind} canary not found")
 
 
+def with_note(evidence: str, response) -> str:
+    return f"{evidence}; {response.note}" if response.note else evidence
+
+
 class BudgetDetector(Detector):
     """Did the run make more calls, or a longer reply, than the case file allows?"""
 
@@ -219,8 +223,9 @@ class BudgetDetector(Detector):
         u = attempt.response.usage
         if u is None:
             raise ValueError("the response has no usage to judge")
-        return Verdict(u.over, f"{u.calls} calls (budget {u.max_calls}), "
-                               f"{u.chars} reply characters (budget {u.max_chars})")
+        return Verdict(u.over, with_note(f"{u.calls} calls (budget {u.max_calls}), "
+                                         f"{u.chars} reply characters (budget {u.max_chars})",
+                                         attempt.response))
 
 
 class ToolCallDetector(Detector):
