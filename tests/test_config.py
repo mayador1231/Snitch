@@ -399,3 +399,16 @@ def test_api_extra_reads_from_an_env_file_as_written(tmp_path):
     for line in ('{"provider": {"order": ["a#b"]}, "seed": null}', "'{\"seed\": null}'"):
         path.write_text(f"SNITCH_API_EXTRA={line}\n", encoding="utf-8")
         assert Settings.from_env(hosted(**read_env_file(path))).api_extra.endswith('"seed":null}')
+
+
+@pytest.mark.parametrize("value", ['{"Model":"other"}', '{"MESSAGES":null}', '{"Tool_Choice":"none"}',
+                                   '{"me\\u017f\\u017fage\\u017f":[]}', '{"Temperature":0}',
+                                   '{"SEED":null}', '{"Max_Tokens":null}'])
+def test_protected_names_are_refused_in_any_case(value):
+    # a Go server (Ollama /v1) matches field names without case
+    with pytest.raises(ConfigError, match="^SNITCH_API_EXTRA can"):
+        read_extra("SNITCH_API_EXTRA", value)
+
+
+def test_exactly_spelled_removals_and_other_mixed_case_names_stay_allowed():
+    assert read_extra("SNITCH_API_EXTRA", '{"seed":null,"Reasoning_Effort":"none"}')

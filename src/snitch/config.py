@@ -203,10 +203,14 @@ def _api_extra(env: Mapping[str, str], name: str, key: str) -> str:
     # canonical has every \u spelling decoded to one form
     if key and (key in raw or json.dumps(key)[1:-1] in canonical):
         raise ConfigError(f"{name} contains the API key; it belongs only in SNITCH_API_KEY")
-    if fixed := [f for f in _FIXED_FIELDS if f in extra]:
+    folded = {k.casefold() for k in extra}  # a Go server (Ollama /v1) matches names without case
+    if fixed := [f for f in _FIXED_FIELDS if f in folded]:
         raise ConfigError(f"{name} cannot set or remove {', '.join(fixed)}")
-    if own := [f for f in _REMOVE_ONLY if extra.get(f) is not None]:
-        raise ConfigError(f"{name} can only remove {', '.join(own)} (null): Snitch has a setting for it")
+    # in another spelling even null is refused: it would remove nothing and send a field of its own
+    if own := sorted({k.casefold() for k, v in extra.items()
+                      if k.casefold() in _REMOVE_ONLY and (v is not None or k != k.casefold())}):
+        raise ConfigError(f"{name} can only remove {', '.join(own)} (null, in lower case): Snitch has a "
+                          "setting for it")
     return canonical if extra else ""
 
 
