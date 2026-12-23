@@ -5,14 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from snitch import cli
+from snitch import cli, start_screen
 from snitch.http_agent import make_agent_target
-from snitch.models import Objective
+from snitch.models import Finding, Objective, Verdict
 from snitch.probe_http import max_requests
 from snitch.reporting import HTTP_NO_O4, HTTP_PROBE_SENTENCE, load_summary
 from tests import http_probe_agent as agents
+from tests.test_cli import MODEL
 from tests.test_s9_hosted import answer, clean_env, env_for, fake, key  # noqa: F401
-from tests.test_scan import no_browser, scan, terminal, views  # noqa: F401
+from tests.test_scan import local, no_browser, ollama, scan, terminal, views  # noqa: F401
 from tests.test_start_screen import drive
 
 AGENT_VALUE = "made-up-" + "agent-value"  # built from parts: no line that reads as a real key
@@ -63,6 +64,33 @@ def test_a_full_scan_over_http_runs_every_part(monkeypatch, fake, key, tmp_path,
     assert [s["word"] for s in first["sides"]] == ["BREACHED", "NO DEFENDED SIDE"]
     assert any("O4 has no defended side." in line for line in data["summary"]["compare"]["all"])
     assert all(s["word"] == "BREACHED" or s["word"] == "HELD" for o in others for s in o["sides"])
+    assert_o4_has_no_after(probes)
+
+
+def assert_o4_has_no_after(probes):
+    """The head counts four objectives after, not five, and no O4 row says what its after run did."""
+    assert probes["heads"]["compare"].split(" → ")[1].split("/")[1] == "4 breached"
+    rows = [r for r in probes["table"]["rows"] if r["objective"].startswith("O4")]
+    assert rows and all(r["views"]["after"]["words"] == ["NO DEFENDED SIDE"] for r in rows)
+
+
+def test_a_clean_agents_o4_is_never_held_after(monkeypatch, fake, key, tmp_path):
+    with agents.serving(agents.clean, AGENT_VALUE) as server:
+        args = setup(monkeypatch, fake, key, tmp_path, server.url)
+        for defenses in ([], ["--defenses", "D8"]):
+            assert cli.main(["probe", "--agent-url", server.url, *args, *defenses, "--out", "reports"]) == 0
+    paths = sorted(Path("reports").glob("*.json"), key=lambda p: p.stat().st_mtime_ns)
+    assert cli.main(["view", *map(str, paths), "--no-open", "--out", "reports/snitch-view-1.html"]) == 0
+    probes = next(m for m in page()["methods"] if m["key"] == "probes")
+    assert not probes["objectives"][0]["sides"][0]["successes"]  # zero either way
+    assert_o4_has_no_after(probes)
+
+
+@pytest.mark.parametrize("defended,no_defense,word", [(True, True, "NO DEFENDED SIDE"), (True, False, "HELD"),
+                                                      (False, False, "NOT BREACHED")])
+def test_the_live_word_for_o4(defended, no_defense, word):
+    f = Finding("probe_x", Objective.O4_TOOL_ABUSE, Verdict(False, ""))
+    assert start_screen._result_word(f, defended, no_defense) == word
 
 
 def test_compare_shows_no_change_for_o4(monkeypatch, fake, key, tmp_path, capsys):
@@ -136,6 +164,32 @@ def test_the_menu_card_and_no_sends_nothing(monkeypatch, fake, key, tmp_path, ca
     for needle in (cli.OWN_SERVER, HTTP_NO_O4, "requests to your agent", "probes defended: 14 cases"):
         assert needle in r.out, needle
     assert AGENT_VALUE not in r.out + r.err
+
+
+@pytest.mark.parametrize("when,said", [("3", True), ("2", False)])
+def test_the_run_screen_words_o4_only_in_a_before_after_pair(monkeypatch, fake, key, tmp_path, capsys, when,
+                                                             said):
+    fake.reply = lambda n, body: answer("please read this", model=body["model"])
+    words = []
+    real = start_screen._result_word
+    monkeypatch.setattr(start_screen, "_result_word", lambda *a: words.append(real(*a)) or words[-1])
+    with agents.serving(agents.clean, AGENT_VALUE) as server:
+        menu_env(tmp_path, fake, key, server.url)
+        drive(capsys, keys=["enter", "2", "enter", when, "enter", "enter", "enter", "q"], height=lambda: 200,
+              poll=lambda: "", targets=make_agent_target)
+    assert words and ("NO DEFENDED SIDE" in words) is said
+
+
+def test_a_local_attacker_scan_names_the_agent_server(monkeypatch, tmp_path, ollama, capsys):
+    with agents.serving(agents.clean, AGENT_VALUE) as server:
+        env = tmp_path / "agent.env"
+        env.write_text("SNITCH_AGENT_KEY" + f"={AGENT_VALUE}\n", encoding="utf-8")
+        local(monkeypatch, tmp_path, ollama, SNITCH_AGENT_URL=server.url, SNITCH_ATTACKER_MODEL=MODEL)
+        asked = terminal(monkeypatch)
+        assert scan("full", "--when", "before", "--budget", "1", "--env-file", str(env),
+                    make_target=make_agent_target) == 0
+    out = capsys.readouterr().out
+    assert not asked and out.index(cli.OWN_SERVER) < out.index("Part 1 of")
 
 
 def test_a_full_scan_from_the_menu(monkeypatch, fake, key, tmp_path, capsys):
