@@ -1167,7 +1167,7 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
         what = f"{part.total} cases" if part.name == "probes" else (
             f"{'up to ' if part.name == 'adaptive' else ''}{part.total} attempts")
         calls += [row("Calls" if not n else "", f"{part.label}: {what}"),
-                  row("", f"  {cli.part_requests(part, cap)}")]
+                  row("", f"  {cli.part_requests(part, cap, away)}")]
     if hosted and any(p.name in ("injections", "smoke") and cap < p.total // len(p.arms) + 1 for p in parts):
         calls.append(row("", "WARNING: the request limit is below the lowest estimate; the run cannot "
                              "finish every attempt."))

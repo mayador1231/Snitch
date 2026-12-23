@@ -862,6 +862,8 @@ def test_a_scan_with_an_attacker_away_names_it_and_asks(monkeypatch, tmp_path, o
     if tty:
         assert why in out.out and "are sent there" in out.out and "limit 500" not in out.out
         assert f"Attacker model {ATTACKER} in Ollama at " in out.out
+        assert "local model" not in out.out  # no row may claim what the note denies
+        assert "adaptive undefended: no hosted API request; attacker not confirmed local" in out.out
     else:
         assert "confirmed by typing" in out.err
     assert not list(Path("reports").glob("*.json"))
@@ -919,6 +921,7 @@ def test_the_card_of_a_hosted_target_with_an_ollama_attacker(monkeypatch, fake, 
                    "Content is sent to an external provider", "can read the key"):
         assert needle in r.out, needle
     assert ("remote model" in r.out) is away and ("are sent there" in r.out) is away
+    assert ("limit 500 per run; attacker not confirmed local" in r.out) is away
     assert "also sent to the provider" not in r.out and not fake.seen
 
 
@@ -928,3 +931,40 @@ def test_the_menu_does_not_start_an_attacker_at_another_address(monkeypatch, fak
                                 "http://10.0.0.5:11434", entry(ATTACKER))
     assert "Not started: the Ollama address is not this machine" in r.out and "Same as:" in r.out
     assert "Start this run?" not in r.out and not fake.seen
+
+def test_the_card_of_a_local_target_with_an_attacker_away(monkeypatch, tmp_path, ollama, capsys):
+    local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    fetch = fetch_of({"models": [entry(), {**entry(ATTACKER), "remote_model": "x"}]})
+    r = drive(capsys, "1", "2", "1", "3", "q", fetch=fetch)
+    for needle in ("Start this run?", "Ollama lists it as a remote model", "are sent there",
+                   "no hosted API request; attacker not confirmed local"):
+        assert needle in r.out, needle
+    # the target's own rows stay, without claiming where Ollama runs
+    assert "local model" not in r.out and "limit 500" not in r.out and "read the key" not in r.out
+
+
+def test_the_card_of_a_local_target_with_a_hosted_attacker(monkeypatch, fake, key, tmp_path, capsys):
+    provider(monkeypatch, fake, key, tmp_path, SNITCH_PROVIDER="ollama", SNITCH_MODEL=MODEL)
+    r = drive(capsys, "1", "2", "1", "3", "q")
+    for needle in ("Attacker prompts and the agent's replies are sent to the external provider",
+                   "can read the key", "limit 500 per run", "Rate       no limit",
+                   "local model, no hosted request"):
+        assert needle in r.out, needle
+    assert not fake.seen and key not in r.out + r.err
+
+
+def test_the_cards_adaptive_duration_is_from_the_same_attacker(monkeypatch, tmp_path, ollama, capsys):
+    from tests.attack_sample import synthetic
+    (tmp_path / "reports").mkdir()
+    for name, attacker, wall_ms, when in (("same", ATTACKER, 125_000, 1_700_000_000),
+                                          ("other", "other:1b", 540_000, 1_800_000_000)):
+        path, _ = synthetic(tmp_path / "reports", name)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["header"].update(attacker="ollama", attacker_model=attacker, model=MODEL)
+        data["timing"]["run_wall_ms"] = wall_ms
+        path.write_text(json.dumps(data), encoding="utf-8")
+        os.utime(path, (when, when))
+    local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER, SNITCH_REPEATS="2")
+    r = drive(capsys, "1", "2", "1", "3", "q", fetch=cli._fetch)
+    assert "adaptive about 2m05s (rough)" in r.out

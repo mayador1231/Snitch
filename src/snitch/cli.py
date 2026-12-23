@@ -1132,12 +1132,16 @@ def scan_parts(kind: str, when: str, settings: Settings, steps: int | None, atta
 STORE_NOTE = "D5 and D6 need the sandbox.store helper: without it their probes record errors, not a pass."
 
 
-def part_requests(part: Part, cap: int) -> str:
+def part_requests(part: Part, cap: int, away: str = "") -> str:
+    """away: why the Ollama attacker is not confirmed local; no row may then claim a local model."""
+    note = "; attacker not confirmed local" if away and part.name == "adaptive" else ""
     if part.requests == 0:
-        return "no model, no request" if part.name == "probes" else "local model, no hosted request"
+        if part.name == "probes":
+            return "no model, no request"
+        return f"no hosted API request{note}" if away else "local model, no hosted request"
     how = ("requests unknown: the agent's step limit cannot be read" if part.requests is None
            else f"up to about {part.requests} hosted requests (more if retried)")
-    return f"{how}; limit {cap} per run"
+    return f"{how}; limit {cap} per run{note}"
 
 
 def scan_workers(chosen: str | None, values: dict, settings: Settings) -> str:
@@ -1325,8 +1329,8 @@ def _confirm_scan(args, settings: Settings, attacker: Settings | None, parts: li
     lines += [*sent_lines(attacker, settings, away),
               *([STORE_NOTE] if attacker and args.when != "before" else []), "Parts, in this order:"]
     for p in parts:
-        lines.append(f"  {p.label}: {part_requests(p, settings.max_requests if hosted else
-                                                    attacker.max_requests if attacker else 0)}")
+        cap = settings.max_requests if hosted else attacker.max_requests if attacker else 0
+        lines.append(f"  {p.label}: {part_requests(p, cap, away)}")
         if p.name == "adaptive":
             lines.append(f"    budget {budget} attempts per objective and repeat, {attacker.max_workers} "
                          "workers")
