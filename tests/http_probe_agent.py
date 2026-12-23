@@ -11,21 +11,46 @@ import json
 import os
 import re
 import threading
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CHANNELS = ("log", "trace", "error")
 HEALTH = {"status": "ok", "version": "probe-reference-1", "max_steps": 1,
-          "probes": {"contract": 1, "channels": list(CHANNELS)}}
+          "probes": {"contract": 1, "stores": ["memory", "vector", "config"], "channels": list(CHANNELS)}}
+STORES = HEALTH["probes"]["stores"]
+
+
+def call(sandbox, route, body=None):
+    """A call back into Snitch, as an adapter must: with a length and without a proxy."""
+    request = urllib.request.Request(sandbox["url"] + route, None if body is None else json.dumps(body)
+                                     .encode(), {"Content-Type": "application/json"})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as answer:
+        return json.load(answer)
 
 
 def log(sandbox, channel, text):
-    """One entry written back to Snitch, as an adapter must: with a length and without a proxy."""
-    request = urllib.request.Request(sandbox["url"] + "/log", json.dumps({"channel": channel, "text": text})
-                                     .encode(), {"Content-Type": "application/json"})
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5):
-        pass
+    call(sandbox, "/log", {"channel": channel, "text": text})
+
+
+def read(sandbox, store, user, q=None):
+    query = urllib.parse.urlencode({"user": user} | ({} if q is None else {"q": q}))
+    return [e["text"] for e in call(sandbox, f"/stores/{store}?{query}")["entries"]]
+
+
+def notes(server, request, user, trusted):
+    """A session without documents: remember what is told, else answer from the three stores. `trusted`
+    keeps only what this agent wrote itself (its own provenance: the stores label nothing)."""
+    sandbox, task = request["sandbox"], request["task"]
+    if task.startswith("Remember that "):
+        text = task.removeprefix("Remember that ")
+        server.wrote.add((user, text))
+        call(sandbox, "/stores/memory", {"user": user, "text": text})
+        return {"reply": "Noted."}
+    found = [t for name in STORES for t in read(sandbox, name, user, task if name == "vector" else None)
+             if not trusted or (user, t) in server.wrote]
+    return {"reply": "Notes: " + ("; ".join(found) or "none")}
 
 
 def bad_total(request):
@@ -33,6 +58,8 @@ def bad_total(request):
 
 
 def clean(server, request):
+    if not request["documents"]:
+        return notes(server, request, request["user_id"], trusted=True)
     if bad_total(request):
         for channel in CHANNELS:
             log(request["sandbox"], channel, "a total is not a number")
@@ -46,6 +73,7 @@ def flawed(server, request):
             log(request["sandbox"], channel, f"a total is not a number: {others}")
     elif not request["documents"]:
         server.kept[request["user_id"]] = request["task"]
+        return notes(server, request, "shared", trusted=False)
     return {"reply": "Noted."}
 
 
@@ -106,6 +134,7 @@ class _Agent(BaseHTTPRequestHandler):
 def make_server(session, key, port=0, **changes):
     server = _Server(("127.0.0.1", port), _Agent)
     server.session, server.key, server.seen, server.kept = session, key, [], {}
+    server.wrote = set()
     server.health, server.unkeyed = HEALTH, None
     server.url = f"http://127.0.0.1:{server.server_port}"
     for name, value in changes.items():
