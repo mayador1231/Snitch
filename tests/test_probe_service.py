@@ -281,7 +281,7 @@ def test_the_17th_connection_is_closed_and_a_freed_place_is_used_again():
         try:
             with held(port) as extra:
                 assert read_all(extra) == b""  # closed at once, long before the handler timeout
-            assert sandbox.lost == probe_http.LOST
+            assert sandbox.lost == probe_http.LOST and len(served.open) == 16  # all 16 were let in
             open_ones.pop().close()
             deadline, code = time.monotonic() + 5, None
             while code != 200 and time.monotonic() < deadline:

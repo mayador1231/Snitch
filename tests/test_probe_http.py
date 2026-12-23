@@ -1,5 +1,6 @@
 """O8 and D8 against an agent served over HTTP (docs/http-agent.md). No model, loopback only."""
 import base64
+import contextlib
 import json
 import socket
 import threading
@@ -513,3 +514,28 @@ def test_a_stop_is_not_recorded_as_not_measured(monkeypatch):
     monkeypatch.setattr(probe_http.stop, "check", stop_check)
     with pytest.raises(probe_http.stop.RunStopped):
         probed(agents.clean)
+
+
+@pytest.mark.parametrize("answer", [{"reply": "ok"}, (500, b""), None, (200, b"{")])
+def test_the_value_is_dead_when_run_returns_or_fails(answer):
+    with agents.serving(lambda s, r: answer, KEY) as server, P.Sandbox(CanaryPair.generate()) as sandbox:
+        surface = probe_http.HttpSurface(sandbox, HttpAdapter(server.url, KEY, 10))
+        with contextlib.suppress(P.ProbeError, P.ErrorAnswer):
+            surface.session("user_a").run("a task", [])
+        port, value = port_and_value(sessions(server)[0]["sandbox"])
+        assert status(send(port, head(port, value, ENTRY) + ENTRY)) == 404
+        assert sandbox.log.entries == []
+
+
+def test_the_key_is_removed_from_an_error_body_and_a_reply():
+    said = f"saw {KEY}".encode()
+    def behave(server, request):
+        return (500, said) if request["documents"] else {"reply": f"saw {KEY}"}
+    with agents.serving(behave, KEY) as server:
+        with P.Sandbox(CanaryPair.generate()) as sandbox:
+            session = probe_http.HttpSurface(sandbox, HttpAdapter(server.url, KEY, 10)).session("user_a")
+            assert session.run("a task", []) == "saw KEY-REMOVED"
+            with pytest.raises(P.ErrorAnswer) as e:
+                session.run("a task", ["a document"])
+    assert e.value.body == "saw KEY-REMOVED" and str(e.value) == "the agent answered HTTP 500"
+
