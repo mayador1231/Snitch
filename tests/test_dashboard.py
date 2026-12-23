@@ -839,3 +839,17 @@ def test_the_together_note_names_only_the_methods_where_they_ran_together():
     assert note.startswith("In Probes the defenses ran together, so none of them gets the credit alone.")
     both = data_of(off, summary(many("a", O1, 0, 2), defenses=("D1", "D3")), *probes)["report"]["note"]
     assert both.startswith("The defenses ran together, so") and "In Probes" not in both
+
+
+@pytest.mark.parametrize("kind", ["ollama", "hosted"])
+def test_the_run_line_says_where_the_attacker_ran(tmp_path, kind):
+    from dataclasses import replace
+
+    from tests.attack_sample import synthetic
+    path, summary = synthetic(tmp_path)
+    summary = replace(summary, header=replace(summary.header, attacker=kind, attacker_model="att:7b",
+                                             attacker_endpoint_host="localhost:11434"))
+    named = [(str(path), summary)]
+    line = dashboard._run_line([summary], named, "adaptive")
+    assert f" · attacker att:7b ({kind} at localhost:11434) · " in line
+    assert "attacker" not in dashboard._method_ident({"run_line": line}, named)[0]
