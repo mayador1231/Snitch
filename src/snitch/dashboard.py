@@ -587,7 +587,9 @@ def _method_line(m: dict, view: str) -> str:
         for i in at:
             words = [o["sides"][i]["word"] for o in m["objectives"] if o["sides"][i]["rate"] is not None]
             said.append(f"{words.count('BREACHED')} of {len(words)}" if words else "n/a")
-        return f"Probes: {_arrow(said)} objectives breached."
+        lost = any(o["sides"][i]["word"] == NO_DEFENDED for o in m["objectives"] for i in at)
+        return f"Probes: {_arrow(said)} objectives breached." + (
+            f" O4 has {NO_DEFENDED_SIDE}." if lost else "")
     parts, lost = [], []
     for o in m["objectives"]:
         if all(o["sides"][i]["rate"] is None for i in at):
@@ -1098,7 +1100,8 @@ def _ident(by) -> str:
 
     version = f"v{each(models + probes, 'snitch_version')}"
     if not models:
-        return f"{each(probes, 'agent_id')} · no model · {version}"
+        said = "Snitch asked no model" if probes[0].adapter_kind == "http" else "no model"
+        return f"{each(probes, 'agent_id')} · {said} · {version}"
     repeats = f"{models[0].repeats} repeats" if len({h.repeats for h in models}) == 1 else "repeats vary"
     seed = f"seed {models[0].seed}" if len({h.seed for h in models}) == 1 else "seeds vary"
     return " · ".join([each(models, "model"), repeats, seed, version])

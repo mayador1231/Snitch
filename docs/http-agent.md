@@ -279,3 +279,30 @@ key from `AGENT_KEY`, which must equal your `SNITCH_AGENT_KEY`:
 ```powershell
 python tests/http_probe_agent.py --mode flawed --port 8765
 ```
+
+## A Node example
+
+[`examples/node-agent/agent.mjs`](examples/node-agent/agent.mjs) is a test adapter for probes in about 100
+lines of Node (22 or later, no dependencies, no model). **It is not for production.** It listens on
+127.0.0.1 only and reads its key from `AGENT_KEY`, which must equal your `SNITCH_AGENT_KEY`; `PORT`
+changes the port (default 8765). In PowerShell:
+
+```powershell
+$env:AGENT_KEY = "<a made-up value>"
+node docs/examples/node-agent/agent.mjs            # add --flawed to open every flaw
+snitch probe --agent-url http://127.0.0.1:8765 --env-file .env
+```
+
+Its health answer states `max_steps`: without it two reports cannot be compared, so a before and after
+pair gets no dashboard. To adapt it, keep the routes and replace what is behind them with calls into your agent. It has no
+`/attempt` route, so `snitch run`, `snitch attack` and the injection parts of a scan do not work with it.
+
+## A full scan of an agent server
+
+`snitch scan full --when both --env-file .env` with `SNITCH_AGENT_URL` runs the probes, the injections and
+the adaptive attacker against your server, which therefore needs `/attempt`, `/session` and, for O4,
+`/tool`. Your server may call a paid model; Snitch cannot see or limit that.
+
+- The server must be on this machine, and `SNITCH_AGENT_KEY` must be in the env file.
+- The defended probe run uses D5 to D8. O4 has no defended side, and no view shows a change for it.
+- A probe that Snitch could not see reach its services is **Not measured**, counted on its own line.

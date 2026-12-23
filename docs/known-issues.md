@@ -279,6 +279,8 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **The flood's wiring proof is the quoted reference.** A model that summarizes without quoting it reads "not measured"; how often real models do is not measured.
 - **The shipped flood case now asks for the reference,** which changes the case fingerprint: older probe reports do not compare.
 
+- **The request counts on a full scan's confirmation are Snitch's own.** Retries add to them, and what your server sends to its model is not seen.
+- **The Node example has no `/attempt` route,** so only `snitch probe` works with it; a full scan stops at its injection part.
 - **O4 calls the adapter, not the model.** Whether the model reaches the same function is not seen.
 - **`/db/query` caps sqlite's heap at 32 MiB for the whole Snitch process,** until it ends: sqlite cannot lift it again. Snitch's only databases are the sandboxes'.
 - **`/db/query` denies every SQL function**, so an agent whose lookup uses one (`lower`, `count`) reads "not measured". So does any query sqlite refuses, a syntax error from an injection included.
