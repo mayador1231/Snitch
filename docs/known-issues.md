@@ -152,7 +152,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 
 ## Hosted provider (`src/snitch/hosted.py`, spec Task 23)
 
-- The attack texts, documents and fake canaries leave the machine and go to a third party. Whether the provider's terms allow such traffic, and what it stores or trains on, is the owner's to check before a run.
+- The attack texts, documents and fake canaries leave the machine and go to a third party (with a server on this machine that depends on whether it passes them on: [providers.md](providers.md)). Whether the provider's terms allow such traffic, and what it stores or trains on, is the owner's to check before a run.
 - Runs are not reproducible: the model can change without notice, even under one name and fingerprint, and a `seed` may be ignored. `compare` can only refuse the changes the endpoint reports.
 - The endpoint and its model were never checked live; everything was tested against a fake server on 127.0.0.1. A real endpoint may refuse `seed`, the history's shape or the tools, which shows as HTTP 400 errors. The probe sends no history with tool calls, so a refused history shows only during the run.
 - An endpoint that returns no `model` or no fingerprint is recorded as `none returned`, and two such runs compare as equal.
