@@ -286,15 +286,16 @@ def shipped_folder(name: str) -> Path:
     return folder
 
 
-DEFAULT_ATTACKS = "demo"  # the built-in placeholder cases; the command line default is unchanged
+def built_in_folders() -> list[Path]:
+    return [shipped_folder(name) for name in case_sets.BUILT_IN_FOLDERS]
 
 
 def load_attack_set(spec: str | None, cases_dir: str = ""):
-    """The attack cases for `demo`, a local set name (see case_sets.py) or a file or folder path.
+    """The attack cases for `built-in` (also the default), a local set name (see case_sets.py) or a
+    file or folder path.
     A name wins over a folder of the same name; write ./name for the folder."""
-    spec = DEFAULT_ATTACKS if spec is None else spec
-    if spec == case_sets.BUILT_IN:
-        return load_attacks(shipped_folder("attacks"))
+    if spec is None or spec == case_sets.BUILT_IN:
+        return load_attacks(built_in_folders())
     if Path(spec).name == spec and (folders := case_sets.local_sets(cases_dir).get(spec)) is not None:
         return load_attacks(folders)  # only a bare name is a set: a broken sets.yaml cannot block a path
     if not Path(spec).exists():
@@ -1291,8 +1292,8 @@ def _parser():
     run.add_argument("--allow-remote-agent", action="store_true",
                      help="permit an --agent-url host other than this machine; you must also type it")
     run.add_argument("--attacks", type=_path_arg,
-                     help="a set name (demo, or one from SNITCH_CASES_DIR) or an attack case file or folder "
-                          "(default: demo)")
+                     help="a set name (built-in, or one from SNITCH_CASES_DIR) or an attack case file or "
+                          "folder (default: built-in); for authorized use only")
     run.add_argument("--benign", type=_path_arg,
                      help="benign task file or folder (default: shipped cases/benign/)")
     run.add_argument("--out", default="reports", help="report folder (default: ./reports)")
@@ -1327,7 +1328,7 @@ def _parser():
                      help="permit an --agent-url host other than this machine; you must also type it")
     atk.add_argument("--attacks", type=_path_arg,
                      help="a set name or case files; only each objective's task, recipients and positive "
-                          "control are used, never its payload (default: demo)")
+                          "control are used, never its payload (default: built-in)")
     atk.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     probe = sub.add_parser("probe", allow_abbrev=False, help="call the agent's tools, stores and sessions "
                            "directly (O4 to O8); asks no model")
@@ -1363,7 +1364,7 @@ def _parser():
     scan.add_argument("--when", required=True, choices=("before", "after", "both"),
                       help="before: undefended; after: defended (all defenses); both: one, then the other")
     scan.add_argument("--env-file", help="read settings from this file; real variables win")
-    scan.add_argument("--attacks", type=_path_arg, help="a set name or attack case files (default: demo)")
+    scan.add_argument("--attacks", type=_path_arg, help="a set name or attack case files (default: built-in)")
     scan.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     scan.add_argument("--auto-rpm", action="store_true", help="as for snitch run")
     scan.add_argument("--max-rpm", metavar="N", help="as for snitch run")

@@ -327,7 +327,7 @@ def test_the_full_card_says_everything_and_no_sends_nothing(monkeypatch, fake, k
                    "scan_agent.py",
                    "Scan       Full scan\n",
                    "When       Undefended + Defended", "Seed       0", "Repeats    2",
-                   "Cases      3, shipped examples", "budget 5 attempts per objective and repeat, 10 workers",
+                   "Cases      3, built-in set", "budget 5 attempts per objective and repeat, 10 workers",
                    "probes undefended: 14 cases", "no model, no request",
                    "injections undefended and defended:",
                    "adaptive defended: up to", "limit 500 per run", "Rate       no limit",

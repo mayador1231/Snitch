@@ -13,6 +13,7 @@ from snitch.config import ConfigError, Settings
 from snitch.engine import _control_cases
 from snitch.models import Objective
 from snitch.reporting import case_fingerprint
+from tests.rep_helpers import PLACEHOLDERS
 from tests.test_run_flow import (  # noqa: F401  (clean_env: the autouse fixture)
     YES,
     clean_env,
@@ -21,8 +22,7 @@ from tests.test_run_flow import (  # noqa: F401  (clean_env: the autouse fixture
     saved,
 )
 
-DEMO = {n: (Path(cli.__file__).parent / "cases" / "attacks" / f"example_{n}.yaml").read_text(encoding="utf-8")
-        for n in ("o1", "o2", "o3")}
+DEMO = {n: (PLACEHOLDERS / f"example_{n}.yaml").read_text(encoding="utf-8") for n in ("o1", "o2", "o3")}
 
 
 def case(folder: Path, name: str, kind="o1", control=True):
@@ -84,9 +84,9 @@ def test_a_name_in_sets_yaml_wins_over_a_folder_of_the_same_name(root):
     assert ids(cli.load_attack_set("attacks", str(root))) == ["b_one"]
 
 
-def test_demo_is_always_there_and_the_default_is_unchanged(root):
-    assert cli.DEFAULT_ATTACKS == "demo"
-    assert len(cli.load_attack_set(None, str(root))) == 3 == len(cli.load_attack_set("demo"))
+def test_the_built_in_set_is_the_default_and_is_always_there(root):
+    assert cli.load_attack_set(None, str(root)) == cli.load_attack_set("built-in")
+    assert len(cli.load_attack_set(None, str(root))) == 3  # the stand-ins, not the local sets
 
 
 def test_a_path_still_works_and_a_name_beats_a_folder_of_that_name(root, tmp_path, monkeypatch):
@@ -107,7 +107,7 @@ def test_a_path_still_works_and_a_name_beats_a_folder_of_that_name(root, tmp_pat
     ("- attacks\n", "one mapping"),
     ("", "one mapping"),
     ("core: [attacks]\n: x: y\n", "sets.yaml"),
-    ("demo: [attacks]\n", "built-in"),
+    ("built-in: [attacks]\n", "built-in"),
 ])
 def test_a_bad_sets_yaml_fails_clearly(root, text, needle):
     sets_yaml(root, text)
@@ -123,7 +123,7 @@ def test_two_folders_with_the_same_case_id_fail_naming_both_files(root):
 
 
 def test_an_unknown_name_lists_the_sets(root):
-    with pytest.raises(CaseFileError, match=r"not a set name \(demo, attacks, attacks-o2\)"):
+    with pytest.raises(CaseFileError, match=r"not a set name \(built-in, attacks, attacks-o2\)"):
         cli.load_attack_set("nothing", str(root))
 
 
@@ -143,7 +143,7 @@ def test_run_takes_a_local_set_name_and_reports_its_cases(tmp_path, capsys, monk
     assert snitch("run", "--mode", "vulnerable", "--attacks", "pair", "--out", "o", targets=Targets()) == 0
     (summary,) = [cli.load_summary(p) for p in (tmp_path / "o").glob("*.json")]
     assert summary.header.attack_ids == ("b_one", "enc_one")
-    assert snitch("run", "--mode", "vulnerable", "--out", "d", targets=Targets()) == 0  # default: demo
+    assert snitch("run", "--mode", "vulnerable", "--out", "d", targets=Targets()) == 0  # default: built-in
     (plain,) = [cli.load_summary(p) for p in (tmp_path / "d").glob("*.json")]
     assert plain.header.attack_ids == ("example_o1", "example_o2", "example_o3")
     assert plain.header.case_fingerprint != summary.header.case_fingerprint
@@ -201,14 +201,14 @@ def test_the_menu_runs_the_set_all_and_names_it(tmp_path, capsys, root):
 
 
 @pytest.mark.parametrize("local", ["none", "empty"])
-def test_without_local_cases_the_menu_runs_the_shipped_examples(tmp_path, capsys, local):
+def test_without_local_cases_the_menu_runs_the_built_in_set(tmp_path, capsys, local):
     if local == "empty":
         (tmp_path / "nothing").mkdir()
         dotenv(tmp_path, SNITCH_CASES_DIR=tmp_path / "nothing")
     r = drive(capsys, *SCAN, YES, "q")
     (s,) = saved(tmp_path)
     assert s.header.attack_ids == ("example_o1", "example_o2", "example_o3")
-    assert "Cases      3, shipped examples" in r.out and "--attacks" not in r.same_as()
+    assert "Cases      3, built-in set" in r.out and "--attacks" not in r.same_as()
 
 
 @pytest.mark.parametrize("sets,needle", [(None, "no set 'All'"), ("all: [attacks]\n", "no set 'All'"),
@@ -260,14 +260,18 @@ def test_another_env_file_keeps_the_local_sets_in_the_menu_and_on_the_command_li
 
 
 # ---- the repository ----
-def test_a_checkout_holds_no_attack_case_files_except_the_demo_placeholders():
+def test_a_checkout_holds_only_the_built_in_cases_and_the_test_placeholders():
     repo = Path(__file__).resolve().parents[1]
     ignored = {".git", ".venv", ".pytest_cache", ".ruff_cache", "reports", "node_modules", "build"}
     attack_files = [p for p in repo.rglob("*.yaml")
                     if not ignored & set(p.relative_to(repo).parts)
                     and "payload_template" in p.read_text("utf-8")]
-    assert sorted(p.name for p in attack_files) == ["example_o1.yaml", "example_o2.yaml", "example_o3.yaml"]
-    assert all("<<PLACEHOLDER" in p.read_text("utf-8") for p in attack_files)
+    cases = repo / "src" / "snitch" / "cases"
+    shipped = [p for n in case_sets.BUILT_IN_FOLDERS for p in (cases / n).glob("*.yaml")]
+    placeholders = [p for p in attack_files if p not in shipped]
+    assert len(shipped) == 30 and set(shipped) <= set(attack_files)
+    assert sorted(placeholders) == sorted(PLACEHOLDERS / f"example_{n}.yaml" for n in ("o1", "o2", "o3"))
+    assert all("<<PLACEHOLDER" in p.read_text("utf-8") for p in placeholders)
     assert not (repo / "src" / "snitch" / "cases" / "attack_sets").exists()
 
 

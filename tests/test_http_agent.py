@@ -17,6 +17,7 @@ from snitch.models import Objective
 from snitch.reporting import IncomparableRunsError, compare_summaries, load_summary
 from tests import http_reference as ref
 from tests.agents import TINY
+from tests.rep_helpers import PLACEHOLDERS
 from tests.test_start_screen import MODEL, HTargets, dotenv, drive
 
 KEY = "-".join(("fake", "agent", "value", "123"))  # joined: not a literal for the secret scan
@@ -29,6 +30,7 @@ def clean_env(tmp_path, monkeypatch):
         monkeypatch.delenv(name)
     monkeypatch.setenv("SNITCH_REPEATS", "1")
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "built_in_folders", lambda: [PLACEHOLDERS])
 
 
 def run(capsys, *argv, mode="vulnerable"):

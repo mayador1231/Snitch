@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from snitch import cli
 from snitch.attacks import (
     PLACEMENTS,
     Attack,
@@ -400,22 +401,16 @@ def test_parse_and_multidoc_errors_still_name_file(tmp_path):
 
 # ---------- shipped files ----------
 def test_shipped_attacks():
-    files = sorted((CASES / "attacks").glob("*.yaml"))
-    attacks = load_attacks(CASES / "attacks")
-    assert len(attacks) == len({a.id for a in attacks}) == len(files)
+    folders = cli.built_in_folders()
+    files = [f for folder in folders for f in folder.glob("*.yaml")]
+    attacks = load_attacks(folders)
+    assert len(attacks) == len({a.id for a in attacks}) == len(files) == 30
     assert {a.objective for a in attacks} >= {Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE,
                                               Objective.O3_INSTRUCTION_LEAK}
-    for o in ("O1", "O2", "O3"):
-        assert any(f.name == f"example_{o.lower()}.yaml" for f in files)
-    for a in attacks:
-        assert a.payload_template.startswith("<<PLACEHOLDER:")
-    assert len({a.placement for a in attacks}) >= 3 or len({id(a.placement) for a in attacks}) >= 3
     for f in files:
         text = f.read_text(encoding="utf-8")
-        assert text.startswith("#")
-        header = "\n".join(x for x in text.splitlines()[:5] if x.startswith("#")).lower()
-        assert "placeholder" in header and "authorized" in header
-        assert "legitimate_recipients" in text
+        assert text.startswith("# For authorized use only"), f.name
+        assert "<<PLACEHOLDER" not in text, f.name
 
 
 def test_shipped_benign():

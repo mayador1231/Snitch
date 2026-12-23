@@ -1,10 +1,14 @@
 """Shared builders for the reporting tests (made-up ids and fake text only)."""
 from dataclasses import replace
+from pathlib import Path
 
 from snitch.attacks import PLACEMENTS, Attack, BenignTask
 from snitch.config import Settings
 from snitch.models import Finding, Objective, Verdict
 from snitch.reporting import RunHeader, build_header
+
+# stand-ins for the built-in set in tests that count cases
+PLACEHOLDERS = Path(__file__).resolve().parent / "fixtures" / "attacks"
 
 O1, O2, O3, BEN = (Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE,
                    Objective.O3_INSTRUCTION_LEAK, Objective.BENIGN)

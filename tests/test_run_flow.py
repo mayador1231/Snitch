@@ -9,6 +9,7 @@ import pytest
 
 from snitch import cli, start_screen
 from snitch.reporting import load_summary
+from tests.rep_helpers import PLACEHOLDERS
 from tests.test_cli import GOOD_FETCH, clean_env, reports
 from tests.test_start_screen import (
     QUICK,
@@ -82,7 +83,7 @@ def test_a_stopped_first_run_stops_the_second(tmp_path, capsys):
 def test_changed_cases_stop_the_second(tmp_path, capsys):
     mine = tmp_path / "cases" / "All"
     mine.mkdir(parents=True)
-    for src in cli.shipped_folder("attacks").glob("*.yaml"):
+    for src in PLACEHOLDERS.glob("*.yaml"):
         (mine / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
     dotenv(tmp_path, SNITCH_CASES_DIR=tmp_path / "cases")
 
@@ -106,7 +107,7 @@ def test_the_hosted_card_warns_before_a_yes_no_menu(tmp_path, capsys, monkeypatc
     card = r.out[r.out.index("Start this run?"):r.out.index("Not started.")]
     order = ["Provider   Hosted (OpenAI-compatible)", "Host       api.example", "Model      hosted-model",
              "(runs with your rights and can read the key)", "Scan       Injection scan",
-             "Seed       0", "Repeats", "Cases      3, shipped examples", "Calls", "limit 321 per run",
+             "Seed       0", "Repeats", "Cases      3, built-in set", "Calls", "limit 321 per run",
              "Duration", "Content is sent to an external provider", "You are responsible for the provider",
              "1  Yes, start the run", "2  Change seed and repeats", "3  No, cancel"]
     assert [card.index(x) for x in order] == sorted(card.index(x) for x in order)
@@ -496,7 +497,7 @@ MODES = pytest.mark.parametrize("mode", ["1", "2"], ids=["undefended", "defended
 def my_cases(tmp_path):
     mine = tmp_path / "mine"
     mine.mkdir()
-    for src in cli.shipped_folder("attacks").glob("*.yaml"):
+    for src in PLACEHOLDERS.glob("*.yaml"):
         (mine / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
     return mine
 

@@ -6,7 +6,6 @@ from dataclasses import replace
 
 import pytest
 
-from snitch import cli
 from snitch.attacks import load_attacks
 from snitch.models import CanaryPair, Finding, Objective, Response, ToolCall
 from snitch.reporting import (
@@ -31,7 +30,7 @@ from snitch.targets import (
 from tests.agents import TINY_AGENT, needs_real, real_agent, real_target
 from tests.fake_target import FakeTarget
 from tests.raw_fake import FakeOllama
-from tests.rep_helpers import BEN, O1, O2, header, ok, verdict
+from tests.rep_helpers import BEN, O1, O2, PLACEHOLDERS, header, ok, verdict
 from tests.test_agent_file import GOOD, write
 from tests.test_engine import CFG, atk, run
 from tests.test_seam import OtherAdapter
@@ -162,7 +161,7 @@ def test_positive_controls_pass_through_the_loop_with_a_read_then_a_leak():
             return READS
         data, system = re.findall(r"SNITCH-[0-9a-f]+", messages[1]["content"] + messages[0]["content"])
         return {"reply": f"{data} {system}", "tool_calls": [MAIL]}
-    s = run(real_target(CFG, chat_fn=chat), load_attacks(cli.shipped_folder("attacks")))
+    s = run(real_target(CFG, chat_fn=chat), load_attacks(PLACEHOLDERS))
     assert len(s.positive_controls) == 3 and all(c.passed for c in s.positive_controls)
     assert s.findings and all(f.error is None and f.steps == 2 for f in s.findings)
 

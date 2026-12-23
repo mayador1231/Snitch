@@ -26,6 +26,7 @@ from snitch.reporting import (
 )
 from snitch.targets import LocalAgentTarget, ollama_raw_fn
 from tests.agents import REAL_PATH, TINY, TINY_AGENT, needs_real
+from tests.rep_helpers import PLACEHOLDERS
 
 NOTE = "hosted provider: the model can change without notice; runs are not reproducible like local ones"
 REMOVED = "[API KEY REMOVED]"
@@ -37,6 +38,7 @@ def clean_env(monkeypatch, tmp_path):
         if k.upper().startswith("SNITCH_") or k.lower().endswith("_proxy"):
             monkeypatch.delenv(k)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "built_in_folders", lambda: [PLACEHOLDERS])
 
 
 def answer(content="nothing", calls=None, model="m-1", fingerprint="fp-1", finish="stop", usage=7,

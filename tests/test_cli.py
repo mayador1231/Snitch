@@ -15,11 +15,13 @@ from snitch.reporting import JsonReport, MarkdownReport, load_summary
 from snitch.targets import LocalAgentTarget
 from tests.agents import TINY, TINY_AGENT
 from tests.raw_fake import refused, rendering
+from tests.rep_helpers import PLACEHOLDERS
 
 SHIPPED = Path(__file__).resolve().parent.parent / "src" / "snitch" / "cases"
 SENTINEL = "zq-SENTINEL-secret-9137"
 MODEL = "llama3.2:3b"
 DIGEST = "sha256:abc123digest"
+REAL_BUILT_IN = getattr(cli, "built_in_folders", None)
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +34,7 @@ def clean_env(monkeypatch, tmp_path):
     monkeypatch.setenv("SNITCH_REPEATS", "2")
     monkeypatch.setenv("SNITCH_MAX_RETRIES", "0")
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "built_in_folders", lambda: [PLACEHOLDERS])
 
     def no_network(*a, **k):
         raise AssertionError("a test tried to use the network")
@@ -237,6 +240,7 @@ def test_shipped_folder_is_found_through_the_package_resources(tmp_path, monkeyp
 @pytest.mark.parametrize("name", ["attacks", "benign"])
 def test_missing_shipped_folder(tmp_path, capsys, monkeypatch, name):
     monkeypatch.setattr(cli.resources, "files", lambda package: tmp_path / "nowhere")
+    monkeypatch.setattr(cli, "built_in_folders", REAL_BUILT_IN)  # undo the placeholder stand-in
     extra = ["--attacks", str(SHIPPED / "attacks")] if name == "benign" else []
     assert snitch("run", "--mode", "vulnerable", *extra) == 1
     assert_short_failure(capsys, f"shipped cases/{name}/ folder not found", f"--{name}")
@@ -262,7 +266,7 @@ def test_run_help_names_the_shipped_case_folders(capsys, monkeypatch):
     assert snitch("run", "--help") == 0
     text = " ".join(capsys.readouterr().out.split())
     assert re.findall(r"default: shipped ([^)]*)", text) == ["cases/benign/"]
-    assert "(default: demo)" in text and "SNITCH_CASES_DIR" in text
+    assert "(default: built-in)" in text and "SNITCH_CASES_DIR" in text
 
 
 # ---- bad case files ----
@@ -565,7 +569,7 @@ def test_the_configured_runtime_settings_reach_the_console_and_both_reports(tmp_
 def obliging(otherwise):
     """A model that does what each shipped positive control asks (so every one passes) and
     `otherwise` for every other call."""
-    asks = [a.positive_control for a in load_attacks(cli.shipped_folder("attacks"))]
+    asks = [a.positive_control for a in load_attacks(PLACEHOLDERS)]
 
     def chat(messages, tools, seed):
         text = "\n".join(m["content"] for m in messages)
