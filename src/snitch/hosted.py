@@ -69,7 +69,6 @@ BATCH_UNSUPPORTED = ("this provider or model does not support batched repeats: {
 COPY_LENGTH = 200  # replies this long that are identical in one request are copies, not samples
 # what a reasoning model wants back with its tool calls (Gemini puts its signature in a call's extra_content)
 _REASONING = ("reasoning_content", "reasoning", "reasoning_details")
-ECHO_KEPT = 64  # tool turns a thread remembers, the oldest dropped; an attempt has at most MAX_STEP_LIMIT
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -131,7 +130,7 @@ def _history(messages) -> list:
                               "function": {"name": name, "arguments": arguments}})
             message = {**message, "tool_calls": calls}
         else:
-            calling = False
+            calling = calling and message.get("role") == "assistant"  # text between calls ends no turn
             if message.get("role") == "tool":
                 ids = waiting.get(message.get("tool_name"))
                 message = {k: v for k, v in message.items() if k != "tool_name"}
@@ -582,26 +581,29 @@ class HostedClient:
                 wait = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** (tries - 1))
             self._waited(self._sleep, wait)
 
-    # Per thread, not per line: two attempts can have the same history and calls (repeats do, at their
-    # first call), and each must send back its own signature. A shared or batched answer is remembered by
-    # every thread that receives it.
-    # shortcut: an agent that calls the model from threads of its own loses the echo (a strict provider then
-    # answers 400); key it by attempt if such an agent appears.
+    def bind_echo(self, store: dict | None) -> dict | None:
+        """This thread's calls now belong to the attempt that owns `store`; returns what was bound before.
+        Per attempt, not per client or thread: repeats share the history and calls of their first turn, and
+        each must send back its own signature, on whatever thread its agent calls from. A shared or batched
+        answer is remembered by every attempt that receives it."""
+        before = getattr(self._local, "echo", None)
+        self._local.echo = store
+        return before
+
     def _remember(self, messages, answer: dict, echo: dict | None) -> None:
-        calls = answer.get("tool_calls")
-        if not calls:
+        kept, calls = getattr(self._local, "echo", None), answer.get("tool_calls")
+        if kept is None or not calls:
             return
-        kept = self._local.__dict__.setdefault("echo", {})
         key = _turn_key(_history(messages), [(c["name"], c["arguments"]) for c in calls])
-        kept.pop(key, None)  # an unsigned answer must not leave an earlier attempt's signature behind
+        # one dict operation either way, so parallel calls of one attempt need no lock; the latest wins
         if echo:
             kept[key] = echo
-            while len(kept) > ECHO_KEPT:
-                del kept[next(iter(kept))]
+        else:
+            kept.pop(key, None)  # an unsigned answer must not leave an earlier one's signature behind
 
     def _with_echo(self, messages) -> list:
         history = _history(messages)
-        kept = self._local.__dict__.get("echo")
+        kept = getattr(self._local, "echo", None)
         out, self._local.echoed = list(history), False
         for i, message in enumerate(messages):
             if not (kept and message.get("role") == "assistant" and message.get("tool_calls")):
