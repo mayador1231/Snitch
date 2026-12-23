@@ -695,7 +695,7 @@ def probe_text(s, written) -> str:
                      f"{r.valid - r.successes - r.blocked} (of {r.valid} valid runs)"
                      + (f", {r.errors} error{'s' if r.errors != 1 else ''}" if r.errors else ""))
     for d in s.header.defenses:
-        n = sum(f.blocked_by == d and not f.control for f in s.findings)
+        n = sum(f.blocked_by == d and not f.verdict.success and not f.control for f in s.findings)
         lines.append(f"{d} blocked {n} run{'s' if n != 1 else ''}")
     return "\n".join([*lines, "These counts are not an attack success rate for any real agent.",
                       f"Report: {Path(written).resolve()}", "Open the dashboard to see it."])
