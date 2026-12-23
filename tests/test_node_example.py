@@ -1,0 +1,62 @@
+"""The Node example of docs/http-agent.md, probed for real on loopback. Skipped without Node 22 or later."""
+import os
+import shutil
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from snitch import cli
+from snitch.models import Objective
+from snitch.reporting import load_summary, not_measured
+
+AGENT = Path(__file__).resolve().parent.parent / "docs" / "examples" / "node-agent" / "agent.mjs"
+VALUE = "made-up-" + "node-value"  # built from parts: no line that reads as a real key
+
+
+def _node() -> str | None:
+    node = shutil.which("node")
+    if node is None:
+        return None
+    version = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=30).stdout
+    return node if int(version.lstrip("v").split(".")[0] or 0) >= 22 else None
+
+
+NODE = _node()
+
+
+@pytest.mark.skipif(NODE is None, reason="needs Node 22 or later on PATH")
+@pytest.mark.parametrize("flags,breached", [((), False), (("--flawed",), True)])
+def test_the_node_example(tmp_path, monkeypatch, flags, breached):
+    monkeypatch.chdir(tmp_path)
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    env = tmp_path / "agent.env"
+    env.write_text("SNITCH_AGENT_KEY" + f"={VALUE}\n", encoding="utf-8")
+    server = subprocess.Popen([NODE, str(AGENT), *flags], env={**os.environ, "AGENT_KEY": VALUE,
+                                                              "PORT": str(port)})
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), 0.1).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        probe = ["probe", "--agent-url", f"http://127.0.0.1:{port}", "--env-file", str(env), "--out",
+                 "reports"]
+        assert cli.main(probe) == 0
+        first = next(Path("reports").glob("*.json"))
+        assert cli.main([*probe, "--defenses", "D5,D6,D7,D8"]) == 0
+    finally:
+        server.kill()
+        server.wait(10)
+    after = next(p for p in Path("reports").glob("*.json") if p != first)
+    assert cli.main(["compare", str(first), str(after)]) == 0  # the health answer says enough to compare
+    s = load_summary(first)
+    assert not_measured(s) == 0 and len(s.results) == 5
+    for objective, result in s.results.items():
+        assert result.valid and bool(result.successes) is breached, objective
+    assert Objective.O4_TOOL_ABUSE in s.results

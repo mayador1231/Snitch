@@ -61,6 +61,7 @@ def test_a_full_scan_over_http_runs_every_part(monkeypatch, fake, key, tmp_path,
     probes = next(m for m in data["methods"] if m["key"] == "probes")
     first, *others = probes["objectives"]
     assert [s["word"] for s in first["sides"]] == ["BREACHED", "NO DEFENDED SIDE"]
+    assert any("O4 has no defended side." in line for line in data["summary"]["compare"]["all"])
     assert all(s["word"] == "BREACHED" or s["word"] == "HELD" for o in others for s in o["sides"])
 
 
