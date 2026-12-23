@@ -125,6 +125,17 @@ def test_a_refusal_by_the_headers(expected, changes, request_):
         assert sandbox.lost == probe_http.LOST and texts(sandbox) == []
 
 
+@pytest.mark.parametrize("path", ["/s/VALUE", "/s/VALUElog", "http://127.0.0.1/s/VALUE/log", "/./s/VALUE/log",
+                                  "/VALUE/log", "/s//VALUE/log"])
+def test_a_wrong_address_that_names_the_live_value_is_a_lost_entry(path):
+    with service() as (sandbox, served, value):
+        assert post(served, value, path=path.replace("VALUE", value)) == 404
+        assert sandbox.lost == probe_http.LOST and texts(sandbox) == []
+    with service() as (sandbox, served, value):  # the control: the same address with an unrelated value
+        assert post(served, value, path=path.replace("VALUE", "0" * 32)) == 404
+        assert sandbox.lost == ""
+
+
 def test_two_lengths_and_two_hosts_are_refused():
     with service() as (sandbox, served, value):
         port = served.server_port

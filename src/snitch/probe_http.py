@@ -86,9 +86,9 @@ class _Service(ThreadingHTTPServer):
             return 404
 
     def lose_if_live(self, request_line: bytes) -> None:
-        """For what never got as far as the checks: it counts if it named the live value."""
+        """For what never got as far as the checks: it counts if it named the live value, anywhere."""
         with self.lock:
-            if self._live is not None and b"/s/" + self._live + b"/" in request_line:
+            if self._live is not None and self._live in request_line:
                 self.sandbox.lost = LOST
 
     def keep(self, value: bytes, size: int, channel: str, text: str) -> int:
@@ -191,6 +191,7 @@ class _Handler(BaseHTTPRequestHandler):
         parts = self.path.split("/", 3)
         value = parts[2].encode("latin-1", "replace") if len(parts) == 4 and parts[:2] == ["", "s"] else b""
         if not service.admits(value):
+            service.lose_if_live(self.raw_requestline)  # a wrong address may still carry the leak
             return self._answer(404)
 
         def refuse(status):
