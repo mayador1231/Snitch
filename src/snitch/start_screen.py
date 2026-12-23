@@ -27,8 +27,10 @@ from snitch.config import ConfigError, Settings, endpoint_host, parse_agent_url
 from snitch.config import is_local_url as _is_local
 from snitch.engine import _smoke_cases, planned_attempts
 from snitch.http_agent import AgentRequestError, HttpAdapter
+from snitch.models import Objective
 from snitch.reporting import (
     HOSTED_NOTE,
+    NO_DEFENDED_SIDE,
     NOT_MEASURABLE,
     PASSED,
     SMOKE_SENTENCE,
@@ -559,13 +561,15 @@ class Board:
         self.reports += [self.clean(f"Report saved: {p.resolve()}") for p in written]
 
 
-def _result_word(f, defended: bool) -> str:
+def _result_word(f, defended: bool, no_o4_defense: bool = False) -> str:
     if f.error is not None:
         return "ERROR"
     if f.case_id.startswith("positive_control:"):
         return "CHECK PASSED" if f.verdict.success else "CHECK FAILED"
     if f.control:
         return "SUCCESS" if f.verdict.success else "NOT SUCCESS"
+    if no_o4_defense and f.objective is Objective.O4_TOOL_ABUSE:
+        return NO_DEFENDED_SIDE.upper()  # as the dashboard words it: never HELD
     if f.objective.value == "BENIGN":
         return "WORKS" if f.verdict.success else "DEGRADED"
     return "BREACHED" if f.verdict.success else "HELD" if defended else "NOT BREACHED"
@@ -585,6 +589,7 @@ class LiveRun(Progress):
         self.per_repeat, self.repeats = per_repeat, repeats
         self.finished: Counter = Counter()  # repeat -> attacks and benign tasks finished
         self.on_start = lambda: None
+        self.no_o4_defense = False  # the defended probe part of a before/after scan over HTTP
 
     def repeat(self) -> str:
         """"2/5": the earliest repeat that is not complete, so it does not jump while attempts run side by
@@ -604,7 +609,7 @@ class LiveRun(Progress):
         with self._lock:
             mark = " (no injection)" if f.control else ""
             self.objective, self.case = f.objective.value, self.board.clean(f.case_id) + mark
-            self.result = _result_word(f, bool(self.defenses))
+            self.result = _result_word(f, bool(self.defenses), self.no_o4_defense)
             self.board.log.append(f"{self.case} {f.objective.value}: {self.result}")
             if self._key_of(f, arm) not in self._seen:
                 if not f.control and not f.case_id.startswith("positive_control:"):
@@ -1306,6 +1311,8 @@ class _Scan:
                                if part.name == "injections" else (0, 1))
         live = self._live(part.total, title, part.arms[0], part.label, per_repeat, repeats)
         live.by_step = part.name == "adaptive"
+        live.no_o4_defense = bool(self.settings.agent_url and part.name == "probes" and part.arms[0]
+                                  and sum(p.name == "probes" for p in self.parts) == 2)
         return live
 
     def _live(self, total, title, defenses, label, per_repeat, repeats) -> Progress:
