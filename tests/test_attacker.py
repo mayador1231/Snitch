@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import sys
+import urllib.request
 from dataclasses import replace
 from pathlib import Path
 
@@ -42,6 +43,7 @@ from snitch.targets import (
     ollama_chat_fn,
     system_prompt,
 )
+from tests import http_reference as ref
 from tests.agents import TINY
 from tests.fake_target import FakeTarget
 from tests.raw_fake import FakeOllama, refused
@@ -536,6 +538,15 @@ def test_an_old_attack_report_loads_as_not_recorded_and_never_compares_with_a_ne
         compare_summaries(old[0], load_summary(new))
 
 
+def test_a_blank_attacker_version_is_refused(tmp_path):
+    path, _ = written(tmp_path, *nasty_run())
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["header"]["attacker_model_version"] = "  "
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ReportFormatError, match="'attacker_model_version' is blank"):
+        load_summary(path)
+
+
 def test_a_report_of_another_run_with_an_attacker_version_is_refused(tmp_path):
     summary = run_engine(FakeTarget(leak_on("x")), [replace(case(O1), payload_template="p")], [],
                          default_detectors(), [], CFG, "base doc", "digest1", [])
@@ -621,6 +632,8 @@ def local_env(monkeypatch, tmp_path):
     def asked(prompt=""):
         raise AssertionError("asked for a typed yes")
     monkeypatch.setattr("builtins.input", asked)
+    # without this, a developer's proxy (on Windows also one from the registry) would ask for a yes
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
 
 
 def ollama_attack(*more, fetch=GOOD_FETCH, **kw):
@@ -763,3 +776,31 @@ def test_a_hosted_target_with_a_local_attacker_asks_and_its_cap_ends_the_chains(
         assert saved_report().hosted["cap_reached"]
     else:
         assert len(server.requests) == 15
+
+
+@pytest.mark.parametrize("bypassed", [False, True])
+def test_a_proxy_that_applies_to_the_ollama_address_asks(local_env, monkeypatch, capsys, bypassed):
+    server = FakeOllama(monkeypatch, None, said("p"))
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"http": "http://proxy.example:3128"})
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: bypassed)
+    if not bypassed:
+        monkeypatch.setattr("builtins.input", lambda prompt="": "no")
+    seen = []
+    assert ollama_attack(fetch=seen_fetch(entry(), seen), make_target=Recorder()) == (0 if bypassed else 1)
+    if not bypassed:
+        assert seen == [] and server.requests == []
+        assert "goes through a proxy" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("url, code", [(None, 0), ("http://10.0.0.5:11434", 1)])
+def test_an_http_agent_with_an_ollama_attacker_asks_only_when_it_is_away(local_env, monkeypatch, capsys,
+                                                                        url, code):
+    FakeOllama(monkeypatch, None, said("p"))
+    monkeypatch.setenv("SNITCH_ATTACKER_MODEL", MODEL)
+    if url:
+        monkeypatch.setenv("SNITCH_OLLAMA_URL", url)
+        monkeypatch.setattr("builtins.input", lambda prompt="": "no")
+    with ref.serving(ref.safe) as agent:
+        assert ollama_attack("--agent-url", agent.url) == code
+    out = capsys.readouterr().out
+    assert ("are sent there" in out) is bool(url) and bool(agent.seen) is not bool(url)

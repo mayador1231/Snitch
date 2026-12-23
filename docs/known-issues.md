@@ -177,7 +177,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 - Not checked live: that Ollama's chat endpoint refuses an over-long prompt (`truncate: false`, `shift: false`) with the message of its generate endpoint. If it does not, preflight fails and no attack is sent.
 - When the history does not fit, the oldest attempt is left out. That depends only on `SNITCH_NUM_CTX`, which is compared, and is not recorded.
 - With two different models, Ollama may reload at each switch between attacker and target.
-- Proxy settings in the environment apply to these calls, as to the other Ollama calls.
+- System proxy settings apply to these calls, as to the other Ollama calls. If one applies to the Ollama address, the attacker is not called local and a typed `yes` is asked. Loopback is not exempt by itself: add it to `NO_PROXY`.
 - A cloud model used as the target is not detected. For the attacker, the signs of a remote model in Ollama's list are not verified, so a model is called local only with positive evidence.
 - A weak local attacker proves little: few successes do not mean the agent is safe.
 

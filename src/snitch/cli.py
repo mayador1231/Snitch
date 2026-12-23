@@ -16,6 +16,7 @@ import threading
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from contextlib import suppress
@@ -286,6 +287,10 @@ def attacker_away(attacker: Settings, fetch) -> str:
     elsewhere is said without any request."""
     if not is_local_url(attacker.ollama_url):
         return f"Ollama at {endpoint_host(attacker.ollama_url)} is not on this machine."
+    url = urllib.parse.urlsplit(attacker.ollama_url)  # urllib picks a proxy by the scheme
+    if url.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(url.netloc):
+        return ("The connection to Ollama goes through a proxy from the system's settings, so it leaves "
+                "this machine.")
     entry, _ = _ollama_entry(attacker, fetch)
     tag = _full_name(attacker.model).rpartition(":")[2].lower()
     size = entry.get("size")

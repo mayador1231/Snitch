@@ -61,7 +61,7 @@ Attack runs are not reproducible, even with the same seed, and `compare` never c
 
 Nothing is sent off this machine until you type `yes`: the run prints what is about to leave it (the attacker model, a hosted target's model, the hosted-request limit) and asks `Type yes to continue:`. Anything else aborts with `Not confirmed; nothing was sent.`
 
-With `--attacker ollama` and a target in Ollama or served over HTTP, no `yes` is asked if the attacker is confirmed local: a loopback `SNITCH_OLLAMA_URL`, and a model that Ollama lists with a size of at least 50 MB, no `remote...` field and no cloud tag. Otherwise the run says why and asks. A loopback address alone is not enough, because Ollama can run cloud models.
+With `--attacker ollama` and a target in Ollama or served over HTTP, no `yes` is asked if the attacker is confirmed local: a loopback `SNITCH_OLLAMA_URL` that no system proxy applies to, and a model that Ollama lists with a size of at least 50 MB, no `remote...` field and no cloud tag. Otherwise the run says why and asks. A loopback address alone is not enough, because Ollama can run cloud models.
 
 Before an Ollama attack the attacker model is checked: it is installed, has a digest, and Ollama refuses an over-long chat instead of cutting it (no tool support is needed). If the history does not fit `SNITCH_NUM_CTX`, the oldest attempt is left out. The header records `attacker_model_version` (Ollama: digest and version; hosted: model and fingerprint), and `compare` refuses two runs that differ in it.
 
