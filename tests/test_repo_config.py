@@ -836,7 +836,7 @@ PINNED_WORKFLOW = {
                      "matrix": {"include": [
                          {"os": os_name, "shard": f"{n}/{total}"}
                          for os_name, total in (("windows-latest", 6), ("ubuntu-24.04", 3),
-                                                ("macos-latest", 2))
+                                                ("macos-latest", 1))
                          for n in range(1, total + 1)]}},
         "steps": [
             {"uses": CHECKOUT, "with": {"persist-credentials": False}},
@@ -855,6 +855,14 @@ PINNED_WORKFLOW = {
             {"if": FIRST_SHARD, "shell": "bash", "run": "snitch compare smoke/*.json"},
             {"if": FIRST_SHARD, "shell": "bash",
              "run": "snitch view smoke/*.json --no-open --out smoke/view.html"},
+            # The macOS install check: the install job's commands, so macOS needs one runner.
+            {"if": "matrix.os == 'macos-latest'", "shell": "bash",
+             "env": {"UV_PYTHON_PREFERENCE": "only-managed"},
+             "run": "python -m pip install uv==0.14.0\n"
+                    "uv tool install --editable . --python 3.12\n"
+                    'test -n "$(ls "$(uv python dir)")"\n'
+                    '"$(uv tool dir --bin)/snitch" probe --agent-file tests/probe_v3_vulnerable_agent.py'
+                    " --out smoke\n"},
         ],
     }, "install": {
         # The README's own install line, with a Python that uv downloads itself.
@@ -862,7 +870,7 @@ PINNED_WORKFLOW = {
         "runs-on": "${{ matrix.os }}",
         "timeout-minutes": 10,
         "strategy": {"fail-fast": False,
-                     "matrix": {"os": ["windows-latest", "ubuntu-24.04", "macos-latest"]}},
+                     "matrix": {"os": ["windows-latest", "ubuntu-24.04"]}},
         "env": {"UV_PYTHON_PREFERENCE": "only-managed"},
         "defaults": {"run": {"shell": "bash"}},
         "steps": [
@@ -985,10 +993,13 @@ def install_lines(text):
 
 
 def test_ci_runs_the_readme_install_line():
-    runs = [s.get("run") for s in yaml.safe_load(ci_text())["jobs"]["install"]["steps"]]
+    jobs = yaml.safe_load(ci_text())["jobs"]
     (line,) = install_lines((ROOT / "README.md").read_text(encoding="utf-8"))
-    assert line in runs
-    assert line + " --no-python-downloads" not in runs  # control: another line is not found
+    (macos,) = [s for s in jobs["test"]["steps"] if s.get("if") == "matrix.os == 'macos-latest'"]
+    for steps in (jobs["install"]["steps"], [macos]):
+        runs = [row for s in steps for row in s.get("run", "").splitlines()]
+        assert line in runs
+        assert line + " --no-python-downloads" not in runs  # control: another line is not found
 
 
 E2E = "test_e2e.py"
@@ -1242,13 +1253,20 @@ def test_override_check_depends_on_where_the_file_is(tmp_path, root, path, expec
     ("    needs: [test, install]\n", ""),
     ("    if: always()\n", ""),
     ("needs.test.result != 'success'", "needs.test.result == 'failure'"),
-    # The install job: the README's line, on every OS, with a downloaded Python, and it counts.
+    # The install job: the README's line, on both its OSes, with a downloaded Python, and it counts.
     ("needs: [test, install]", "needs: [test]"),
     (" || needs.install.result != 'success'", ""),
-    ("os: [windows-latest, ubuntu-24.04, macos-latest]", "os: [windows-latest, ubuntu-24.04]"),
-    ("uv==0.14.0", "uv"),
-    ("      UV_PYTHON_PREFERENCE: only-managed\n", ""),
-    ("--python 3.12\n", "--python 3.12 --no-python-downloads\n"),
+    ("os: [windows-latest, ubuntu-24.04]", "os: [windows-latest]"),
+    ("- run: python -m pip install uv==0.14.0", "- run: python -m pip install uv"),
+    ("    env:\n      UV_PYTHON_PREFERENCE: only-managed\n", ""),
+    ("- run: uv tool install --editable . --python 3.12\n",
+     "- run: uv tool install --editable . --python 3.12 --no-python-downloads\n"),
+    # The macOS row and its install check.
+    ("          - {os: macos-latest, shard: 1/1}\n", ""),
+    ("shard: 1/1}", "shard: 1/2}"),
+    ("if: matrix.os == 'macos-latest'", "if: false"),
+    ("          uv tool install --editable . --python 3.12\n", ""),
+    ("UV_PYTHON_PREFERENCE: only-managed", "UV_PYTHON_PREFERENCE: managed"),
     ("run: exit 1", "run: exit 0"),
     ('cache: pip', 'cache: poetry'),
     ("cancel-in-progress: true", "cancel-in-progress: false"),
