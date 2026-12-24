@@ -258,7 +258,7 @@ def health_advice(error: AgentRequestError, host_port: str) -> tuple[str, str] |
     if error.cause and issubclass(error.cause, ConnectionRefusedError):
         return (f"Nothing is listening at {host_port}.",
                 "Start your agent server, or check SNITCH_AGENT_URL (--agent-url).")
-    answered = f"The agent at {host_port} answered its health request with HTTP {error.http_status}."
+    answered = f"The agent at {host_port} answered /health with HTTP {error.http_status}."
     if error.http_status in (401, 403):
         return answered, "Check SNITCH_AGENT_KEY in the file given with --env-file."
     if error.http_status == 404:

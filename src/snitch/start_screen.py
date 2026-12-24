@@ -24,7 +24,7 @@ from snitch import __version__, case_sets, cli, stop
 from snitch import run_screen as views
 from snitch.attacker import DEFAULT_BUDGET
 from snitch.attacks import CaseFileError, case_files, load_benign_tasks
-from snitch.config import ConfigError, Settings, cause_of, endpoint_host, parse_agent_url
+from snitch.config import ConfigError, Settings, endpoint_host, parse_agent_url
 from snitch.config import is_local_url as _is_local
 from snitch.engine import _smoke_cases, planned_attempts
 from snitch.http_agent import AgentRequestError, HttpAdapter, health_advice
@@ -994,7 +994,7 @@ def resolve(session: Session, environ: dict) -> Plan:
         taken = next((n for n in ("SNITCH_API_KEY", "SNITCH_API_BASE_URL") if n in environ), None)
         if taken:
             remove = f"Remove-Item Env:{taken}" if cli.WINDOWS else f"unset {taken}"
-            refusal = (f"this window sets {taken}, which would override the env file.\n"
+            refusal = (f"this window's {taken} would override the env file.\n"
                        f"Remove it first: {remove}")
         elif settings and any(not values.get(n, "").strip() for n in _hosted_needs(values)):
             refusal = f"the env file must hold {', '.join(_hosted_needs(values))}."
@@ -1027,7 +1027,7 @@ def _installed(url: str, fetch) -> tuple[list | None, bool]:
         data = json.loads(fetch(url.rstrip("/") + "/api/tags", cli.PREFLIGHT_TIMEOUT_S))
         return [{**m, "name": str(m["name"])} for m in data["models"]], False
     except Exception as e:  # the cause may contain the URL's password
-        return None, issubclass(cause_of(e), ConnectionRefusedError)
+        return None, cli.nothing_listens(e, url)
 
 
 def _has_tools(entry: dict) -> bool:
@@ -2241,6 +2241,8 @@ class _Screen:
                     self.brief = True
                     how = "the left and right arrows" if self.arrows else "m"
                     advice = f"\nStart Ollama, or choose another provider with {how}"
+                    if now.hint.endswith(cli.ollama_refused("")[1]):  # it has said how to start it
+                        advice = f"\nOr choose another provider with {how}"
                     self._say(f"Not ready: {now.hint}{advice if now.deferred else ''}", plan.keys)
                     return
             if local_attacker:

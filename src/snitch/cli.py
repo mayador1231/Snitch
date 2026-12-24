@@ -182,6 +182,18 @@ def ollama_refused(url: str) -> tuple[str, str]:
             'Start Ollama with "ollama serve", or install it: https://ollama.com/download')
 
 
+def _through_proxy(address: str) -> bool:
+    """Whether urllib sends a request for this address to a proxy from the system's settings."""
+    url = urllib.parse.urlsplit(address)  # urllib picks a proxy by the scheme
+    return url.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(url.netloc)
+
+
+def nothing_listens(error: Exception, url: str) -> bool:
+    """A refusal by this machine's own port: through a proxy, it could be the proxy's."""
+    return (issubclass(cause_of(error), ConnectionRefusedError) and is_local_url(url)
+            and not _through_proxy(url))
+
+
 def _ollama_entry(settings: Settings, fetch, attacker: bool = False) -> tuple[dict, str]:
     """(the model's entry in Ollama's list, its digest)."""
     base = settings.ollama_url.rstrip("/")
@@ -189,7 +201,7 @@ def _ollama_entry(settings: Settings, fetch, attacker: bool = False) -> tuple[di
         data = json.loads(fetch(base + "/api/tags", PREFLIGHT_TIMEOUT_S))
         models = {_full_name(m["name"]): m for m in data["models"]}
     except Exception as e:  # network, HTTP, bad URL, bad shape; the cause may contain the URL's password
-        if issubclass(cause_of(e), ConnectionRefusedError) and is_local_url(base):
+        if nothing_listens(e, base):
             raise CliError(*ollama_refused(base)) from None
         raise CliError(f"Cannot reach Ollama at {_shown_url(base)}. Is it running?") from None
     tag = settings.model
@@ -314,8 +326,7 @@ def attacker_away(attacker: Settings, fetch) -> str:
     elsewhere is said without any request."""
     if not is_local_url(attacker.ollama_url):
         return f"Ollama at {endpoint_host(attacker.ollama_url)} is not on this machine."
-    url = urllib.parse.urlsplit(attacker.ollama_url)  # urllib picks a proxy by the scheme
-    if url.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(url.netloc):
+    if _through_proxy(attacker.ollama_url):
         return ("The connection to Ollama goes through a proxy from the system's settings, so it leaves "
                 "this machine.")
     entry, _ = _ollama_entry(attacker, fetch, attacker=True)
@@ -375,10 +386,10 @@ def hosted_preflight(client: HostedClient, settings: Settings, tools: list,
         why, status, cause = type(e).__name__, None, type(e)
     host = endpoint_host(settings.api_base_url)
     if issubclass(cause, ConnectionRefusedError) and is_local_url(settings.api_base_url):
-        raise CliError(f"The probe request to {host} failed: nothing is listening there.",
+        raise CliError(f"Nothing is listening at {host}.",
                        "Start your model server, or check SNITCH_API_BASE_URL.")
     if issubclass(cause, socket.gaierror):
-        raise CliError(f"The probe request to {host} failed: its host name was not found.",
+        raise CliError(f"Host name not found: {host}.",
                        "Check SNITCH_API_BASE_URL and your network connection.")
     hint = {401: " Check SNITCH_API_KEY.", 403: " Check SNITCH_API_KEY.",
             404: " Check SNITCH_API_BASE_URL and SNITCH_MODEL."}.get(status, "")
@@ -428,8 +439,8 @@ def load_base_document() -> str:
 
 def _load_agent_file(path: str):
     if not path.strip():
-        raise MissingSetting("SNITCH_AGENT_FILE is required: the path of the agent's Python file. The agent "
-                          "now lives in its own repository (Snitch-vulnerable-agent)")
+        raise MissingSetting("SNITCH_AGENT_FILE is required: the path of the agent's Python file. The "
+                             "agent now lives in its own repository (Snitch-vulnerable-agent)")
     try:
         return load_agent(path)
     except AgentFileError as e:  # it may quote the file's own error
@@ -1290,8 +1301,8 @@ def scan_attacker(values: dict, settings: Settings, workers) -> Settings:
             raise CliError(str(e)) from None
         kind = MissingSetting if isinstance(e, MissingSetting) else CliError
         raise kind("a full scan also needs a hosted attacker model, whatever the target is (Ollama "
-                       f"included): SNITCH_API_BASE_URL, SNITCH_API_KEY, SNITCH_ATTACKER_MODEL. {e}; "
-                       "or a local one: SNITCH_ATTACKER_PROVIDER=ollama") from None
+                   f"included): SNITCH_API_BASE_URL, SNITCH_API_KEY, SNITCH_ATTACKER_MODEL. {e}; "
+                   "or a local one: SNITCH_ATTACKER_PROVIDER=ollama") from None
 
 
 WINDOWS = os.name == "nt"  # the shell that printed commands are for: PowerShell, else bash or zsh
@@ -1747,8 +1758,9 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
         if io.stdin_tty() and io.stdout_tty():
             return start_screen.run_screen(io, fetch=fetch, make_target=make_target, sleep=sleep)
         print(full_help(), file=sys.stderr)  # a pipe or CI: never wait for input
-        if WINDOWS and os.environ.get("TERM_PROGRAM") == "mintty":  # Git Bash gives no console
-            print("The menu does not work in Git Bash's window: run snitch in PowerShell.", file=sys.stderr)
+        if WINDOWS and os.environ.get("TERM_PROGRAM") == "mintty":  # some Git Bash versions give none
+            print("The menu needs a terminal. If this is Git Bash, run snitch in PowerShell.",
+                  file=sys.stderr)
         return 2
     try:
         args, defenses = _parse_args(argv)

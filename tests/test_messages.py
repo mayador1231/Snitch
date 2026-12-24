@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import urllib.request
 import webbrowser
 from contextlib import contextmanager
 from dataclasses import replace
@@ -36,9 +37,9 @@ TEXTS = {
              "  uv tool install --editable . --with langgraph --python 3.12"),
     "3 pip": ("error: --langgraph needs the optional package. In Snitch's folder run:\n"
               '  python -m pip install -e ".[graph]"'),
-    "4 windows": ("this window sets SNITCH_API_BASE_URL, which would override the env file.\n"
+    "4 windows": ("this window's SNITCH_API_BASE_URL would override the env file.\n"
                   "Remove it first: Remove-Item Env:SNITCH_API_BASE_URL"),
-    "4 posix": ("this window sets SNITCH_API_BASE_URL, which would override the env file.\n"
+    "4 posix": ("this window's SNITCH_API_BASE_URL would override the env file.\n"
                 "Remove it first: unset SNITCH_API_BASE_URL"),
     5: ("error: cannot read env file .env: No such file or directory.\n"
         "Copy .env.example to .env and fill it in."),
@@ -46,16 +47,16 @@ TEXTS = {
     "7 line": "Snitch's Python does not have it; the agent's own folder is not searched:",
     8: ("error: Nothing is listening at 127.0.0.1:8000.\n"
         "Start your agent server, or check SNITCH_AGENT_URL (--agent-url)."),
-    9: ("error: The agent at 127.0.0.1:8000 answered its health request with HTTP 401.\n"
+    9: ("error: The agent at 127.0.0.1:8000 answered /health with HTTP 401.\n"
         "Check SNITCH_AGENT_KEY in the file given with --env-file."),
-    10: ("error: The agent at 127.0.0.1:8000 answered its health request with HTTP 404.\n"
+    10: ("error: The agent at 127.0.0.1:8000 answered /health with HTTP 404.\n"
          "It must answer GET /health: see docs/http-agent.md"),
-    11: ("error: The probe request to 127.0.0.1:8000 failed: nothing is listening there.\n"
+    11: ("error: Nothing is listening at 127.0.0.1:8000.\n"
          "Start your model server, or check SNITCH_API_BASE_URL."),
-    12: ("error: The probe request to api.example failed: its host name was not found.\n"
+    12: ("error: Host name not found: generativelanguage.googleapis.com.\n"
          "Check SNITCH_API_BASE_URL and your network connection."),
     13: "Could not open a browser: open the dashboard file above yourself.",
-    14: "The menu does not work in Git Bash's window: run snitch in PowerShell.",
+    14: "The menu needs a terminal. If this is Git Bash, run snitch in PowerShell.",
     15: "Could not copy: no graphical session here (for example over SSH)",
     16: "Snitch needs SQLite 3.31 or later for the agent's queries; this one is 3.30.1",
     17: ("Snitch is not installed for this Python. In Snitch's folder run:\n"
@@ -68,8 +69,13 @@ def shown(row):
     return TEXTS[row].removeprefix("error: ")
 
 
+# what the menu prints in front of a first line
+PREFIXES = {1: "Not ready: ", "4 windows": "Not started: ", "4 posix": "Not started: "}
+
+
 def test_every_fixed_line_fits_80_columns():
-    assert [x for text in TEXTS.values() for x in text.split("\n") if len(x) > 79] == []
+    texts = [*TEXTS.values(), *(prefix + shown(row) for row, prefix in PREFIXES.items())]
+    assert [x for text in texts for x in text.split("\n") if len(x) > 79] == []
 
 
 @pytest.fixture(autouse=True)
@@ -78,6 +84,7 @@ def clean_env(tmp_path, monkeypatch):
         monkeypatch.delenv(name)
     monkeypatch.setenv("SNITCH_REPEATS", "1")
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)  # on Windows also from the registry
     monkeypatch.setattr(cli, "built_in_folders", lambda: [PLACEHOLDERS])
 
 
@@ -132,6 +139,37 @@ def test_ollama_refused_in_the_menu(capsys, monkeypatch):
     assert "Provider and model\n" + shown(1) + "\n" in r.out
     r = drive(capsys, "m", "q", "q", fetch=fetch)
     assert "Provider and model\nOllama does not answer.\n" in r.out
+
+
+@pytest.mark.parametrize("bypassed", [False, True])
+def test_ollama_refused_through_a_proxy_may_be_the_proxys(capsys, monkeypatch, bypassed):
+    monkeypatch.setenv("SNITCH_MODEL", MODEL)
+    monkeypatch.setenv("SNITCH_AGENT_FILE", str(TINY))
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"http": "http://proxy.example:3128"})
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: bypassed)
+
+    def closed(url, timeout, body=None):
+        raise ConnectionRefusedError()
+
+    old = f"Ollama does not answer at {OLLAMA_URL}. Is it running?"
+    assert run_ollama(capsys, fetch=closed) == (TEXTS[1] if bypassed else
+                                                f"error: Cannot reach Ollama at {OLLAMA_URL}. Is it running?"
+                                                ) + "\n"
+    assert status(closed).hint == (shown(1) if bypassed else old)
+    r = drive(capsys, "m", "q", "q", fetch=closed)
+    assert (shown(1) if bypassed else "Provider and model\nOllama does not answer.") in r.out
+
+
+def test_the_menu_advice_does_not_repeat_how_to_start_ollama(capsys, monkeypatch):
+    monkeypatch.setenv("SNITCH_MODEL", MODEL)
+    monkeypatch.setenv("SNITCH_AGENT_FILE", str(TINY))
+
+    def closed(url, timeout, body=None):
+        raise ConnectionRefusedError()
+
+    r = drive(capsys, "1", "1", "1", "q", fetch=closed)  # evaluation, injection scan, undefended
+    assert f"Not ready: {shown(1)}\nOr choose another provider with m\n" in r.out
+    assert "Start Ollama, or" not in r.out
 
 
 # ---- 2: the attacker model is not installed ----
@@ -327,7 +365,7 @@ def test_hosted_probe_refused(monkeypatch):
 
 def test_hosted_probe_host_name_not_found(monkeypatch):
     connect_fails(monkeypatch, socket.gaierror(11001, "getaddrinfo failed"))
-    assert hosted_error("https://api.example/v1") == TEXTS[12]
+    assert hosted_error("https://generativelanguage.googleapis.com/v1") == TEXTS[12]
     connect_fails(monkeypatch, ConnectionResetError())
     assert hosted_error("https://api.example.com/v1") == failed("api.example.com", "ConnectionResetError")
 
