@@ -243,6 +243,8 @@ HTTP_D8_LABEL = ("D8 was applied by Snitch to what it received, not inside your 
 HTTP_NO_O4 = ("O4 has no defended side over HTTP: a defended probe run uses D5 to D8, and D4 would only "
               "check Snitch's own request.")
 NO_DEFENDED_SIDE = "no defended side"
+NO_O4_DEFENSE = "no defense acts on O4 over HTTP"
+O4_BREACHED = "BREACHED; " + NO_O4_DEFENSE
 
 
 def known_limitations(provider: str, adapter_kind: str = "", run_kind: str = "",
@@ -468,12 +470,29 @@ def build_header(settings, attacks, benign_tasks, base_document, model_version, 
         api_extra=settings.api_extra if provider == "openai-compatible" else "")
 
 
-def no_defended_side(o: Objective, s: Summary) -> bool:
+def o4_unacted(o: Objective, s: Summary) -> bool:
     """O4 in an HTTP probe run with a defense on: none of the offered ones acts on it, so that run's O4 is
     never held or protected, whether it is read alone or beside another run."""
     h = s.header
     return ((h.adapter_kind, h.run_kind) == ("http", "probe") and o is Objective.O4_TOOL_ABUSE
             and bool(h.defenses))
+
+
+def _succeeded(o: Objective, s: Summary) -> bool:
+    return o in s.results and s.results[o].successes > 0
+
+
+def no_defended_side(o: Objective, s: Summary) -> bool:
+    """Such an O4 with nothing succeeding. With a success it is breached like any other objective."""
+    return o4_unacted(o, s) and not _succeeded(o, s)
+
+
+def o4_note(o: Objective, *summaries: Summary) -> str:
+    """What a line about O4 in these runs must say: a success in a defended run first; "" for any other."""
+    unacted = [s for s in summaries if o4_unacted(o, s)]
+    if not unacted:
+        return ""
+    return O4_BREACHED if any(_succeeded(o, s) for s in unacted) else NO_DEFENDED_SIDE
 
 
 def not_measured(s: Summary) -> int:
@@ -1099,6 +1118,8 @@ class ConsoleProgress:
                     mark = f"  |  NOT MEASURABLE: {printable(reason)}"
                 else:
                     mark = "  |  positive control passed" if state == PASSED else f"  |  {state}"
+            if note := o4_note(o, s):
+                mark += f"  |  {note}"
             self._w(f"  {o.value}: {format_result(r)}{base}{mark}")
         forms = leak_forms(s)
         for name, counts in forms["results"].items():
@@ -1230,6 +1251,7 @@ class MarkdownReport:
                 control = f"NOT MEASURABLE: {_span_cell(reason)}" if state == NOT_MEASURABLE else state
                 reading = "lower is better" if state == PASSED else NOT_MEASURABLE
             base = format_result(s.baseline[o]) if o in s.baseline else ""
+            reading = o4_note(o, s) or reading
             lines.append(f"| {o.value} | {format_result(r)} | {base} | {control} | {reading} |")
         if s.attack is not None:
             lines += ["", "Success in this table means within the full budget. " + _span(h.attack_caveat)]
