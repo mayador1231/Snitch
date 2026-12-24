@@ -806,7 +806,7 @@ PINNED_WORKFLOW = {
                      "matrix": {"include": [
                          {"os": os_name, "shard": f"{n}/{total}"}
                          for os_name, total in (("windows-latest", 6), ("ubuntu-24.04", 3),
-                                                ("macos-latest", 3))
+                                                ("macos-latest", 2))
                          for n in range(1, total + 1)]}},
         "steps": [
             {"uses": CHECKOUT, "with": {"persist-credentials": False}},

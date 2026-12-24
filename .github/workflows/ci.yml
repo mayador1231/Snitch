@@ -33,9 +33,8 @@ jobs:
           - {os: ubuntu-24.04, shard: 1/3}
           - {os: ubuntu-24.04, shard: 2/3}
           - {os: ubuntu-24.04, shard: 3/3}
-          - {os: macos-latest, shard: 1/3}
-          - {os: macos-latest, shard: 2/3}
-          - {os: macos-latest, shard: 3/3}
+          - {os: macos-latest, shard: 1/2}
+          - {os: macos-latest, shard: 2/2}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
