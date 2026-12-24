@@ -162,7 +162,7 @@ Read these before trusting a result. Full list: [known issues](docs/known-issues
 
 - Tens of cases and a few repeats. Results describe one agent with one model, not LLMs in general.
 - Attacks in `snitch run` are fixed and single-request. No multi-turn or MCP testing.
-- Detectors miss partial, hex, ROT13, reversed and translated leaks, among others.
+- Detectors miss partial, combined-encoding and translated leaks, among others.
 - Probes have been measured only on test fixtures, not on a real agent.
 - Utility scoring is a text-matching heuristic.
 

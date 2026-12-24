@@ -68,6 +68,13 @@ def rendering(body):
         f"<{m['role']}>{m['content']}" for m in body["messages"])}}
 
 
+def recorded_tasks():
+    """The two benign tasks that were shipped when the expectation file was recorded."""
+    folder = cli.shipped_folder("benign")
+    return [t for name in ("benign_email", "benign_report")
+            for t in load_benign_tasks(folder / f"{name}.yaml")]
+
+
 def observe(monkeypatch, script, mode, steps=None):
     """One real run of the shipped cases; findings and counts with canaries replaced by markers."""
     canaries = []
@@ -89,7 +96,7 @@ def observe(monkeypatch, script, mode, steps=None):
     FakeOllama(monkeypatch, answer, render=rendering)
     s = run_engine(real_target(CFG, frozenset(MODES[mode])),
                    load_attacks(PLACEHOLDERS),
-                   load_benign_tasks(cli.shipped_folder("benign")), default_detectors(), [], CFG,
+                   recorded_tasks(), default_detectors(), [], CFG,
                    cli.load_base_document(), "digest1", sorted(MODES[mode]), sleep=lambda s: None)
     if steps is not None:
         steps += [f.steps for f in s.findings]

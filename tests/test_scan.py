@@ -369,7 +369,7 @@ def test_a_full_scan_on_the_run_screen_has_a_panel_per_part_and_full_bars(monkey
     keys = ["enter", "2", "enter", "3", "enter", "enter", "enter", "q"]
     r = menu(capsys, monkeypatch, fake, key, tmp_path, keys=keys, height=lambda: 200, poll=lambda: "")
     out = re.sub("\x1b\\[[0-9;?]*[A-Za-z]", "", r.out)
-    assert [x.total for x in made] == [14, 14, 46, made[3].total, made[3].total]
+    assert [x.total for x in made] == [14, 14, 62, made[3].total, made[3].total]
     assert [x.done for x in made] == [x.total for x in made]  # arms and unused adaptive attempts count
     for needle in ("PART 1 OF 5: PROBES UNDEFENDED", "PART 3 OF 5: INJECTIONS UNDEFENDED AND DEFENDED",
                    "PART 5 OF 5: ADAPTIVE DEFENDED", "QUEUED / WAITING", "PROBES: UNDEFENDED (COMPLETE)",

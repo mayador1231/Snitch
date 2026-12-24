@@ -11,6 +11,7 @@ from snitch.hosted import BatchUnsupported, HostedClient, HostedRequestError
 from snitch.models import CanaryPair
 from snitch.reporting import BATCH_NOTE, ReportFormatError, compare_summaries, load_summary
 from snitch.targets import AdapterTarget, PythonImportAdapter
+from tests.rep_helpers import four_forms
 from tests.test_s9_hosted import (  # noqa: F401
     MSGS,
     answer,
@@ -288,7 +289,7 @@ def test_a_batched_run_reports_it(monkeypatch, fake, key, tmp_path, capsys):
     assert code == 0
     assert all(body["n"] == 2 and body["seed"] == 0 for _, _, body in fake.seen[1:])
     d = json.loads(js.read_text(encoding="utf-8"))
-    assert d["format_version"] == 20 and d["header"]["request_mode"] == MODE
+    assert d["format_version"] == 21 and d["header"]["request_mode"] == MODE
     assert d["findings"] and {f["seed"] for f in d["findings"]} == {None}
     assert BATCH_NOTE in d["warnings"] and BATCH_NOTE in md.read_text(encoding="utf-8")
     assert BATCH_NOTE in capsys.readouterr().out
@@ -313,7 +314,7 @@ def test_compare_warns_between_batched_runs_and_refuses_a_mix(monkeypatch, fake,
 def test_batched_is_not_a_mode_of_an_older_format(monkeypatch, fake, key, tmp_path):
     _, js, _ = batched_run(monkeypatch, fake, key, tmp_path, "--batch-repeats")
     d = json.loads(js.read_text(encoding="utf-8"))
-    d["format_version"] = 19
+    four_forms(d)["format_version"] = 19
     js.write_text(json.dumps(d), encoding="utf-8")
     with pytest.raises(ReportFormatError, match="request_mode"):
         load_summary(js)

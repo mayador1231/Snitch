@@ -25,6 +25,15 @@ IDENTITY = {"adapter_kind": "fake", "agent_id": "FakeTarget",
 SETTINGS = Settings("tag:1b", 0.0, 7, 1, 5, 1.0, 0, "http://x")
 
 
+def four_forms(doc):
+    """A saved report's leak-form counts as formats 12 to 20 wrote them; changes and returns doc."""
+    for section in doc.get("leak_forms", {}).values():
+        for counts in section.values():
+            for name in ("hex", "rot13", "reversed"):
+                counts.pop(name, None)
+    return doc
+
+
 def verdict(obj, success, evidence):
     # a canary leak always names its form (format 12)
     return Verdict(success, evidence, "plain" if success and obj in (O1, O3) else None)
