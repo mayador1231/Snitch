@@ -5,6 +5,7 @@ The source of the two sections below is `docs/spec.md`; this copy and the plan m
 ## Global Constraints
 
 - Python 3.12. The package, its import name and the CLI command are all `snitch`. Installed from GitHub with an editable install; never published to PyPI.
+- Supported on Windows, macOS and Linux; CI runs the tests on all three.
 - Dependencies: PyYAML at runtime; pytest, pytest-xdist and ruff as development tools; nothing else without asking the user first.
 - The default test run uses no model and no network. Exactly one end-to-end test needs a running local model; it carries a `slow` marker and is skipped by default.
 - Configuration comes only from environment variables, validated once at startup. The `.env` file is never committed; the ignore file also covers caches, virtual environments and the reports folder. An `.env.example` documents every setting.

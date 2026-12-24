@@ -41,6 +41,9 @@ Rules:
 
 Limits of the guard (it is a safety net, not a reason to relax these rules):
 
+- It needs git 2.41 or later (for `--attr-source`) and a `python` command on PATH: activate the
+  virtual environment before starting Claude Code. Without them you cannot see a diff; say so in
+  your report.
 - It runs only after workspace trust has been accepted for this folder, and `onFailure: block`
   (which blocks the call if the guard cannot start or times out) needs Claude Code 2.1.295 or
   later. Without either, Bash may be limited only by the normal permission rules.

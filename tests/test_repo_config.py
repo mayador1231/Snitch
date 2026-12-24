@@ -63,7 +63,8 @@ def test_claude_md_matches_plan():
 
 
 @pytest.mark.parametrize("old, new", [("PyYAML at runtime", "anything at runtime"),
-                                      ("Failures are data", "Failures are crashes")])
+                                      ("Failures are data", "Failures are crashes"),
+                                      ("CI runs the tests on all three", "CI runs the tests on one")])
 def test_altered_plan_is_detected(old, new):
     plan = plan_text()
     assert old in plan
@@ -371,6 +372,22 @@ def test_skill_loading_command_works():
     assert result.returncode == 0, result.stderr
 
 
+def skill_commands_ok(text):
+    """The one check, used by the real test and by every control."""
+    block = re.search(r"virtual environment activated:\n\n```shell\n(.*?)\n```", text, re.S)
+    return (bool(block) and all(x.startswith("python ") for x in block[1].splitlines())
+            and ".venv" not in text and "```powershell" not in text)
+
+
+def test_skill_commands_work_on_every_system():
+    text = SKILL.read_text(encoding="utf-8")
+    assert skill_commands_ok(text)
+    for old, new in (("```shell", "```powershell"), ("\npython -m", "\n.venv\\Scripts\\python -m"),
+                     ("virtual environment activated", "tools")):
+        assert old in text
+        assert not skill_commands_ok(text.replace(old, new))
+
+
 def guard_prefix():
     source = (ROOT / ".claude" / "hooks" / "guard_git_diff.py").read_text(encoding="utf-8")
     namespace = {"__name__": "guard"}
@@ -389,6 +406,19 @@ def test_agent_states_the_guard_prefix():
     assert agent_states_prefix(text, prefix)
     assert not agent_states_prefix(text.replace(" --submodule=short", ""), prefix)
     assert not agent_states_prefix(text, prefix + " --stat")
+
+
+def agent_states_needs(text):
+    """The one check, used by the real test and by every control."""
+    limits = text.partition("Limits of the guard")[2].partition("\nReport:")[0]
+    return "git 2.41 or later" in limits and "`python` command on PATH" in limits
+
+
+def test_agent_states_what_the_guard_needs():
+    text = AGENT.read_text(encoding="utf-8")
+    assert agent_states_needs(text)
+    for phrase in ("git 2.41 or later", "`python` command on PATH"):
+        assert not agent_states_needs(text.replace(phrase, ""))
 
 
 @pytest.mark.parametrize("shell", SHELLS)
