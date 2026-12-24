@@ -254,7 +254,7 @@ def test_an_agent_that_does_not_answer_is_reported_without_a_traceback(capsys):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     code, out = run(capsys, "--agent-url", f"http://127.0.0.1:{port}")
-    assert code == 1 and f"127.0.0.1:{port} is not reachable" in out and not Path("out").exists()
+    assert code == 1 and f"Nothing is listening at 127.0.0.1:{port}." in out and not Path("out").exists()
 
 
 @pytest.mark.parametrize("health", [{}, {"status": "down"}, [], {"status": "ok", "version": 1},

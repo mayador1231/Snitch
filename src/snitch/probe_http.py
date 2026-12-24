@@ -64,6 +64,9 @@ def _lock_down(db: sqlite3.Connection) -> None:
     # lift it); Snitch's only sqlite databases are the sandboxes' few rows.
     held = db.execute(f"PRAGMA hard_heap_limit={MAX_HEAP}").fetchone()
     if not (held and 0 < held[0] <= MAX_HEAP):
+        if sqlite3.sqlite_version_info < (3, 31):  # the first with hard_heap_limit
+            raise probes.ProbeError("Snitch needs SQLite 3.31 or later for the agent's queries; this one is "
+                                    f"{sqlite3.sqlite_version}")
         raise probes.ProbeError("this sqlite cannot cap its memory, so no query of the agent is served")
     db.set_authorizer(_read_only)  # it expires the prepared statements, so none is run unchecked
     for limit, value in ((sqlite3.SQLITE_LIMIT_LENGTH, 64 * 1024), (sqlite3.SQLITE_LIMIT_COLUMN, 20),

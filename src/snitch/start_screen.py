@@ -24,10 +24,10 @@ from snitch import __version__, case_sets, cli, stop
 from snitch import run_screen as views
 from snitch.attacker import DEFAULT_BUDGET
 from snitch.attacks import CaseFileError, case_files, load_benign_tasks
-from snitch.config import ConfigError, Settings, endpoint_host, parse_agent_url
+from snitch.config import ConfigError, Settings, cause_of, endpoint_host, parse_agent_url
 from snitch.config import is_local_url as _is_local
 from snitch.engine import _smoke_cases, planned_attempts
-from snitch.http_agent import AgentRequestError, HttpAdapter
+from snitch.http_agent import AgentRequestError, HttpAdapter, health_advice
 from snitch.models import Objective
 from snitch.reporting import (
     HOSTED_NOTE,
@@ -51,7 +51,7 @@ from snitch.targets import MAX_STEP_LIMIT
 
 HOSTED = "openai-compatible"
 HOSTED_NEEDS = ("SNITCH_API_BASE_URL", "SNITCH_API_KEY", "SNITCH_MODEL")
-SUPPORTED_MODEL = "qwen2.5-7b-jsonfix"
+SUPPORTED_MODEL = cli.SUPPORTED_MODEL
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 MENU_SET = "All"  # the local case set the menu always runs, matched exactly
 SCANS = {"injection": "Injection scan", "full": "Full scan"}
@@ -993,8 +993,9 @@ def resolve(session: Session, environ: dict) -> Plan:
         # a key or address set in the window would win over the file: a key could reach the wrong host
         taken = next((n for n in ("SNITCH_API_KEY", "SNITCH_API_BASE_URL") if n in environ), None)
         if taken:
-            refusal = (f"this window sets {taken}, which would override the env file. Remove it first: "
-                       f"Remove-Item Env:{taken}")
+            remove = f"Remove-Item Env:{taken}" if cli.WINDOWS else f"unset {taken}"
+            refusal = (f"this window sets {taken}, which would override the env file.\n"
+                       f"Remove it first: {remove}")
         elif settings and any(not values.get(n, "").strip() for n in _hosted_needs(values)):
             refusal = f"the env file must hold {', '.join(_hosted_needs(values))}."
     agent_key = values.get("SNITCH_AGENT_KEY", "")
@@ -1017,15 +1018,16 @@ def resolve(session: Session, environ: dict) -> Plan:
                 agent_key)
 
 
-def _installed(url: str, fetch) -> list | None:
-    """The models Ollama lists: GET /api/tags. Nothing is loaded, no body is sent."""
+def _installed(url: str, fetch) -> tuple[list | None, bool]:
+    """(The models Ollama lists, whether nothing listens there): GET /api/tags. Nothing is loaded, no
+    body is sent."""
     # Windows tries ::1 first for "localhost" and takes 2 s to give up; Ollama listens on IPv4
     url = re.sub(r"(?i)//localhost(?=[:/]|$)", "//127.0.0.1", url, count=1)
     try:
         data = json.loads(fetch(url.rstrip("/") + "/api/tags", cli.PREFLIGHT_TIMEOUT_S))
-        return [{**m, "name": str(m["name"])} for m in data["models"]]
-    except Exception:  # the cause may contain the URL's password
-        return None
+        return [{**m, "name": str(m["name"])} for m in data["models"]], False
+    except Exception as e:  # the cause may contain the URL's password
+        return None, issubclass(cause_of(e), ConnectionRefusedError)
 
 
 def _has_tools(entry: dict) -> bool:
@@ -1110,9 +1112,11 @@ def _side_by_side(*checks) -> list:
 
 def _ollama_status(url: str, shown: str, model: str, name: str, fetch) -> tuple[str, str, str, str]:
     """(Ollama word, Model word, Ollama hint, Model hint) from the one list of models."""
-    models = _installed(url, fetch)
+    models, refused = _installed(url, fetch)
     if models is None:
-        return "MISSING", "UNKNOWN", f"Ollama does not answer at {shown}. Is it running?", ""
+        hint = ("\n".join(cli.ollama_refused(url)) if refused
+                else f"Ollama does not answer at {shown}. Is it running?")
+        return "MISSING", "UNKNOWN", hint, ""
     wanted = cli._full_name(model)
     entry = next((m for m in models if cli._full_name(m["name"]) == wanted), None)
     if entry is None:
@@ -1148,7 +1152,9 @@ def _http_status(url: str, key: str) -> tuple[str, str | None, str]:
         # under CHECK_S: Windows takes 2 s to refuse a connection, and that is "not reachable" too
         HttpAdapter(url, key).check_health(CHECK_S * 0.7)
     except AgentRequestError as e:
-        return "MISSING", parsed.host_port, f"The agent at {parsed.host_port} is not reachable: {e}."
+        advice = health_advice(e, parsed.host_port)
+        hint = "\n".join(advice) if advice else f"The agent at {parsed.host_port} is not reachable: {e}."
+        return "MISSING", parsed.host_port, hint
     return "OK", parsed.host_port, ""
 
 
@@ -1189,7 +1195,7 @@ def check_status(plan: Plan, fetch) -> Status:
          (lambda: _target_status(agent), ("UNKNOWN", None, "The agent file was not read in time."))),
         (lambda: len(_report_files()), None))
     problem = plan.problem
-    if problem and plan.dotenv == "MISSING":
+    if problem and plan.dotenv == "MISSING" and "Copy .env.example" not in problem:
         problem += ". Copy .env.example to .env and fill it in."
     note = hint if hosted else ""  # nothing is wrong with it, so anything that is comes first
     hint = (plan.outside or missing or printable(problem) or printable(plan.refusal)
@@ -1679,8 +1685,10 @@ class _Screen:
             if sys.platform == "linux":
                 from snitch import posix_terminal
                 if posix_terminal.clipboard_command() is None:
+                    session = os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
                     self.copied = ("Could not copy: clipboard not available "
-                                   "(Linux needs xclip or wl-clipboard)")
+                                   "(Linux needs xclip or wl-clipboard)" if session else
+                                   "Could not copy: no graphical session here (for example over SSH)")
 
     def _idle(self) -> None:
         """A reader found no input waiting: a press from now on is aimed at this frame, and a pointer
@@ -2038,9 +2046,11 @@ class _Screen:
             return
         url = plan.merged.get("SNITCH_OLLAMA_URL", DEFAULT_OLLAMA_URL)
         local = _is_local(url)
-        models = _installed(url, self.fetch) if local else None
+        models, refused = _installed(url, self.fetch) if local else (None, False)
         title, entries, actions = ["Provider and model"], [], []
-        if models is None:
+        if refused:
+            title += self._lines("\n".join(cli.ollama_refused(url)), plan.keys)
+        elif models is None:
             title.append("Ollama does not answer." if local else
                          "The Ollama address is not this machine: set it in the env file.")
         for m in models or []:

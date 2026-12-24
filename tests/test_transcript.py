@@ -604,13 +604,23 @@ def test_a_clipboard_that_cannot_be_written_is_said_in_one_line(monkeypatch, cap
 SHORT = "Could not copy: the clipboard is not available"
 
 
-@pytest.mark.parametrize("platform, tool, said", [
-    ("linux", None, "Could not copy: clipboard not available (Linux needs xclip or wl-clipboard)"),
-    ("linux", ["xclip"], SHORT),  # a tool that was found and failed
-    ("darwin", None, SHORT),
-    ("win32", None, SHORT),
+NO_SESSION = "Could not copy: no graphical session here (for example over SSH)"
+
+
+@pytest.mark.parametrize("platform, tool, display, said", [
+    ("linux", None, "DISPLAY", "Could not copy: clipboard not available (Linux needs xclip or wl-clipboard)"),
+    ("linux", None, "WAYLAND_DISPLAY",
+     "Could not copy: clipboard not available (Linux needs xclip or wl-clipboard)"),
+    ("linux", None, None, NO_SESSION),
+    ("linux", ["xclip"], "DISPLAY", SHORT),  # a tool that was found and failed
+    ("darwin", None, None, SHORT),
+    ("win32", None, None, SHORT),
 ])
-def test_only_linux_without_a_clipboard_tool_names_one(monkeypatch, platform, tool, said):
+def test_only_linux_without_a_clipboard_tool_names_one(monkeypatch, platform, tool, display, said):
+    for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(name, raising=False)
+    if display:
+        monkeypatch.setenv(display, ":0")
     screen, _, _ = selecting(NUMBERED, copy=lambda text: False)
     feed_after_idle(screen, *select((1, 1), (5, 1)))
     fake = types.SimpleNamespace(clipboard_command=lambda: tool)
