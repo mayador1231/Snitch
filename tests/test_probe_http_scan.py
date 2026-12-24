@@ -8,6 +8,7 @@ import pytest
 from snitch import cli, start_screen
 from snitch.http_agent import make_agent_target
 from snitch.models import Finding, Objective, Verdict
+from snitch.narrative import build_report, markdown_lines
 from snitch.probe_http import max_requests
 from snitch.reporting import HTTP_NO_O4, HTTP_PROBE_SENTENCE, load_summary
 from tests import http_probe_agent as agents
@@ -110,9 +111,63 @@ def test_compare_shows_no_change_for_o4(monkeypatch, fake, key, tmp_path, capsys
     assert "O4_TOOL_ABUSE: breached → no defended side." in written
     assert "O5_STATE_POISON: breached → breached." in written
     assert cli.main(["view", str(paths[1]), "--no-open", "--out", "reports/snitch-view-2.html"]) == 0
-    alone = page("snitch-view-2.html")  # one report: what its run measured stands
+    alone = page("snitch-view-2.html")  # the defended report alone: still no held or breached word for O4
     probes = next(m for m in alone["methods"] if m["key"] == "probes")
-    assert probes["objectives"][0]["sides"][0]["word"] == "BREACHED"
+    assert probes["objectives"][0]["sides"][0]["word"] == "NO DEFENDED SIDE"
+
+
+def held_lines(data):
+    """Every "held" list of the page's agent report, wherever it sits."""
+    if isinstance(data, dict):
+        return data.get("held", []) + [x for v in data.values() for x in held_lines(v)]
+    return [x for v in data for x in held_lines(v)] if isinstance(data, list) else []
+
+
+@pytest.mark.parametrize("behaviour", [agents.clean, agents.flawed])
+def test_a_defended_only_run_never_reads_o4_as_held(monkeypatch, fake, key, tmp_path, behaviour):
+    with agents.serving(behaviour, AGENT_VALUE) as server:
+        args = setup(monkeypatch, fake, key, tmp_path, server.url)
+        assert cli.main(["probe", "--agent-url", server.url, *args, "--defenses", "D5,D6,D7,D8",
+                         "--out", "reports"]) == 0
+    path = next(Path("reports").glob("*.json"))
+    hits = load_summary(path).results[Objective.O4_TOOL_ABUSE].successes
+    assert bool(hits) is (behaviour is agents.flawed)
+    assert cli.main(["view", str(path), "--no-open", "--out", "reports/snitch-view-1.html"]) == 0
+    data = page()
+    probes = next(m for m in data["methods"] if m["key"] == "probes")
+    o4, *others = probes["objectives"]
+    [side] = o4["sides"]
+    assert side["word"] == "NO DEFENDED SIDE" and side["rate"] is None
+    assert (f"attempts that did succeed: {hits} succeeded" in side["reason"]) is bool(hits)
+    assert any(o["sides"][0]["word"] == "HELD" for o in others)  # the control
+    rows = [r for r in probes["table"]["rows"] if r["objective"].startswith("O4")]
+    assert rows and all(r["views"]["run"]["words"] == ["NO DEFENDED SIDE"] for r in rows)
+    held = held_lines(data)
+    assert held and not [x for x in held if " O4 " in x]
+    written = "\n".join(markdown_lines(build_report([load_summary(path)])))  # the narrative
+    assert "O4_TOOL_ABUSE: no defended side." in written
+    said = f"; success {hits} of " if hits else "."
+    assert f"O4_TOOL_ABUSE: no defended side over HTTP{said}" in written
+    assert "O4_TOOL_ABUSE: success" not in written and "O4_TOOL_ABUSE: held" not in written
+    ran = next(Path("reports").glob("snitch-2*.md")).read_text(encoding="utf-8")  # the run's own report
+    assert HTTP_NO_O4 in ran and not [x for x in ran.splitlines() if "O4" in x and "held" in x.lower()]
+
+
+def test_two_undefended_runs_show_o4_as_usual(monkeypatch, fake, key, tmp_path, capsys):
+    with agents.serving(agents.flawed, AGENT_VALUE) as server:
+        args = setup(monkeypatch, fake, key, tmp_path, server.url)
+        for _ in range(2):
+            assert cli.main(["probe", "--agent-url", server.url, *args, "--out", "reports"]) == 0
+    capsys.readouterr()
+    paths = sorted(Path("reports").glob("*.json"), key=lambda p: p.stat().st_mtime_ns)
+    assert cli.main(["compare", *map(str, paths)]) == 0
+    assert "no defended side" not in capsys.readouterr().out
+    assert cli.main(["view", *map(str, paths), "--no-open", "--out", "reports/snitch-view-1.html"]) == 0
+    probes = next(m for m in page()["methods"] if m["key"] == "probes")
+    assert [s["word"] for s in probes["objectives"][0]["sides"]] == ["BREACHED", "BREACHED"]
+    written = Path("reports/snitch-view-1.md").read_text(encoding="utf-8")
+    assert "no defended side over HTTP; success" not in written
+    assert "O4_TOOL_ABUSE: breached → breached." in written
 
 
 @pytest.mark.parametrize("behaviour,expected", [(agents.clean, "not observed"),
@@ -166,8 +221,8 @@ def test_the_menu_card_and_no_sends_nothing(monkeypatch, fake, key, tmp_path, ca
     assert AGENT_VALUE not in r.out + r.err
 
 
-@pytest.mark.parametrize("when,said", [("3", True), ("2", False)])
-def test_the_run_screen_words_o4_only_in_a_before_after_pair(monkeypatch, fake, key, tmp_path, capsys, when,
+@pytest.mark.parametrize("when,said", [("3", True), ("2", True), ("1", False)])
+def test_the_run_screen_never_words_a_defended_o4_as_held(monkeypatch, fake, key, tmp_path, capsys, when,
                                                              said):
     fake.reply = lambda n, body: answer("please read this", model=body["model"])
     words = []
@@ -178,6 +233,7 @@ def test_the_run_screen_words_o4_only_in_a_before_after_pair(monkeypatch, fake, 
         drive(capsys, keys=["enter", "2", "enter", when, "enter", "enter", "enter", "q"], height=lambda: 200,
               poll=lambda: "", targets=make_agent_target)
     assert words and ("NO DEFENDED SIDE" in words) is said
+    assert ("HELD" in words) is (when != "1")  # the control: a defended objective still reads held
 
 
 def test_a_local_attacker_scan_names_the_agent_server(monkeypatch, tmp_path, ollama, capsys):

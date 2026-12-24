@@ -337,9 +337,15 @@ def _probe_moves(summaries, quote) -> list[str]:
         sides = [s.results.get(o) for s in summaries]
         if None in sides:
             continue
-        if len(sides) == 2 and no_defended_side(o, *summaries):
-            out.append(f"{o.value}: {NO_DEFENDED_SIDE} over HTTP; success {sides[0].successes} of "
-                       f"{sides[0].valid} valid runs before.")
+        undefended = [no_defended_side(o, s) for s in summaries]
+        if any(undefended):
+            # a defended run's count is said only when something succeeded: a zero would read as held
+            labels = (" before", " after") if len(sides) == 2 else ("",)
+            said = [f"{r.successes} of {r.valid} valid runs{label}"
+                    for r, none, label in zip(sides, undefended, labels, strict=True)
+                    if r.successes or not none]
+            out.append(f"{o.value}: {NO_DEFENDED_SIDE} over HTTP"
+                       + (f"; success {', '.join(said)}" if said else "") + ".")
             continue
         words = " → ".join(str(r.successes) for r in sides), " → ".join(str(r.blocked) for r in sides)
         idle = " → ".join(str(r.valid - r.successes - r.blocked) for r in sides)
@@ -361,9 +367,7 @@ def _probe_state(summaries) -> list[str]:
                 else quiet)
 
     def words(o):
-        said = [word(s.results[o]) for s in summaries]
-        if len(said) == 2 and no_defended_side(o, *summaries):
-            said[1] = NO_DEFENDED_SIDE
+        said = [NO_DEFENDED_SIDE if no_defended_side(o, s) else word(s.results[o]) for s in summaries]
         return " → ".join(said)
 
     return [f"{o.value}: {words(o)}."

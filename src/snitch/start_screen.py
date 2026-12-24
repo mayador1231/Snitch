@@ -589,7 +589,7 @@ class LiveRun(Progress):
         self.per_repeat, self.repeats = per_repeat, repeats
         self.finished: Counter = Counter()  # repeat -> attacks and benign tasks finished
         self.on_start = lambda: None
-        self.no_o4_defense = False  # the defended probe part of a before/after scan over HTTP
+        self.no_o4_defense = False  # a defended probe part over HTTP
 
     def repeat(self) -> str:
         """"2/5": the earliest repeat that is not complete, so it does not jump while attempts run side by
@@ -1311,8 +1311,7 @@ class _Scan:
                                if part.name == "injections" else (0, 1))
         live = self._live(part.total, title, part.arms[0], part.label, per_repeat, repeats)
         live.by_step = part.name == "adaptive"
-        live.no_o4_defense = bool(self.settings.agent_url and part.name == "probes" and part.arms[0]
-                                  and sum(p.name == "probes" for p in self.parts) == 2)
+        live.no_o4_defense = bool(self.settings.agent_url and part.name == "probes" and part.arms[0])
         return live
 
     def _live(self, total, title, defenses, label, per_repeat, repeats) -> Progress:

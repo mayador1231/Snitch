@@ -460,9 +460,11 @@ def _run_line(summaries, named, method: str) -> str:
 
 
 def _no_defended(side: dict) -> dict:
-    """The after side of O4 over HTTP: no rate, so it can never read as held or fixed."""
+    """A defended O4 over HTTP: no rate, so it can never read as held or fixed."""
+    hits = side["successes"]  # said all the same, so that no success is hidden
+    said = f"; attempts that did succeed: {hits} succeeded ({side['label'].lower()})" if hits else ""
     return {**side, "word": NO_DEFENDED, "count": NO_DEFENDED_SIDE, "short": NO_DEFENDED_SIDE, "rate": None,
-            "percent": "n/a", "reason": HTTP_NO_O4, "parts": []}
+            "percent": "n/a", "reason": HTTP_NO_O4 + said, "parts": []}
 
 
 def _method(key: str, named) -> dict:
@@ -480,8 +482,9 @@ def _method(key: str, named) -> dict:
         reasons = _reasons(summaries, o)
         title, what, *_ = _OBJECTIVES[o]
         sides = [_side(key, summaries, o, n, labels, reasons[n]) for n in range(len(named))]
-        if key == "probes" and len(sides) == 2 and no_defended_side(o, *summaries):
-            sides[1] = _no_defended(sides[1])
+        if key == "probes":
+            sides = [_no_defended(x) if no_defended_side(o, s) else x
+                     for x, s in zip(sides, summaries, strict=True)]
         row = rows.get(o)
         compared = row is not None and row.measurable and all(s["rate"] is not None for s in sides)
         objectives.append({"id": f"{key}-{title[:2]}", "code": title[:2], "name": title, "what": what,
