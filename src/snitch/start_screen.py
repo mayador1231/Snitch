@@ -226,9 +226,10 @@ def _key_reader() -> Callable[[], str] | None:
 
 
 def _to_clipboard(text: str) -> bool:
-    """Put the text on the Windows clipboard; False when it could not be written."""
+    """Put the text on the system's clipboard; False when it could not be written."""
     if not _is_windows():
-        return False
+        from snitch import posix_terminal
+        return posix_terminal.copy(text)
     try:
         import ctypes
         from ctypes import wintypes as w

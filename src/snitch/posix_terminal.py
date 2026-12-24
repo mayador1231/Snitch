@@ -126,3 +126,31 @@ def write(text: str) -> None:
         sys.__stdout__.fileno() == STDOUT and os.write(STDOUT, text.encode("ascii"))
     except (AttributeError, OSError, ValueError):
         pass
+
+
+def clipboard_command():
+    """The first clipboard program that can work here, or None."""
+    import shutil
+    if sys.platform == "darwin":
+        return ["/usr/bin/pbcopy"]
+    for name, arguments, needs in (("wl-copy", [], "WAYLAND_DISPLAY"),
+                                   ("xclip", ["-selection", "clipboard"], "DISPLAY")):
+        if os.environ.get(needs) and (path := shutil.which(name)):
+            return [path, *arguments]
+    return None
+
+
+def copy(text: str) -> bool:
+    import subprocess
+    command = clipboard_command()
+    if not command:
+        return False
+    env = {**os.environ, "LC_ALL": "en_US.UTF-8"} if sys.platform == "darwin" else None  # else pbcopy guesses
+    try:
+        # xclip and wl-copy stay behind to serve the text: with no pipe to wait on, and in a session of
+        # their own, or the next Ctrl+C would end them and empty the clipboard
+        return subprocess.run(command, input=text.encode("utf-8", errors="replace"), timeout=2,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                              env=env).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False

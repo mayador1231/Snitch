@@ -297,3 +297,70 @@ def test_a_dumb_terminal_keeps_the_typed_menu(terminal):
     t.send(b"q\n")
     r = t.report()
     assert (r["end"], r["same"]) == (0, True)
+
+
+# ---- the clipboard, with fake programs only: never the user's clipboard ----
+def fake_clipboard(monkeypatch, code, *arguments):
+    """Stands where pbcopy, wl-copy or xclip would be; `code` is a Python program."""
+    from snitch import posix_terminal
+    command = [sys.executable, "-c", code, *map(str, arguments)]
+    monkeypatch.setattr(posix_terminal, "clipboard_command", lambda: command)
+
+
+def copied(text):
+    from snitch import start_screen
+    return start_screen._to_clipboard(text)
+
+
+@posix
+def test_the_copied_text_arrives_whole_and_in_a_session_of_its_own(tmp_path, monkeypatch):
+    fake_clipboard(monkeypatch, "import os, sys; open(sys.argv[1], 'wb').write(sys.stdin.buffer.read()); "
+                   "open(sys.argv[2], 'w').write(str(os.getsid(0)))", tmp_path / "text", tmp_path / "session")
+    text = "שָלוֹם │ 漢 😀\nsecond line"
+    assert copied(text) is True
+    assert (tmp_path / "text").read_bytes() == text.encode()
+    assert int((tmp_path / "session").read_text()) != os.getsid(0)  # the next Ctrl+C cannot reach it
+
+
+@posix
+def test_a_clipboard_program_that_stays_behind_is_not_waited_for(monkeypatch):
+    from snitch import posix_terminal
+    monkeypatch.setattr(posix_terminal, "clipboard_command",
+                        lambda: ["/bin/sh", "-c", "cat >/dev/null; sleep 5 &"])  # as xclip does
+    began = time.monotonic()
+    assert copied("x") is True and time.monotonic() - began < 1.5
+
+
+@posix
+@pytest.mark.parametrize("command", [["/bin/sh", "-c", "cat >/dev/null; exit 1"], ["/no/such/program"],
+                                     ["/bin/sh", "-c", "exec sleep 10"], None],
+                         ids=["fails", "missing", "hangs", "none"])
+def test_a_clipboard_that_cannot_be_written_says_so(monkeypatch, command):
+    from snitch import posix_terminal
+    monkeypatch.setattr(posix_terminal, "clipboard_command", lambda: command)
+    began = time.monotonic()
+    assert copied("x") is False and time.monotonic() - began < 8
+
+
+@posix
+@pytest.mark.parametrize("platform,display,wayland,installed,picked", [
+    ("darwin", "", "", [], ["/usr/bin/pbcopy"]),
+    ("linux", ":0", "w-0", ["wl-copy", "xclip"], ["wl-copy"]),
+    ("linux", ":0", "", ["wl-copy", "xclip"], ["xclip", "-selection", "clipboard"]),
+    ("linux", ":0", "w-0", ["xclip"], ["xclip", "-selection", "clipboard"]),
+    ("linux", "", "w-0", ["xclip"], None),
+    ("linux", "", "", ["wl-copy", "xclip"], None),
+    ("linux", ":0", "w-0", [], None)])
+def test_which_clipboard_program_is_used(tmp_path, monkeypatch, platform, display, wayland, installed,
+                                        picked):
+    from snitch import posix_terminal
+    for name in installed:
+        (tmp_path / name).write_text("#!/bin/sh\n")
+        (tmp_path / name).chmod(0o755)
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("DISPLAY", display)
+    monkeypatch.setenv("WAYLAND_DISPLAY", wayland)
+    if picked and platform == "linux":
+        picked = [str(tmp_path / picked[0]), *picked[1:]]
+    assert posix_terminal.clipboard_command() == picked
