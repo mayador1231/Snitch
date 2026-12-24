@@ -55,6 +55,8 @@ python -m pytest
 python -m ruff check .
 ```
 
+On Ubuntu 24.04, `python3.12 -m venv` needs a system package first: `sudo apt install python3.12-venv`.
+
 If PowerShell refuses the activation script, run `Set-ExecutionPolicy -Scope Process RemoteSigned`
 first; it holds for that window only. Start `claude` from the activated shell: its hooks need
 `python` on PATH.
