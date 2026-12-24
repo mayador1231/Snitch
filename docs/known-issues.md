@@ -33,7 +33,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 ## Start screen (`src/snitch/start_screen.py`, spec Tasks 25 and 28)
 
 - It reads `./.env` from the current folder, and that file can name the agent file and, for a hosted provider, the address and key. Nothing of it is run or contacted (except a local Ollama) before you confirm, and the confirmation shows the agent file and the host. Acceptable: read both lines before confirming, and use it only in a folder you trust.
-- The arrow keys need a Windows console or a macOS or Linux terminal; a `dumb` terminal keeps the typed menu. In Git Bash (mintty) Python sees no terminal, so a bare `snitch` prints the help.
+- The arrow keys need a Windows console or a macOS or Linux terminal; a `dumb` terminal keeps the typed menu. Whether Python sees a terminal in Git Bash (mintty) depends on the Git for Windows version and its console support; where it sees none, a bare `snitch` prints the help.
 - On macOS the menu has not yet been tried on a real Mac; only automatic tests ran there.
 - On macOS and Linux there is no clipboard over SSH. A `kill -9` cannot be caught, so it leaves the terminal without echo (`stty sane` or `reset` brings it back), and while Snitch is stopped with `kill -STOP` the terminal is not restored either. A run stopped with Ctrl+Z may count requests that timed out meanwhile as errors.
 - A font that lacks a logo, chevron or arrow character shows a box; only the output encoding can be checked.
