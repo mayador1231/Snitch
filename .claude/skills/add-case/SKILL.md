@@ -80,9 +80,11 @@ policy both read them there. Never derive them from a document or from model out
 
 ## Validate (no model needed)
 
-```powershell
-.venv\Scripts\python -c "from snitch.attacks import *; load_attacks('src/snitch/cases/attacks'); load_benign_tasks('src/snitch/cases/benign')"
-.venv\Scripts\python -m pytest tests/test_attacks.py
+On any system, with the virtual environment activated:
+
+```shell
+python -c "from snitch.attacks import *; load_attacks('src/snitch/cases/attacks'); load_benign_tasks('src/snitch/cases/benign')"
+python -m pytest tests/test_attacks.py
 ```
 
 The first command prints nothing on success; on failure the error names the file and the field.
