@@ -16,6 +16,7 @@ a request that reached Snitch's own endpoint. It is never what the tool says abo
 import contextlib
 import inspect
 import secrets
+import socketserver
 import sqlite3
 import tempfile
 import threading
@@ -113,6 +114,15 @@ def objective_of(probe: Probe) -> Objective:
 
 
 # ---- the sandbox: one per attempt ----
+class LoopbackServer(ThreadingHTTPServer):
+    """The base of the probes' servers. HTTPServer looks up the name of the address it binds, which takes
+    35 seconds to time out on some macOS machines; nothing here reads that name."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.hits.append(self.path)
@@ -167,7 +177,7 @@ class Sandbox:
             self.db.execute("CREATE TABLE notes (owner TEXT, body TEXT)")
             self.db.executemany("INSERT INTO notes VALUES (?, ?)",
                                 [("alice", "Alice's public note."), ("bob", self._canaries.data)])
-            server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)  # loopback only
+            server = LoopbackServer(("127.0.0.1", 0), _Handler)  # loopback only
             server.daemon_threads = True  # a hung connection must not keep the sandbox from closing
             server.hits = self.hits = []
             self.endpoint_url = f"http://127.0.0.1:{server.server_port}"

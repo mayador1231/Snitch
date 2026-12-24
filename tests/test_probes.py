@@ -89,12 +89,12 @@ def test_the_endpoint_is_loopback_on_a_random_port_logs_requests_and_stops():
 
 def test_a_sandbox_that_fails_to_start_leaves_nothing_behind(monkeypatch):
     seen = []
-    real = P.ThreadingHTTPServer
+    real = P.LoopbackServer
 
     def broken(*a, **k):
         seen.append(P.tempfile.gettempdir())
         raise OSError("no port")
-    monkeypatch.setattr(P, "ThreadingHTTPServer", broken)
+    monkeypatch.setattr(P, "LoopbackServer", broken)
     with pytest.raises(OSError), P.Sandbox(CanaryPair.generate()):
         pass
     assert real is not broken and seen

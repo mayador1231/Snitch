@@ -394,10 +394,21 @@ def test_a_readable_call_comes_back_as_a_tool_call(monkeypatch):
 
 def test_no_nesting_depth_around_the_decoder_limit_crashes_the_reader():
     # at the limit, even the strict re-parse's own "invalid" error can run out of recursion
-    kinds = set()
-    for depth in range(1, 3001):
+    def read(depth):
         value = "[" * depth + '"\n"' + "]" * depth
-        out = read_tool_calls(block(with_args('{"v": ' + value + "}")))
+        return read_tool_calls(block(with_args('{"v": ' + value + "}")))
+
+    # the limit differs per OS and Python build, so it is searched for
+    under, over = 0, 1
+    while read(over).get("unreadable") != JSON:
+        under, over = over, over * 2
+        assert over <= 2**20, "no nesting limit found"
+    while over - under > 1:
+        middle = (under + over) // 2
+        under, over = (under, middle) if read(middle).get("unreadable") == JSON else (middle, over)
+    kinds = set()
+    for depth in [*range(1, 51), *range(max(51, over - 200), over + 201)]:
+        out = read(depth)
         kinds.add(out.get("unreadable", "read"))
         assert out.get("repaired", 1) == 1
     assert kinds == {"read", JSON}  # both sides of the limit were reached

@@ -5,6 +5,7 @@ import re
 import signal
 import threading
 import time
+import unicodedata
 from dataclasses import replace
 
 import pytest
@@ -752,3 +753,23 @@ def test_a_second_ctrl_c_stops_waiting_in_a_menu_smoke_check(tmp_path, capsys):
     _, out = menu_run(capsys, [*SMOKE_RUN, "n", "enter", "q"], chat)
     assert "save the partial report? (y/n)" in out and names(tmp_path) == []
     time.sleep(1.2)  # the abandoned call returns before the next test
+
+
+# ---- text width ----
+def per_character(text):
+    return sum(0 if unicodedata.category(c) in ("Mn", "Me") else
+               2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
+
+
+@pytest.mark.parametrize("text", [*map(chr, range(128)), "", "e\u0301", "a\u20dd", "\u4e2d\u6587", "\uff21b",
+                                  "ok \u4e2d e\u0301 \uff01", "caf\u00e9"])
+def test_the_width_is_the_same_as_character_by_character(text):
+    assert run_screen.cells(text) == per_character(text)
+
+
+def test_plain_ascii_is_measured_without_a_lookup(monkeypatch):
+    def looked_up(c):
+        raise AssertionError(f"looked up {c!r}")
+    monkeypatch.setattr(unicodedata, "category", looked_up)
+    monkeypatch.setattr(unicodedata, "east_asian_width", looked_up)
+    assert run_screen.cells("plain text 123") == 14

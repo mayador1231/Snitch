@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from dataclasses import replace
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, unquote
 
 from snitch import probes, stop
@@ -100,7 +100,7 @@ def _hang_up(sockets) -> None:
 
 
 # ---- the two URLs of O4 ----
-class _Listener(ThreadingHTTPServer):
+class _Listener(probes.LoopbackServer):
     daemon_threads = True  # a held connection must not keep the sandbox from closing
     allow_reuse_address = False
 
@@ -195,7 +195,7 @@ class _Endpoint:
             server.server_close()
 
 
-class _Service(ThreadingHTTPServer):
+class _Service(probes.LoopbackServer):
     """One sandbox's service. `lock` guards the live value, the counts and every write to the log book; it is
     never held while a socket is read or written."""
 

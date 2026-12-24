@@ -133,8 +133,14 @@ def test_a_given_rate_is_only_where_the_automatic_one_starts(fake, key, auto, ra
     (["--auto-rpm", "--max-rpm", "6000"], 1), (["--max-rpm", "6000"], 0), (["--auto-rpm"], 0)])
 def test_both_given_is_said_once_at_the_start(monkeypatch, tmp_path, fake, key, capsys, argv, said):
     monkeypatch.chdir(tmp_path)
-    assert run_cli(monkeypatch, fake, key, "--mode", "vulnerable", *argv)[0] == 0
-    assert capsys.readouterr().out.count("6000 per minute is only the starting rate") == said
+    # a fake clock: --auto-rpm alone starts at 30 a minute, which would really be waited out
+    clock, real = Clock(), HostedClient.__init__
+    monkeypatch.setattr(HostedClient, "__init__", lambda self, *a, **k: real(self, *a, clock=clock, **k))
+    assert run_cli(monkeypatch, fake, key, "--mode", "vulnerable", *argv, sleep=clock.sleep)[0] == 0
+    out = capsys.readouterr().out
+    assert out.count("6000 per minute is only the starting rate") == said
+    assert out.count("the starting rate, not a limit") == said  # no such line with any other number
+    assert clock.slept  # the pacer ran, on the fake clock
 
 
 def test_off_keeps_the_rate_after_a_429(fake, key):

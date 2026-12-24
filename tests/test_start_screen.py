@@ -859,6 +859,7 @@ ARGS = ["plain", "D1,D3", "with space", "o'brien", "a$x", "$(throw)", "@at", "se
         "amp&er", "back`tick", "(paren)", "C:\\dir\\file.json"]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell")
 def test_the_quoting_survives_windows_powershell(tmp_path):
     echo = tmp_path / "echo.py"
     echo.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")

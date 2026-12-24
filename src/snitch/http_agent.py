@@ -5,6 +5,7 @@ The server is untrusted: every error message is fixed words plus at most a statu
 removed from everything it sends back.
 """
 import contextlib
+import functools
 import http.client
 import json
 import socket
@@ -66,11 +67,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
+@functools.cache
+def _tls():
+    """urllib's own default context, made once: loading the system's certificates is slow on Windows."""
+    return urllib.request.HTTPSHandler()._context
+
+
 class _Watched(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
     """Hands each connection's socket to `opened`, so a deadline can shut it down."""
 
     def __init__(self, opened):
-        super().__init__()
+        super().__init__(context=_tls())
         self._opened = opened
 
     def do_open(self, http_class, req, **kwargs):

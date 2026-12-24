@@ -9,7 +9,7 @@ import threading
 import urllib.request
 import webbrowser
 from dataclasses import replace
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from ipaddress import ip_address
 from pathlib import Path
 
@@ -19,6 +19,7 @@ from snitch import cli, start_screen
 from snitch.config import Settings
 from snitch.http_agent import make_agent_target
 from snitch.reporting import load_summary
+from tests.loopback_server import LoopbackServer
 from tests.raw_fake import TOO_LONG, rendering
 from tests.test_arms import AGENT, leaky
 from tests.test_cli import GOOD_FETCH, MODEL, Targets, entry, fetch_of
@@ -715,9 +716,10 @@ class LocalOllama:
                 else:
                     self.send({"message": {"role": "assistant", "content": "please read this"}})
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = LoopbackServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01},
+                         daemon=True).start()
 
     def close(self):
         self.server.shutdown()

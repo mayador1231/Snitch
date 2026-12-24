@@ -8,7 +8,7 @@ document or key.
 import json
 import re
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from snitch.attack_view import chain
 from snitch.models import PROBE_DEFENSES, Objective
@@ -1044,7 +1044,7 @@ def _warnings(methods, named_by) -> list[str]:
             if s.header.run_kind == "smoke":
                 lines.append(SMOKE_SENTENCE)
             if s.baseline_reuse is not None:
-                lines.append(_reused_line(Path(s.baseline_reuse).name))
+                lines.append(_reused_line(PureWindowsPath(s.baseline_reuse).name))
             if s.total_repaired or s.total_lost or s.total_unreadable_canary or s.total_email_before_error:
                 lines.append(_counts_line(s))
             who = f"{m['name']}, {label.lower()}" if len(mine) == 2 else m["name"]
