@@ -9,9 +9,10 @@
    - `test (<os>, <n>/<N>)` (Windows, Ubuntu and macOS, Python 3.12, in parallel): `ruff check .`
      and `pytest -m "not slow"`, run with `pytest-xdist`. Each OS splits the suite into N shards
      with `--shard n/N`, so every test runs once per OS; a new test file needs no entry anywhere.
-     The first shard of each OS also runs the installed `snitch` command.
-   - `install (<os>)`: runs the README's install line on each OS with only a Python that uv
-     downloads itself, then the installed command.
+     The first shard of each OS also runs the installed `snitch` command. macOS is one job,
+     `test (macos-latest, 1/1)`, which also does the install check below.
+   - `install (<os>)` (Windows and Ubuntu): runs the README's install line with only a Python that
+     uv downloads itself, then the installed command.
    - `ci-passed`: fails unless every shard and every install succeeded.
    - `secret-scan` (Linux): gitleaks scans the full git history and fails on any finding. It first
      checks itself against a fake secret. Do not add a gitleaks config or ignore file. It does not
