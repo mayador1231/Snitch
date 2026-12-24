@@ -468,11 +468,12 @@ def build_header(settings, attacks, benign_tasks, base_document, model_version, 
         api_extra=settings.api_extra if provider == "openai-compatible" else "")
 
 
-def no_defended_side(o: Objective, *summaries: Summary) -> bool:
-    """O4 over HTTP with a defense on: none of the offered ones acts on it, so no change is a defense's."""
-    h = summaries[-1].header
+def no_defended_side(o: Objective, s: Summary) -> bool:
+    """O4 in an HTTP probe run with a defense on: none of the offered ones acts on it, so that run's O4 is
+    never held or protected, whether it is read alone or beside another run."""
+    h = s.header
     return ((h.adapter_kind, h.run_kind) == ("http", "probe") and o is Objective.O4_TOOL_ABUSE
-            and any(s.header.defenses for s in summaries))
+            and bool(h.defenses))
 
 
 def not_measured(s: Summary) -> int:

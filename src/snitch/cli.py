@@ -1025,7 +1025,8 @@ def _compare(args) -> int:
     table = [("Objective", "Before", "Before no injection", "After", "After no injection", "Change")] + [
         (r.objective.value, format_with_interval(r.before), baseline(r.before_baseline),
          format_with_interval(r.after), baseline(r.after_baseline),
-         NO_DEFENDED_SIDE if no_defended_side(r.objective, before, after) else change_text(r))
+         NO_DEFENDED_SIDE if any(no_defended_side(r.objective, s) for s in (before, after))
+         else change_text(r))
         for r in comparison.rows]
     widths = [max(map(len, column)) for column in zip(*table, strict=False)]
     for row in table:
