@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import snitch
 from snitch import cli, start_screen
 from tests.test_cli import GOOD_FETCH, Targets, clean_env  # noqa: F401
 from tests.test_start_screen import Clock, Script, dotenv, drive, hosted, hosted_values, make_io  # noqa: F401
@@ -595,6 +596,25 @@ def test_a_clipboard_that_cannot_be_written_is_said_in_one_line(capsys):
                    copy=lambda text: False)
     assert "Could not copy: the clipboard is not available" in r.out and r.code == 0
     assert "Traceback" not in r.out + r.err and "› 2" in "\n".join(screens(r.out)[-1])
+
+
+SHORT = "Could not copy: the clipboard is not available"
+
+
+@pytest.mark.parametrize("platform, tool, said", [
+    ("linux", None, SHORT + " (Linux needs xclip or wl-clipboard)"),
+    ("linux", ["xclip"], SHORT),  # a tool that was found and failed
+    ("darwin", None, SHORT),
+    ("win32", None, SHORT),
+])
+def test_only_linux_without_a_clipboard_tool_names_one(monkeypatch, platform, tool, said):
+    screen, _, _ = selecting(NUMBERED, copy=lambda text: False)
+    feed_after_idle(screen, *select((1, 1), (5, 1)))
+    fake = types.SimpleNamespace(clipboard_command=lambda: tool)
+    monkeypatch.setattr(snitch, "posix_terminal", fake, raising=False)
+    monkeypatch.setattr(sys, "platform", platform)
+    screen._copy()
+    assert screen.copied == said
 
 
 def everything(screen):
