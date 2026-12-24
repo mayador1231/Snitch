@@ -63,7 +63,8 @@ def test_claude_md_matches_plan():
 
 
 @pytest.mark.parametrize("old, new", [("PyYAML at runtime", "anything at runtime"),
-                                      ("Failures are data", "Failures are crashes")])
+                                      ("Failures are data", "Failures are crashes"),
+                                      ("CI runs the tests on all three", "CI runs the tests on one")])
 def test_altered_plan_is_detected(old, new):
     plan = plan_text()
     assert old in plan
