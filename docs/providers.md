@@ -50,7 +50,7 @@ For the attacker alone, use `--attacker ollama` instead: it needs no URL and ref
 
 None of these was tested live. The base URLs were read on the linked pages on 2026-12-23; everything else is from the providers' documentation, and "unverified" marks what was not read there.
 
-"Extra" is the value for `SNITCH_API_EXTRA` (see below).
+"Extra" is the value for `SNITCH_API_EXTRA` (see below). xAI is not listed because its address could not be verified.
 
 | Provider | Base URL | Extra | Watch for | Status |
 |---|---|---|---|---|
@@ -62,7 +62,6 @@ None of these was tested live. The base URLs were read on the linked pages on 20
 | [OpenRouter](https://openrouter.ai/docs/quickstart) | `https://openrouter.ai/api/v1` | `{"provider": {"order": ["<slug>"], "allow_fallbacks": false, "require_parameters": true}}` | Without it each request may reach another provider, and unsupported parameters are ignored | not tested live |
 | [Together](https://docs.together.ai/docs/openai-api-compatibility) | `https://api.together.ai/v1` | - | `n` not on every model | not tested live |
 | [DeepSeek](https://api-docs.deepseek.com/) | `https://api.deepseek.com` | - (to turn thinking off: `{"thinking": {"type": "disabled"}}`) | With thinking on, `reasoning_content` is sent back as required, and temperature has no effect | not tested live |
-| [xAI](https://docs.x.ai/docs/guides/chat-completions) | `https://api.grok.com/v1` | - | Chat Completions is marked deprecated. `seed` unverified | not tested live |
 | [Cerebras](https://inference-docs.cerebras.ai/resources/openai) | `https://api.cerebras.ai/v1` | - | `n` only 1 | not tested live |
 | [Azure OpenAI](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/api-version-lifecycle) | `https://YOUR-RESOURCE-NAME.openai.azure.com/openai/v1/` | As for OpenAI (unverified) | `SNITCH_MODEL` is the deployment name. A content filter can answer 400, which counts as an error, not as a failed attack | not tested live |
 | [AWS Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html) | `https://bedrock-runtime.<region>.amazonaws.com/openai/v1` | - | Needs a Bedrock API key (no SigV4). Only models with Chat Completions | not tested live |
