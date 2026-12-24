@@ -1761,6 +1761,8 @@ class _Screen:
         from snitch import posix_terminal
         if self.restore:  # first: in the background this stops Snitch again, before it draws
             posix_terminal.single_keys()
+        if not posix_terminal.foreground():  # a typed question, after bg: reading stops Snitch until fg
+            return
         if self.away and self.entered:
             posix_terminal.write(ENTER_ALT + (MOUSE_ON if self.restore else ""))
         self.away, self.resumed = False, True

@@ -53,6 +53,14 @@ def single_keys():
     return restore
 
 
+def foreground() -> bool:
+    """Whether the terminal is Snitch's: after `bg` it is the shell's."""
+    try:
+        return os.tcgetpgrp(STDIN) == os.getpgrp()
+    except OSError:
+        return False
+
+
 def waiting(seconds: float = 0) -> bool:
     return bool(select.select([STDIN], [], [], seconds)[0])
 

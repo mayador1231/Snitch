@@ -203,6 +203,34 @@ def test_ctrl_z_at_a_typed_question_asks_it_again(terminal):
 
 
 @posix
+def test_bg_at_a_typed_question_leaves_the_shell_its_screen(terminal):
+    t = terminal()
+    menu(t)
+    t.send(b"\x1b[A\x1b[A\x1b[C\x1b[C\r")
+    t.until("› 1".encode())
+    t.send(b"\r")
+    t.until(b"Agent file path (Enter cancels): ")
+    t.send(b"\x1a")
+    assert t.report()["stopped"] == signal.SIGTSTP
+    t.until(ALT_OFF)
+    t.shell_says("bg")
+    r = t.report()  # reading the line from the background stops it again
+    assert (r["stopped"], r["same"]) == (signal.SIGTTIN, True)
+    while select.select([t.master], [], [], 1)[0]:  # it is stopped: this is all it wrote
+        t.seen += os.read(t.master, 65536)
+    assert ALT_ON not in t.seen and b"Agent file path" not in t.seen
+    t.shell_says("fg")
+    t.until(ALT_ON)
+    t.until(b"Agent file path (Enter cancels): ")
+    t.send(b"nothing.py\n")
+    t.until(b"No such file: ")
+    t.until(b"\x1b[?2026l")
+    t.send(b"q")
+    r = ended(t)
+    assert (r["end"], r["same"]) == (0, True)
+
+
+@posix
 def test_a_continue_without_a_stop_key_keeps_the_first_settings(terminal):
     t = terminal()
     menu(t)
