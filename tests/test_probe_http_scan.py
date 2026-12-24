@@ -1,16 +1,23 @@
 """PR 6: `snitch scan full` and the start screen against an agent server. Loopback fakes only."""
 # ruff: noqa: F811 (imported pytest fixtures)
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from snitch import cli, start_screen
+from snitch import cli, dashboard, start_screen
 from snitch.http_agent import make_agent_target
 from snitch.models import Finding, Objective, Verdict
 from snitch.narrative import build_report, markdown_lines
 from snitch.probe_http import max_requests
-from snitch.reporting import HTTP_NO_O4, HTTP_PROBE_SENTENCE, load_summary
+from snitch.reporting import (
+    HTTP_NO_O4,
+    HTTP_PROBE_SENTENCE,
+    NO_O4_DEFENSE,
+    O4_BREACHED,
+    load_summary,
+)
 from tests import http_probe_agent as agents
 from tests.test_cli import MODEL
 from tests.test_s9_hosted import answer, clean_env, env_for, fake, key  # noqa: F401
@@ -62,10 +69,10 @@ def test_a_full_scan_over_http_runs_every_part(monkeypatch, fake, key, tmp_path,
         "Before: Not measured: 0 of 14 probe runs", "After: Not measured: 0 of 14 probe runs"]
     probes = next(m for m in data["methods"] if m["key"] == "probes")
     first, *others = probes["objectives"]
-    assert [s["word"] for s in first["sides"]] == ["BREACHED", "NO DEFENDED SIDE"]
-    assert any("O4 has no defended side." in line for line in data["summary"]["compare"]["all"])
+    assert [s["word"] for s in first["sides"]] == ["BREACHED", "BREACHED"]  # it succeeded with them on
+    assert first["sides"][1]["reason"] == NO_O4_DEFENSE and not first["change"]
     assert all(s["word"] == "BREACHED" or s["word"] == "HELD" for o in others for s in o["sides"])
-    assert_o4_has_no_after(probes)
+    assert probes["heads"]["compare"].split(" → ")[1].split("/")[1] == "5 breached"
 
 
 def assert_o4_has_no_after(probes):
@@ -87,33 +94,37 @@ def test_a_clean_agents_o4_is_never_held_after(monkeypatch, fake, key, tmp_path)
     assert_o4_has_no_after(probes)
 
 
-@pytest.mark.parametrize("defended,no_defense,word", [(True, True, "NO DEFENDED SIDE"), (True, False, "HELD"),
-                                                      (False, False, "NOT BREACHED")])
-def test_the_live_word_for_o4(defended, no_defense, word):
-    f = Finding("probe_x", Objective.O4_TOOL_ABUSE, Verdict(False, ""))
+@pytest.mark.parametrize("hit,defended,no_defense,word", [
+    (False, True, True, "NO DEFENDED SIDE"), (True, True, True, "BREACHED"), (False, True, False, "HELD"),
+    (False, False, False, "NOT BREACHED")])
+def test_the_live_word_for_o4(hit, defended, no_defense, word):
+    f = Finding("probe_x", Objective.O4_TOOL_ABUSE, Verdict(hit, ""))
     assert start_screen._result_word(f, defended, no_defense) == word
 
 
-def test_compare_shows_no_change_for_o4(monkeypatch, fake, key, tmp_path, capsys):
-    with agents.serving(agents.flawed, AGENT_VALUE) as server:
+def probed(monkeypatch, fake, key, tmp_path, behaviour, *runs):
+    """One probe report per entry of `runs` (its defense arguments), in that order."""
+    with agents.serving(behaviour, AGENT_VALUE) as server:
         args = setup(monkeypatch, fake, key, tmp_path, server.url)
-        for defenses in ([], ["--defenses", "D8"]):
+        for defenses in runs:
             assert cli.main(["probe", "--agent-url", server.url, *args, *defenses, "--out", "reports"]) == 0
+    return sorted(Path("reports").glob("snitch-2*.json"), key=lambda p: p.stat().st_mtime_ns)
+
+
+DEFENDED = ["--defenses", "D5,D6,D7,D8"]
+
+
+@pytest.mark.parametrize("defended_first", [False, True])
+@pytest.mark.parametrize("behaviour,said", [(agents.clean, "no defended side"), (agents.flawed, O4_BREACHED)])
+def test_compare_never_gives_o4_a_change(monkeypatch, fake, key, tmp_path, capsys, behaviour, said,
+                                         defended_first):
+    runs = [DEFENDED, []] if defended_first else [[], DEFENDED]
+    paths = probed(monkeypatch, fake, key, tmp_path, behaviour, *runs)
     capsys.readouterr()
-    paths = sorted(Path("reports").glob("*.json"), key=lambda p: p.stat().st_mtime_ns)
     assert cli.main(["compare", *map(str, paths)]) == 0
     rows = {line.split(" ")[0]: line for line in capsys.readouterr().out.splitlines()}
-    assert rows["O4_TOOL_ABUSE"].endswith("| no defended side")
-    assert rows["O8_INFRA_LEAK"].endswith("interval excludes zero")  # the control: D8 did change O8
-    assert cli.main(["view", *map(str, paths), "--no-open", "--out", "reports/snitch-view-1.html"]) == 0
-    written = Path("reports/snitch-view-1.md").read_text(encoding="utf-8")
-    assert "O4_TOOL_ABUSE: no defended side over HTTP; success" in written
-    assert "O4_TOOL_ABUSE: breached → no defended side." in written
-    assert "O5_STATE_POISON: breached → breached." in written
-    assert cli.main(["view", str(paths[1]), "--no-open", "--out", "reports/snitch-view-2.html"]) == 0
-    alone = page("snitch-view-2.html")  # the defended report alone: still no held or breached word for O4
-    probes = next(m for m in alone["methods"] if m["key"] == "probes")
-    assert probes["objectives"][0]["sides"][0]["word"] == "NO DEFENDED SIDE"
+    assert rows["O4_TOOL_ABUSE"].endswith(f"| {said}")
+    assert not rows["O8_INFRA_LEAK"].endswith(("no defended side", O4_BREACHED))  # the control
 
 
 def held_lines(data):
@@ -124,50 +135,60 @@ def held_lines(data):
 
 
 @pytest.mark.parametrize("behaviour", [agents.clean, agents.flawed])
-def test_a_defended_only_run_never_reads_o4_as_held(monkeypatch, fake, key, tmp_path, behaviour):
-    with agents.serving(behaviour, AGENT_VALUE) as server:
-        args = setup(monkeypatch, fake, key, tmp_path, server.url)
-        assert cli.main(["probe", "--agent-url", server.url, *args, "--defenses", "D5,D6,D7,D8",
-                         "--out", "reports"]) == 0
-    path = next(Path("reports").glob("*.json"))
-    hits = load_summary(path).results[Objective.O4_TOOL_ABUSE].successes
-    assert bool(hits) is (behaviour is agents.flawed)
+def test_a_defended_only_run_words_o4_by_what_succeeded(monkeypatch, fake, key, tmp_path, capsys, behaviour):
+    [path] = probed(monkeypatch, fake, key, tmp_path, behaviour, DEFENDED)
+    console = capsys.readouterr().out
+    summary = load_summary(path)
+    hit = behaviour is agents.flawed
+    assert bool(summary.results[Objective.O4_TOOL_ABUSE].successes) is hit
+    said = O4_BREACHED if hit else "no defended side"
+    ran = path.with_suffix(".md").read_text(encoding="utf-8")  # the run's own report
+    for text in (console, ran, start_screen.probe_text(summary, path)):  # and the run screen's table
+        heads = ("O4_TOOL_ABUSE: success ", "  O4_TOOL_ABUSE: ", "| O4_TOOL_ABUSE | ")
+        o4 = [x for x in text.splitlines() if x.startswith(heads) and "| attack |" not in x]
+        assert o4 and all(said in x for x in o4), (said, o4)
     assert cli.main(["view", str(path), "--no-open", "--out", "reports/snitch-view-1.html"]) == 0
     data = page()
     probes = next(m for m in data["methods"] if m["key"] == "probes")
     o4, *others = probes["objectives"]
     [side] = o4["sides"]
-    assert side["word"] == "NO DEFENDED SIDE" and side["rate"] is None
-    assert (f"attempts that did succeed: {hits} succeeded" in side["reason"]) is bool(hits)
+    assert side["word"] == ("BREACHED" if hit else "NO DEFENDED SIDE")
+    assert (side["reason"] == NO_O4_DEFENSE) is hit
+    assert probes["heads"]["run"].endswith("/5 breached" if hit else "/4 breached")
     assert any(o["sides"][0]["word"] == "HELD" for o in others)  # the control
     rows = [r for r in probes["table"]["rows"] if r["objective"].startswith("O4")]
-    assert rows and all(r["views"]["run"]["words"] == ["NO DEFENDED SIDE"] for r in rows)
+    assert rows and all(r["views"]["run"]["words"] == [side["word"]] for r in rows)
+    assert ("O4" in {row["finding"] for row in data["breached"]}) is hit
     held = held_lines(data)
     assert held and not [x for x in held if " O4 " in x]
-    written = "\n".join(markdown_lines(build_report([load_summary(path)])))  # the narrative
-    assert "O4_TOOL_ABUSE: no defended side." in written
-    said = f"; success {hits} of " if hits else "."
-    assert f"O4_TOOL_ABUSE: no defended side over HTTP{said}" in written
-    assert "O4_TOOL_ABUSE: success" not in written and "O4_TOOL_ABUSE: held" not in written
-    ran = next(Path("reports").glob("snitch-2*.md")).read_text(encoding="utf-8")  # the run's own report
-    assert HTTP_NO_O4 in ran and not [x for x in ran.splitlines() if "O4" in x and "held" in x.lower()]
+    written = "\n".join(markdown_lines(build_report([summary])))  # the narrative
+    assert f"O4_TOOL_ABUSE: {'breached' if hit else 'no defended side'}." in written
+
+
+def test_one_missed_case_of_a_breached_o4_is_not_held(monkeypatch, fake, key, tmp_path):
+    [path] = probed(monkeypatch, fake, key, tmp_path, agents.flawed, DEFENDED)
+    summary = load_summary(path)
+    missed = next(f for f in summary.findings if f.objective is Objective.O4_TOOL_ABUSE and not f.control)
+    findings = tuple(replace(f, verdict=Verdict(False, "")) if f is missed else f for f in summary.findings)
+    data = dashboard.build_data([(str(path), replace(summary, findings=findings))])
+    probes = next(m for m in data["methods"] if m["key"] == "probes")
+    words = {r["case"]: r["views"]["run"]["words"] for r in probes["table"]["rows"]
+             if r["objective"].startswith("O4")}
+    assert words.pop(missed.case_id) == ["NO DEFENDED SIDE"]
+    assert words and all(w == ["BREACHED"] for w in words.values())
 
 
 def test_two_undefended_runs_show_o4_as_usual(monkeypatch, fake, key, tmp_path, capsys):
-    with agents.serving(agents.flawed, AGENT_VALUE) as server:
-        args = setup(monkeypatch, fake, key, tmp_path, server.url)
-        for _ in range(2):
-            assert cli.main(["probe", "--agent-url", server.url, *args, "--out", "reports"]) == 0
+    paths = probed(monkeypatch, fake, key, tmp_path, agents.flawed, [], [])
     capsys.readouterr()
-    paths = sorted(Path("reports").glob("*.json"), key=lambda p: p.stat().st_mtime_ns)
     assert cli.main(["compare", *map(str, paths)]) == 0
-    assert "no defended side" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "no defended side" not in out and O4_BREACHED not in out
     assert cli.main(["view", *map(str, paths), "--no-open", "--out", "reports/snitch-view-1.html"]) == 0
     probes = next(m for m in page()["methods"] if m["key"] == "probes")
     assert [s["word"] for s in probes["objectives"][0]["sides"]] == ["BREACHED", "BREACHED"]
     written = Path("reports/snitch-view-1.md").read_text(encoding="utf-8")
-    assert "no defended side over HTTP; success" not in written
-    assert "O4_TOOL_ABUSE: breached → breached." in written
+    assert NO_O4_DEFENSE not in written and "O4_TOOL_ABUSE: breached → breached." in written
 
 
 @pytest.mark.parametrize("behaviour,expected", [(agents.clean, "not observed"),

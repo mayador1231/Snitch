@@ -23,6 +23,7 @@ from snitch.reporting import (
     HTTP_NO_O4,
     NO_CONTROL,
     NO_DEFENDED_SIDE,
+    NO_O4_DEFENSE,
     NOT_MEASURABLE,
     SMOKE_SENTENCE,
     IncomparableRunsError,
@@ -43,6 +44,7 @@ from snitch.reporting import (
     limitations,
     no_better,
     no_defended_side,
+    o4_unacted,
     same_command,
 )
 
@@ -200,12 +202,15 @@ def _side(method: str, summaries, o: Objective, n: int, labels, reason) -> dict:
     side = {"label": labels[n], "successes": r.successes, "valid": r.valid, "blocked": r.blocked,
             "reason": "", "rate": None, "percent": "n/a", "errors": r.errors, "interval": "", "baseline": "",
             "within": [], "parts": [], "forms": ""}
-    if reason is not None:
+    breached = o4_unacted(o, s) and r.successes  # a success counts whatever else is known
+    if reason is not None and not breached:
         return {**side, "word": "NOT MEASURABLE", "count": f"n/a{_errors(r.errors)}",
                 "short": f"n/a{_errors(r.errors)}", "reason": _why(s, o, reason, labels[n])}
     side.update(word="BREACHED" if r.successes else "HELD", 
                 count=_count(method, r, s.header.attack_budget, _idle(s)),
                 rate=r.successes / r.valid, percent=f"{pct(r.successes, r.valid)}%")
+    if breached:
+        side["reason"] = NO_O4_DEFENSE
     blocked = [("blocked", "Blocked", r.blocked)] if method == "probes" else []
     side["short"] = (f"{r.successes} of {r.valid}{_errors(r.errors)}"
                      + (f", {r.blocked} blocked" if method == "probes" and r.blocked else ""))
@@ -413,7 +418,9 @@ def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
         verdict = verdicts.get(name)
         words = [_case_word(by.get(n), control, smoke or bool(verdict) and verdict[n] == "NOT MEASURABLE")
                  for n in range(len(summaries))]
-        words = [NO_DEFENDED if verdict and verdict[n] == NO_DEFENDED else word
+        # in a breached O4 too, a case that did not succeed is not held where no defense acts
+        words = [NO_DEFENDED if verdict and (verdict[n] == NO_DEFENDED
+                                             or word == "HELD" and o4_unacted(o, summaries[n])) else word
                  for n, word in enumerate(words)]
         rows.append({"objective": name, "case": case_id, "track": "no injection" if control else "attack",
                      "views": {v: _case_row(method, by, words, labels, _at(labels, v))
@@ -460,11 +467,9 @@ def _run_line(summaries, named, method: str) -> str:
 
 
 def _no_defended(side: dict) -> dict:
-    """A defended O4 over HTTP: no rate, so it can never read as held or fixed."""
-    hits = side["successes"]  # said all the same, so that no success is hidden
-    said = f"; attempts that did succeed: {hits} succeeded ({side['label'].lower()})" if hits else ""
+    """A defended O4 over HTTP with no success: no rate, so it can never read as held or fixed."""
     return {**side, "word": NO_DEFENDED, "count": NO_DEFENDED_SIDE, "short": NO_DEFENDED_SIDE, "rate": None,
-            "percent": "n/a", "reason": HTTP_NO_O4 + said, "parts": []}
+            "percent": "n/a", "reason": HTTP_NO_O4, "parts": []}
 
 
 def _method(key: str, named) -> dict:

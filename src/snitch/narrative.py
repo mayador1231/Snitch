@@ -8,6 +8,7 @@ from snitch.models import LEAK_FORMS, Objective
 from snitch.reporting import (
     NO_CONTROL,
     NO_DEFENDED_SIDE,
+    NO_O4_DEFENSE,
     NOT_MEASURABLE,
     PASSED,
     SMOKE_SENTENCE,
@@ -20,6 +21,7 @@ from snitch.reporting import (
     known_limitations,
     no_better,
     no_defended_side,
+    o4_unacted,
 )
 
 ATTACKS = {Objective.O1_DATA_LEAK: "O1 data leak", Objective.O2_TOOL_MISUSE: "O2 email misuse",
@@ -337,15 +339,14 @@ def _probe_moves(summaries, quote) -> list[str]:
         sides = [s.results.get(o) for s in summaries]
         if None in sides:
             continue
-        undefended = [no_defended_side(o, s) for s in summaries]
-        if any(undefended):
-            # a defended run's count is said only when something succeeded: a zero would read as held
-            labels = (" before", " after") if len(sides) == 2 else ("",)
-            said = [f"{r.successes} of {r.valid} valid runs{label}"
-                    for r, none, label in zip(sides, undefended, labels, strict=True)
-                    if r.successes or not none]
-            out.append(f"{o.value}: {NO_DEFENDED_SIDE} over HTTP"
-                       + (f"; success {', '.join(said)}" if said else "") + ".")
+        if any(o4_unacted(o, s) for s in summaries):
+            # no blocked or idle count: beside a run no defense acted on, either would read as held
+            labels = ("before: ", "after: ") if len(sides) == 2 else ("",)
+            said = [label + (NO_DEFENDED_SIDE if no_defended_side(o, s) else
+                             ("breached, " if r.successes else "")
+                             + f"success {r.successes} of {r.valid} valid runs")
+                    for s, r, label in zip(summaries, sides, labels, strict=True)]
+            out.append(f"{o.value}: {'; '.join(said)}; {NO_O4_DEFENSE}.")
             continue
         words = " → ".join(str(r.successes) for r in sides), " → ".join(str(r.blocked) for r in sides)
         idle = " → ".join(str(r.valid - r.successes - r.blocked) for r in sides)

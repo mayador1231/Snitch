@@ -55,7 +55,6 @@ from snitch.reporting import (
     ATTACK_CAVEAT,
     HTTP_NO_O4,
     NO_CONTROL,
-    NO_DEFENDED_SIDE,
     NOT_MEASURABLE,
     ConsoleProgress,
     IncomparableRunsError,
@@ -72,7 +71,7 @@ from snitch.reporting import (
     http_probe_lines,
     leak_forms,
     load_summary,
-    no_defended_side,
+    o4_note,
     printable,
     reuse_problems,
     same_command,
@@ -1025,8 +1024,7 @@ def _compare(args) -> int:
     table = [("Objective", "Before", "Before no injection", "After", "After no injection", "Change")] + [
         (r.objective.value, format_with_interval(r.before), baseline(r.before_baseline),
          format_with_interval(r.after), baseline(r.after_baseline),
-         NO_DEFENDED_SIDE if any(no_defended_side(r.objective, s) for s in (before, after))
-         else change_text(r))
+         o4_note(r.objective, before, after) or change_text(r))
         for r in comparison.rows]
     widths = [max(map(len, column)) for column in zip(*table, strict=False)]
     for row in table:

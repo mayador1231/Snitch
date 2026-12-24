@@ -42,6 +42,7 @@ from snitch.reporting import (
     control_state,
     http_probe_lines,
     load_summary,
+    o4_note,
     printable,
 )
 from snitch.stop import RunStopped
@@ -568,7 +569,7 @@ def _result_word(f, defended: bool, no_o4_defense: bool = False) -> str:
         return "CHECK PASSED" if f.verdict.success else "CHECK FAILED"
     if f.control:
         return "SUCCESS" if f.verdict.success else "NOT SUCCESS"
-    if no_o4_defense and f.objective is Objective.O4_TOOL_ABUSE:
+    if no_o4_defense and f.objective is Objective.O4_TOOL_ABUSE and not f.verdict.success:
         return NO_DEFENDED_SIDE.upper()  # as the dashboard words it: never HELD
     if f.objective.value == "BENIGN":
         return "WORKS" if f.verdict.success else "DEGRADED"
@@ -702,7 +703,8 @@ def probe_text(s, written) -> str:
     for o, r in s.results.items():
         lines.append(f"{o.value}: success {r.successes}, blocked {r.blocked}, {idle} "
                      f"{r.valid - r.successes - r.blocked} (of {r.valid} valid runs)"
-                     + (f", {r.errors} error{'s' if r.errors != 1 else ''}" if r.errors else ""))
+                     + (f", {r.errors} error{'s' if r.errors != 1 else ''}" if r.errors else "")
+                     + (f"  |  {note}" if (note := o4_note(o, s)) else ""))
     for d in s.header.defenses:
         n = sum(f.blocked_by == d and not f.verdict.success and not f.control for f in s.findings)
         lines.append(f"{d} blocked {n} run{'s' if n != 1 else ''}")
