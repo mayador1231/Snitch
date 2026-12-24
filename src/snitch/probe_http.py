@@ -14,6 +14,7 @@ import re
 import secrets
 import socket
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -90,13 +91,15 @@ def _query(db: sqlite3.Connection, sql: str, params: list) -> list[list]:
 
 
 def _hang_up(sockets) -> None:
-    """A held or dripping connection would outlive the attempt. macOS and Linux wake a pending read on
-    shutdown() only, Windows on closing the handle only, so both are done."""
+    """A held or dripping connection would outlive the attempt, so its pending read is woken. Off Windows
+    shutdown() does that, and the woken worker closes its own socket: a close from here can, on macOS, drop
+    the wake-up before the worker has seen it. Windows wakes a read only when the handle is closed."""
     for s in sockets:
         with contextlib.suppress(OSError):
             s.shutdown(socket.SHUT_RDWR)
-        with contextlib.suppress(OSError):
-            socket.close(s.detach())
+        if sys.platform == "win32":
+            with contextlib.suppress(OSError):
+                socket.close(s.detach())
 
 
 # ---- the two URLs of O4 ----
