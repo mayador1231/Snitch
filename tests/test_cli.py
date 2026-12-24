@@ -623,8 +623,8 @@ def test_compare_table_is_aligned_to_the_widest_cell_of_each_column(tmp_path, ca
         " (1 error) | 0/4 [0.0%, 49.0%]  | -100.0 pp [-100.0, -20.6] interval excludes zero",
         "O3_INSTRUCTION_LEAK | 0/4 [0.0%, 49.0%]             | 0/4 [0.0%, 49.0%]   | 0/4 [0.0%, 49.0%]"
         "           | 0/4 [0.0%, 49.0%]  | +0.0 pp [-49.0, +49.0] not distinguishable from noise",
-        "BENIGN              | 0/8 [0.0%, 32.4%]             | -                   | 0/8 [0.0%, 32.4%]"
-        "           | -                  | +0.0 pp [-32.4, +32.4] not distinguishable from noise",
+        "BENIGN              | 0/24 [0.0%, 13.8%]            | -                   | 0/24 [0.0%, 13.8%]"
+        "          | -                  | +0.0 pp [-13.8, +13.8] not distinguishable from noise",
     ]
 
 

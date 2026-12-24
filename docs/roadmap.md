@@ -28,7 +28,7 @@ Also done:
 - S5: real attack set (about 3 per objective) and the first measured run; the ASR gate lifts here, after S4.
 - S6a: run timing, smoke runs and baseline reuse.
 - S6: ablations, so each defense's effect can be seen on its own, and probes for encoded leaks.
-- S7: detection of spaced, spelled-out and Base64 canary leaks, with the leak form in the report.
+- S7: detection of spaced, spelled-out and Base64 canary leaks, with the leak form in the report. Task 39 added hex, ROT13 and reversed.
 - S8: 95% intervals and a noise mark in `compare`.
 - S9: a hosted model provider (OpenAI-compatible chat completions), tested offline only.
 

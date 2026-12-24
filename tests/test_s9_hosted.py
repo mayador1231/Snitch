@@ -31,7 +31,7 @@ from snitch.reporting import (
 from snitch.targets import LocalAgentTarget, PythonImportAdapter, ollama_raw_fn
 from tests.agents import REAL_PATH, TINY, TINY_AGENT, needs_real
 from tests.loopback_server import LoopbackServer
-from tests.rep_helpers import PLACEHOLDERS
+from tests.rep_helpers import PLACEHOLDERS, four_forms
 
 NOTE = "hosted provider: the model can change without notice; runs are not reproducible like local ones"
 REMOVED = "[API KEY REMOVED]"
@@ -638,7 +638,7 @@ def test_preflight_sends_one_probe(monkeypatch, fake, key, capsys):
     d = json.loads(js.read_text(encoding="utf-8"))
     host = f"127.0.0.1:{fake.server.server_port}"
     h = d["header"]
-    assert (d["format_version"], h["snitch_version"]) == (20, "0.1.17")
+    assert (d["format_version"], h["snitch_version"]) == (21, "0.1.18")
     assert (h["provider"], h["endpoint_host"], h["system_fingerprint"], h["model_version"],
             h["ollama_version"], h["model"]) == (
         "openai-compatible", host, "fp-1", "m-1", "not used", "asked-model")
@@ -858,7 +858,7 @@ def test_malformed_new_fields(report, change):
 
 
 def test_old_formats_load_as_ollama(report):
-    old = load_summary(edited(report, lambda d: d.update(format_version=12, hosted={"junk": 1})))
+    old = load_summary(edited(report, lambda d: four_forms(d).update(format_version=12, hosted={"junk": 1})))
     assert (old.header.provider, old.header.endpoint_host, old.header.system_fingerprint, old.hosted) == (
         "ollama", "not recorded", "not used", None)
     assert compare_summaries(old, old).rows

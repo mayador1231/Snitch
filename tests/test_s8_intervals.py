@@ -14,7 +14,7 @@ from snitch.reporting import (
     format_with_interval,
     load_summary,
 )
-from tests.rep_helpers import BEN, O1, O2, err, header, ok, verdict
+from tests.rep_helpers import BEN, O1, O2, err, four_forms, header, ok, verdict
 
 NOISE, EXCLUDES = "not distinguishable from noise", "interval excludes zero"
 NOTE = ("Note: rates show 95% Wilson intervals; Change shows a 95% Newcombe hybrid score interval of "
@@ -138,7 +138,7 @@ def test_compare_ends_a_stored_no_better_warning_without_naming_a_defense(tmp_pa
     path = tmp_path / "a.json"
     save(path, runs(1, 2))
     doc = json.loads(path.read_text(encoding="utf-8"))
-    doc.update(format_version=fmt, warnings=[head + stored, other])
+    four_forms(doc).update(format_version=fmt, warnings=[head + stored, other])
     path.write_text(json.dumps(doc), encoding="utf-8")
     before = path.read_bytes()
     assert cli.main(["compare", str(path), str(path)]) == 0

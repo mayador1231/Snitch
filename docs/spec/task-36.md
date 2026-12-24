@@ -41,7 +41,7 @@
 
 **Agent report.** One written report, no pills: four numbered cards (bottom line, status by objective, findings and remediation, scope and limits) in one scrolling box. One block per breached objective, with each method's counts kept apart. The Before and After views report that side only and claim no change.
 
-**Leak forms.** For each canary objective and side, the successes by form (plain, spaced, spelled out, base64), counts only, as the report records them; adaptive counts are chains. None for O2 and O7, which have no canary, or for a side that is not measurable; "not recorded" for a report before format 12.
+**Leak forms.** For each canary objective and side, the successes by form (plain, spaced, spelled out, base64, and from report format 21 hex, ROT13, reversed), counts only, as the report records them; adaptive counts are chains. None for O2 and O7, which have no canary, or for a side that is not measurable; "not recorded" for a report before format 12.
 
 **Defenses.**
 - D1 to D3: which were on in each run, one text saying they ran together, no rate and no credit for one of them. D3 is exact-match only.

@@ -47,7 +47,7 @@ from tests import http_reference as ref
 from tests.agents import TINY
 from tests.fake_target import FakeTarget
 from tests.raw_fake import FakeOllama, refused
-from tests.rep_helpers import O1, O2, O3, PLACEHOLDERS, SETTINGS
+from tests.rep_helpers import O1, O2, O3, PLACEHOLDERS, SETTINGS, four_forms
 from tests.test_cli import DIGEST, GOOD_FETCH, MODEL, Targets, entry, fetch_of
 from tests.test_s9_hosted import Fake, answer, settings_for
 
@@ -371,7 +371,7 @@ def test_report_round_trips_with_caveat_and_escaped_text(tmp_path, capsys):
     path, md = written(tmp_path, adaptive, summary)
     doc = json.loads(path.read_text(encoding="utf-8"))
     header = doc["header"]
-    assert doc["format_version"] == 20 and header["run_kind"] == "attack"
+    assert doc["format_version"] == 21 and header["run_kind"] == "attack"
     assert (header["attacker"], header["attack_budget"], header["attack_placement"]) == (
         "scripted", 3, "appended_section")
     assert header["attack_caveat"] == ATTACK_CAVEAT and "NOT reproducible" in ATTACK_CAVEAT
@@ -408,7 +408,7 @@ def test_report_round_trips_with_caveat_and_escaped_text(tmp_path, capsys):
     lambda d: d["header"].update(attack_budget=1),
     lambda d: d["header"].update(attacker_model="not used"),
     lambda d: d["attack"]["chains"][0]["attempts"][0].update(payload=7),
-    lambda d: d.update(format_version=15),
+    lambda d: four_forms(d).update(format_version=15),
 ])
 def test_edited_attack_reports_are_refused(tmp_path, damage):
     path, _ = written(tmp_path, *nasty_run())
@@ -474,7 +474,7 @@ def test_deterministic_reports_are_format_16_without_attack_data(tmp_path):
     doc = json.loads(path.read_text(encoding="utf-8"))
     assert doc["attack"] is None and doc["header"]["attacker"] == "not used"
     assert "## Adaptive attacker" not in md and load_summary(path).header == summary.header
-    doc["format_version"] = 15
+    four_forms(doc)["format_version"] = 15
     del doc["attack"]
     for name in [n for n in doc["header"] if n.startswith("attack") and n != "attack_ids"]:
         del doc["header"][name]
