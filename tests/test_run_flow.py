@@ -339,7 +339,7 @@ def test_the_picker_is_a_table_without_paths(tmp_path, capsys, monkeypatch):
     (tmp_path / "reports" / "broken.json").write_text("{}", encoding="utf-8")
     r = drive(capsys, "4", "1", "2", "q", "q")
     table = r.out[r.out.index("Pick a report"):]
-    table = table[:table.index("numbers jump")]
+    table = table[:table.index("Type and press Enter")]
     assert re.search(r"Date and time +Mode +Model +Seed +Repeats", table)
     assert re.search(r"Local\n.*\d{4}-\d\d-\d\d \d\d:\d\d +(Undefended|Defended) ", table)
     assert "Hosted" not in table and ".json" not in table and str(tmp_path) not in table

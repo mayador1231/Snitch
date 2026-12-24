@@ -1465,9 +1465,14 @@ class _Screen:
 
     # -- drawing --
     def _footer(self, submenu: bool) -> list[tuple]:
-        parts = ["↑↓ move" if self.fancy else "Up/Down move",
-                 None if submenu else "←→ status" if self.fancy else "Left/Right status",
-                 "Enter select", "numbers jump", "q back" if submenu else "q quit"]
+        if self.arrows:
+            parts = ["↑↓ move" if self.fancy else "Up/Down move",
+                     None if submenu else "←→ status" if self.fancy else "Left/Right status",
+                     "Enter select", "numbers jump", "q back" if submenu else "q quit"]
+        elif submenu:
+            parts = ["Type and press Enter: a number", "q back"]
+        else:
+            parts = [f"Type and press Enter: 1-{len(MENU)}", "m model", "t target", "s seed", "q quit"]
         return [("", "", False), (self.sep.join(filter(None, parts)), "", False),
                 ("Internal results: not for publication", "", False)]
 
@@ -2106,7 +2111,8 @@ class _Screen:
                 now = check_status(plan, self.fetch)
                 if not now.ready:
                     self.brief = True
-                    advice = "\nStart Ollama, or choose another provider with the left and right arrows"
+                    how = "the left and right arrows" if self.arrows else "m"
+                    advice = f"\nStart Ollama, or choose another provider with {how}"
                     self._say(f"Not ready: {now.hint}{advice if now.deferred else ''}", plan.keys)
                     return
             if local_attacker:

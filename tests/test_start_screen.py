@@ -270,7 +270,7 @@ def test_a_missing_part_has_its_word_and_hint_and_blocks_the_run(tmp_path, capsy
     assert not (tmp_path / "reports").exists()
 
 
-START_OLLAMA = "Start Ollama, or choose another provider with the left and right arrows"
+START_OLLAMA = "Start Ollama, or choose another provider with m"
 
 
 def test_a_provider_that_is_not_ready_is_told_at_the_confirmation(tmp_path, capsys):
@@ -423,7 +423,7 @@ def test_the_screen(capsys, tmp_path, monkeypatch):
                    "  5  Help\n"
                    "  6  Quit\n"
                    "\n"
-                   "↑↓ move · ←→ status · Enter select · numbers jump · q quit\n"
+                   "Type and press Enter: 1-6 · m model · t target · s seed · q quit\n"
                    "Internal results: not for publication\n"):
         assert needle in r.out, needle
 
@@ -431,7 +431,17 @@ def test_the_screen(capsys, tmp_path, monkeypatch):
 def test_an_ascii_console_gets_ascii_only(capsys):
     r = drive(capsys, "m", "q", "q", encoding=lambda: "ascii")
     assert r.out.isascii() and "> 1  Run an evaluation" in r.out and "Provider: Ollama OK | " in r.out
-    assert "Up/Down move" in r.out
+    assert "Type and press Enter: 1-6 | m model" in r.out
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "ascii"])
+def test_a_typed_menu_shows_typed_help(capsys, encoding):
+    r = drive(capsys, "m", "q", "q", encoding=lambda: encoding)
+    sep = " · " if encoding == "utf-8" else " | "
+    assert f"Type and press Enter: 1-6{sep}m model" in r.out  # the screen
+    assert f"Type and press Enter: a number{sep}q back" in r.out  # the submenu
+    for word in ("↑↓", "←→", "Up/Down", "Left/Right", "numbers jump"):
+        assert word not in r.out, word
 
 
 @pytest.mark.parametrize("answers", [("6",), ("q",), (" Q ",), (), (EOFError,), (KeyboardInterrupt,),
