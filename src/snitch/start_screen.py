@@ -110,8 +110,12 @@ def _read_key(getwch=None, waiting=None) -> str:
     "other" is a key with no use here; "" is input that is no key press.
     `waiting` tells a lone Esc from the start of a terminal sequence."""
     if getwch is None:
-        import msvcrt
-        getwch, waiting = msvcrt.getwch, msvcrt.kbhit
+        if _is_windows():
+            import msvcrt
+            getwch, waiting = msvcrt.getwch, msvcrt.kbhit
+        else:
+            from snitch import posix_terminal
+            getwch, waiting = posix_terminal.reader()
     ch = getwch()
     if ch in ("\x00", "\xe0"):  # arrows and other special keys arrive as two characters
         return {"H": "up", "P": "down", "K": "left", "M": "right", "G": "home", "O": "end",
@@ -153,7 +157,8 @@ def _vt_input() -> Callable[[], None] | None:
     """Make the console send keys and the mouse as terminal sequences; returns what undoes it, or None
     when it cannot, and then the mouse is not asked for."""
     if not _is_windows():
-        return None
+        from snitch import posix_terminal
+        return posix_terminal.single_keys()
     try:
         import ctypes
         kernel = ctypes.windll.kernel32
@@ -182,20 +187,45 @@ def _enable_ansi() -> bool:
         return False
 
 
+# Apple's Terminal reads 24-bit colour only since macOS 26: https://developer.apple.com/videos/play/wwdc2025/102/
+def _full_colour() -> bool:
+    return (_is_windows() or os.environ.get("TERM_PROGRAM") != "Apple_Terminal"
+            or os.environ.get("COLORTERM") in ("truecolor", "24bit"))
+
+
+def _cube_or_grey(r: int, g: int, b: int) -> int:
+    """The nearest of the 6x6x6 cube (16 to 231) and the greys (232 to 255)."""
+    levels = (0, 95, 135, 175, 215, 255)
+    cube = [min(range(6), key=lambda i: abs(levels[i] - c)) for c in (r, g, b)]
+    grey = min(range(24), key=lambda i: abs(8 + 10 * i - (r + g + b) / 3))
+
+    def off(colour) -> int:
+        return sum((x - y) ** 2 for x, y in zip((r, g, b), colour, strict=True))
+    if off([levels[i] for i in cube]) <= off([8 + 10 * grey] * 3):
+        return 16 + 36 * cube[0] + 6 * cube[1] + cube[2]
+    return 232 + grey
+
+
+def _in_256(frame: str) -> str:
+    """The frame with every 24-bit colour code as the nearest 256-colour one."""
+    def code(found) -> str:
+        return re.sub(r"([34]8);2;(\d+);(\d+);(\d+)",
+                      lambda c: f"{c[1]};5;{_cube_or_grey(int(c[2]), int(c[3]), int(c[4]))}", found[0])
+    return re.sub(r"\x1b\[[0-9;]*m", code, frame)
+
+
 def _key_waiting() -> bool:
     if not _is_windows():
-        return True  # no single keys there, so nothing waits on this
+        from snitch import posix_terminal
+        return posix_terminal.waiting()
     import msvcrt
     return msvcrt.kbhit()
 
 
 def _poll_key() -> str:
     """The key pressed during a run, "" for none."""
-    if not _is_windows():
-        return ""
-    import msvcrt
     try:
-        return _read_key() if msvcrt.kbhit() else ""
+        return _read_key() if _key_waiting() else ""
     except EOFError:  # Ctrl+Z is no key of the run screen, and must not end its thread
         return ""
     except KeyboardInterrupt:  # Ctrl+C read as a key: handled as the signal is
@@ -209,12 +239,32 @@ def _flush_keys() -> None:
         import msvcrt
         while msvcrt.kbhit():
             msvcrt.getwch()
+    else:
+        from snitch import posix_terminal
+        posix_terminal.flush()
+
+
+def _asker() -> Callable[[str], str]:
+    """What asks for a typed line."""
+    if _is_windows():
+        return input
+    from snitch import posix_terminal
+    return posix_terminal.ask if posix_terminal.usable() else input
+
+
+def _key_reader() -> Callable[[], str] | None:
+    """What reads single keys here; None: the menu is typed."""
+    if _is_windows():
+        return _read_key
+    from snitch import posix_terminal
+    return _read_key if posix_terminal.usable() else None
 
 
 def _to_clipboard(text: str) -> bool:
-    """Put the text on the Windows clipboard; False when it could not be written."""
+    """Put the text on the system's clipboard; False when it could not be written."""
     if not _is_windows():
-        return False
+        from snitch import posix_terminal
+        return posix_terminal.copy(text)
     try:
         import ctypes
         from ctypes import wintypes as w
@@ -258,7 +308,7 @@ def _to_clipboard(text: str) -> bool:
 @dataclass
 class Io:
     """Everything outside the process that tests replace."""
-    ask: Callable[[str], str] = input
+    ask: Callable[[str], str] = field(default_factory=_asker)
     stdin_tty: Callable[[], bool] = lambda: sys.stdin.isatty()
     stdout_tty: Callable[[], bool] = lambda: sys.stdout.isatty()
     clock: Callable[[], float] = time.monotonic
@@ -268,7 +318,7 @@ class Io:
     nap: Callable[[float], None] = time.sleep
     flush: Callable[[], None] = _flush_keys
     tick_s: float = 2.0  # the status line redraws at least this often
-    key: Callable[[], str] | None = _read_key if os.name == "nt" else None  # None: the menu is typed
+    key: Callable[[], str] | None = field(default_factory=_key_reader)  # None: the menu is typed
     ansi: Callable[[], bool] = _enable_ansi
     encoding: Callable[[], str] = lambda: sys.stdout.encoding or "ascii"
     poll: Callable[[], str] = _poll_key  # keys pressed while a run is going
@@ -515,8 +565,13 @@ class Board:
         self.draw()
         while True:
             try:
+                while not self.io.pending():
+                    self.screen._idle()  # draws again after Ctrl+Z and fg
+                    self.io.nap(0.015)
                 key = self.io.key()
-            except (KeyboardInterrupt, EOFError):
+            except KeyboardInterrupt:  # no answer: a Ctrl+C meant to stop must not throw the report away
+                continue
+            except EOFError:  # the input is closed: no answer will ever come
                 return False
             if key in ("y", "n"):
                 return key == "y"
@@ -851,6 +906,11 @@ def _hide(text: str, keys) -> str:
     for key in filter(None, keys):  # a server on this machine may have none
         text = text.replace(key, "(hidden)")
     return text
+
+
+def _holds_key(texts, keys) -> bool:
+    """Give it the values before quoting too: quoting changes a key that holds a quote."""
+    return any(key in text for key in keys for text in texts)
 
 
 # ---- what is sent where ----
@@ -1318,6 +1378,7 @@ class _Scan:
         self.screen, self.board, self.keys, self.settings, self.cases = screen, board, keys, settings, cases
         self.control = stop.Control()
         self.parts, self.live, self.previous, self.saved = [], None, None, 0
+        self.saving = False  # the run is over and what it finished is being kept
 
     def begin(self, parts: list) -> None:
         self.parts = parts
@@ -1365,7 +1426,7 @@ class _Scan:
             self.control.stop.set()
         elif not self.control.force.is_set():
             self.control.force.set()
-        else:
+        elif not self.saving:
             raise KeyboardInterrupt
 
     def done(self, n: int, found: list) -> None:
@@ -1390,9 +1451,13 @@ class _Scan:
             self.board.draw()  # this part's table is up while the next one is prepared
 
     def stopped(self, n: int, stopped: RunStopped) -> None:
-        self.live.stop()
-        for each in (stopped, *getattr(stopped, "others", ())):
-            self.screen._stopped(each, self.live, self.keys)
+        self.saving = True  # nothing is left to stop, and an interrupt here would lose the report
+        try:
+            self.live.stop()
+            for each in (stopped, *getattr(stopped, "others", ())):
+                self.screen._stopped(each, self.live, self.keys)
+        finally:
+            self.saving = False
 
     def note(self, text: str) -> None:
         if self.board and self.board.shown:
@@ -1463,6 +1528,8 @@ class _Screen:
         self.board, self.split = None, None  # a run screen, and how much of `fresh` stands above it
         self.brief = False  # the action's message is kept without a copy of the start screen
         self.restore = None  # undoes the terminal input mode while the mouse is on
+        self.away = self.resumed = False  # stopped by Ctrl+Z; back from it and not drawn yet
+        self.prompt = None  # the typed question that waits
         self.status = None
         self.menu = MENU
         self.size = None  # the window size the screen was last drawn for
@@ -1614,6 +1681,9 @@ class _Screen:
         """A reader found no input waiting: a press from now on is aimed at this frame, and a pointer
         resting at an edge scrolls."""
         self.stale = False
+        if self.resumed:
+            self.resumed = False
+            self._repaint()
         if self._copy_asked():
             self._repaint()
         if self.due is None or self.io.clock() < self.due:
@@ -1674,7 +1744,7 @@ class _Screen:
                                for r in range(at, min(at + self.room, len(self.rows)))) + "\x1b[J"
         if self.copied:  # the spare row, so no text moves
             out += f"\x1b[{height};1H\x1b[2K{self.copied[:max(width - 1, 0)]}"
-        self.out.write(out + SYNC_OFF)
+        self.out.write((out if _full_colour() else _in_256(out)) + SYNC_OFF)
         self.out.flush()
         if first:
             self._mouse(True)
@@ -1691,6 +1761,35 @@ class _Screen:
         self._paint([*above, *lines, *self._rows_of(self._said(self.fresh[self.split:]), size[0])],
                     anchor=None if at is None else len(above) + at)
 
+    def _leave(self) -> None:
+        """Before a signal stops or ends Snitch: the terminal as it was. Runs in a signal handler, so it
+        writes past the buffers and changes nothing a paint uses."""
+        from snitch import posix_terminal
+        if self.away:
+            return
+        self.away = True
+        posix_terminal.write((MOUSE_OFF if self.restore else "") + (LEAVE_ALT if self.entered else ""))
+        posix_terminal.restore()
+
+    def _back(self) -> None:
+        """Going on after a stop. SIGCONT without one lands here too: a shell may have reset the terminal."""
+        from snitch import posix_terminal
+        if self.restore:  # first: in the background this stops Snitch again, before it draws
+            posix_terminal.single_keys()
+        if not posix_terminal.foreground():  # a typed question, after bg: reading stops Snitch until fg
+            return
+        if self.away and self.entered:
+            posix_terminal.write(ENTER_ALT + (MOUSE_ON if self.restore else ""))
+        self.away, self.resumed = False, True  # drawn by the next look for input, never from here
+
+    def _asking(self) -> None:
+        """Between two looks for a typed line: after a stop, the screen and the question again."""
+        if self.resumed:
+            self.resumed = False
+            self._repaint()
+            self.out.write(self.prompt)
+            self.out.flush()
+
     def _mouse(self, on: bool) -> None:
         if on and self.restore is None and self.entered and self.io.stdout_tty():
             self.restore = self.io.vt_input()
@@ -1698,11 +1797,12 @@ class _Screen:
                 self.out.write(MOUSE_ON)
                 self.out.flush()
         elif not on and self.restore:
-            restore, self.restore = self.restore, None
+            restore = self.restore
             try:
                 self.out.write(MOUSE_OFF)
                 self.out.flush()
             finally:
+                self.restore = None  # only now: a signal before the flush still turns the mouse off
                 restore()
 
     def _draw(self, body: list[tuple], head: bool = True, *, top=(), text=(), must: bool = False) -> None:
@@ -1751,9 +1851,11 @@ class _Screen:
             try:
                 self._mouse(False)
             finally:
-                self.entered = False
-                self.out.write(LEAVE_ALT)
-                self.out.flush()
+                try:
+                    self.out.write(LEAVE_ALT)
+                    self.out.flush()
+                finally:
+                    self.entered = False
 
     def _lines(self, text: str, keys=()) -> list[str]:
         return _hide("\n".join(printable(x) for x in text.split("\n")), keys).split("\n")
@@ -1773,9 +1875,11 @@ class _Screen:
             self._unmark()
             self._draw([], top=self._top(self.status), text=self.fresh)
             self._mouse(False)  # a typed line must not receive the mouse
+            self.prompt = prompt
         try:
             return self.io.ask(prompt)
         finally:
+            self.prompt = None
             self._mouse(True)
 
     @contextmanager
@@ -2101,7 +2205,7 @@ class _Screen:
             argv = [*what,
                     *(["--env-file", plan.env_file] if plan.env_file else []), *more]
             command = _same_as(plan.overrides, argv)
-            if any(key in command for key in plan.keys):
+            if _holds_key((command, *argv, *plan.overrides.values()), plan.keys):
                 self._say("Not started: the command would contain the API key.")
                 return
             hosted = settings.provider == HOSTED
@@ -2250,7 +2354,7 @@ class _Screen:
     def _command(self, command: str, paths: list, keys) -> None:
         picked = [str(p) for p in paths]
         line = f"Same as: snitch {command} {' '.join(map(cli.quote, picked))}"
-        if any(key in line for key in keys):
+        if _holds_key((line, *picked), keys):
             self._say("Not started: the command would contain the API key.")
             return
         self._say(line)
@@ -2490,6 +2594,10 @@ def run_screen(io: Io, *, fetch, make_target, sleep) -> int:
             previous(signum, frame)
     if handled:
         signal.signal(signal.SIGINT, on_interrupt)
+    unguard = None
+    if screen.arrows and not _is_windows():
+        from snitch import posix_terminal
+        unguard = posix_terminal.guard(screen._leave, screen._back, screen._asking)
     try:
         screen.show()
     except (EOFError, KeyboardInterrupt):  # Ctrl+Z Enter / Ctrl+C: leave, never loop
@@ -2499,6 +2607,8 @@ def run_screen(io: Io, *, fetch, make_target, sleep) -> int:
         try:
             screen.close()  # on every way out, errors included
         finally:
+            if unguard:
+                unguard()
             if handled:
                 signal.signal(signal.SIGINT, previous)
     if not screen.arrows:  # leaving the alternate screen prints nothing else

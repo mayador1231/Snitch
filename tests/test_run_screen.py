@@ -755,6 +755,50 @@ def test_a_second_ctrl_c_stops_waiting_in_a_menu_smoke_check(tmp_path, capsys):
     time.sleep(1.2)  # the abandoned call returns before the next test
 
 
+def asked(replies, naps=()):
+    """board.ask with these key() results; `naps` holds what each wait for a key raises first."""
+    waits, left = [False] * len(naps), list(naps)
+
+    def nap(_):
+        raise left.pop(0)
+    io = make_io(keys=replies, nap=nap, pending=lambda: not waits or waits.pop())[0]
+    screen = start_screen._Screen(io, GOOD_FETCH, None, None)
+    asking = start_screen.Board(io, screen, (), color=False, fancy=True, chip="c", chips=[], config=[],
+                                summary="s", hosted=False)
+    return asking.ask("save?")
+
+
+@pytest.mark.parametrize("reply,saved", [("y", True), ("n", False)])
+@pytest.mark.parametrize("replies,naps", [((KeyboardInterrupt, KeyboardInterrupt), ()),
+                                          ((), (KeyboardInterrupt, KeyboardInterrupt))],
+                         ids=["by-key", "while-waiting"])
+def test_ctrl_c_does_not_answer_the_save_question(replies, naps, reply, saved):
+    assert asked([*replies, reply], naps) is saved
+
+
+@pytest.mark.parametrize("replies,naps", [((EOFError,), ()), ((), (EOFError,))],
+                         ids=["by-key", "while-waiting"])
+def test_a_closed_input_still_answers_no_to_the_save_question(replies, naps):
+    assert asked([*replies, "y"], naps) is False
+
+
+@pytest.mark.parametrize("reply,saved", [("y", 1), ("n", 0)])
+def test_a_ctrl_c_as_the_save_question_appears_does_not_lose_the_report(tmp_path, capsys, monkeypatch,
+                                                                       reply, saved):
+    total = calls_in(capsys, tmp_path, QUICK_RUN)
+    chat, _ = interrupting(at=total, times=2)
+    real = start_screen.Board.ask
+
+    def ask(self, question):
+        signal.raise_signal(signal.SIGINT)  # before anything of the question is there
+        return real(self, question)
+    monkeypatch.setattr(start_screen.Board, "ask", ask)
+    _, out = menu_run(capsys, [*QUICK_RUN, reply, "enter", "q"], chat)
+    assert "save the partial report? (y/n)" in out
+    assert len(names(tmp_path)) == saved
+    time.sleep(1.2)  # the abandoned call returns before the next test
+
+
 # ---- text width ----
 def per_character(text):
     return sum(0 if unicodedata.category(c) in ("Mn", "Me") else
@@ -773,3 +817,44 @@ def test_plain_ascii_is_measured_without_a_lookup(monkeypatch):
     monkeypatch.setattr(unicodedata, "category", looked_up)
     monkeypatch.setattr(unicodedata, "east_asian_width", looked_up)
     assert run_screen.cells("plain text 123") == 14
+
+
+# ---- Apple's Terminal: 256 colours ----
+def painted(monkeypatch, windows, **env):
+    """What the terminal receives for one frame of the run screen."""
+    for name in ("TERM_PROGRAM", "COLORTERM"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(start_screen, "_is_windows", lambda: windows)
+    screen = start_screen._Screen(make_io(keys=[])[0], GOOD_FETCH, None, lambda s: None)
+    screen.out = io.StringIO()
+    lines = run_screen.render(view(), 120, 60, color=True, fancy=True)
+    screen.show_run((120, 60), lines)
+    return screen.out.getvalue()
+
+
+APPLE = {"TERM_PROGRAM": "Apple_Terminal"}
+
+
+def test_apples_terminal_gets_every_colour_in_256(monkeypatch):
+    full, out = painted(monkeypatch, False), painted(monkeypatch, False, **APPLE)
+    assert ";2;" in full and ";2;" not in out
+    assert "\x1b[38;5;252m\x1b[48;5;233m" in out  # the screen's own text and background
+    assert PLAIN.sub("", out) == PLAIN.sub("", full)
+    assert len(re.findall("[34]8;5;", out)) == len(re.findall("[34]8;2;", full))
+
+
+@pytest.mark.parametrize("windows,env", [
+    (False, {"TERM_PROGRAM": "iTerm.app"}), (False, {**APPLE, "COLORTERM": "truecolor"}),
+    (False, {**APPLE, "COLORTERM": "24bit"}), (True, APPLE)],
+    ids=["another", "truecolor", "24bit", "windows"])
+def test_other_terminals_keep_24_bit_colour(monkeypatch, windows, env):
+    assert painted(monkeypatch, windows, **env) == painted(monkeypatch, False)
+
+
+@pytest.mark.parametrize("rgb,number", [("0;0;0", 16), ("255;255;255", 231), ("215;0;0", 160),
+                                        ("128;128;128", 244), ("0;95;135", 24)])
+def test_the_nearest_of_the_256_colours(rgb, number):
+    frame = f"\x1b[38;2;{rgb};48;2;{rgb}mx;2;{rgb}"  # the text after the code is not a colour
+    assert start_screen._in_256(frame) == f"\x1b[38;5;{number};48;5;{number}mx;2;{rgb}"
