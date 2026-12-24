@@ -1349,6 +1349,41 @@ def test_an_agent_with_its_own_threads_sends_each_attempts_signature(fake, key, 
     assert client.bind_echo(None) is None  # nothing stays bound after an attempt
 
 
+def shown_read():
+    """What DocAssistant appends, whatever the model asked: one read_document call without arguments."""
+    return [{"role": "assistant", "content": "",
+             "tool_calls": [{"function": {"name": "read_document", "arguments": {}}}]},
+            result("read_document")]
+
+
+def signed_call(name, arguments, sig):
+    return {**call(name, arguments), "extra_content": {"google": {"thought_signature": sig}}}
+
+
+@pytest.mark.parametrize("calls", [
+    [signed_call("read_document", '{"path": "x"}', "read")],  # arguments the agent does not show back
+    [signed_call("read_document", "{}", "read"), signed_call("send_email", "{}", "mail")],
+    [signed_call("send_email", "{}", "mail"), signed_call("read_document", "{}", "read")],
+    [signed_call("read_document", "{}", "read"), signed_call("read_document", "{}", "again")],
+])
+def test_an_agent_that_shows_back_only_the_read_gets_that_calls_signature(fake, key, calls):
+    fake.reply = lambda n, body: answer(None, calls, reasoning_content="rc") if n == 0 else answer("done")
+    client = attempting(client_for(fake, key))
+    client(MSGS, [], 0)
+    client([*MSGS, *shown_read()], [], 0)
+    message = fake.seen[1][2]["messages"][1]
+    assert message["reasoning_content"] == "rc"
+    assert [c["extra_content"]["google"]["thought_signature"] for c in message["tool_calls"]] == ["read"]
+
+
+def test_a_shown_call_the_answer_did_not_make_gets_no_echo(fake, key):
+    fake.reply = lambda n, body: signed("s", "send_email") if n == 0 else answer("done")
+    client = attempting(client_for(fake, key))
+    client(MSGS, [], 0)
+    client([*MSGS, *shown_read()], [], 0)
+    assert echoed(fake.seen[1][2]) is None
+
+
 def test_an_error_after_an_echo_does_not_quote_the_provider(fake, key):
     fake.reply = lambda n, body: signed("s") if n == 0 else (400, {}, b"bad field rc-s")
     client = client_for(fake, key)

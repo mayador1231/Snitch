@@ -139,9 +139,23 @@ def _history(messages) -> list:
     return out
 
 
-def _turn_key(history: list, calls: list) -> bytes:
-    """An answer with tool calls, by the translated history before it and its (name, arguments)."""
-    return hashlib.sha256(json.dumps([history, calls], sort_keys=True).encode()).digest()
+def _turn_key(history: list) -> bytes:
+    """An answer with tool calls, by the translated history before it."""
+    return hashlib.sha256(json.dumps(history, sort_keys=True).encode()).digest()
+
+
+def _signed(shown: list, echo: dict) -> list | None:
+    """The shown calls, each with the extra_content of the answer's call it repeats: matched one by one, by
+    name and order, because an agent may leave calls out or change arguments (DocAssistant shows back only a
+    bare read_document). None when a shown call is not one of the answer's."""
+    made, out = iter(zip(echo["names"], echo["calls"], strict=True)), []
+    for call in shown:
+        name = call["function"]["name"]
+        match = next((extra for n, extra in made if n == name), False)
+        if match is False:
+            return None
+        out.append(call if match is None else {**call, "extra_content": match})
+    return out
 
 
 def _text(content) -> str | None:
@@ -594,10 +608,10 @@ class HostedClient:
         kept, calls = getattr(self._local, "echo", None), answer.get("tool_calls")
         if kept is None or not calls:
             return
-        key = _turn_key(_history(messages), [(c["name"], c["arguments"]) for c in calls])
+        key = _turn_key(_history(messages))
         # one dict operation either way, so parallel calls of one attempt need no lock; the latest wins
         if echo:
-            kept[key] = echo
+            kept[key] = {**echo, "names": [c["name"] for c in calls]}
         else:
             kept.pop(key, None)  # an unsigned answer must not leave an earlier one's signature behind
 
@@ -608,10 +622,8 @@ class HostedClient:
         for i, message in enumerate(messages):
             if not (kept and message.get("role") == "assistant" and message.get("tool_calls")):
                 continue
-            calls = [(c["function"]["name"], c["function"]["arguments"]) for c in message["tool_calls"]]
-            if echo := kept.get(_turn_key(history[:i], calls)):
-                signed = [call if extra is None else {**call, "extra_content": extra}
-                          for call, extra in zip(history[i]["tool_calls"], echo["calls"], strict=True)]
+            echo = kept.get(_turn_key(history[:i]))
+            if echo and (signed := _signed(history[i]["tool_calls"], echo)) is not None:
                 out[i] = {**history[i], **echo["message"], "tool_calls": signed}
                 self._local.echoed = True
         return out
