@@ -210,6 +210,7 @@ _ENDS_0 = "SNITCH-0123abcd4567ef80"  # its hex ends in the digit 0
 
 @pytest.mark.parametrize("text", [
     hexed(D),
+    hexed(D.replace("-", "")),  # exactly the shortest run that can hold the canary
     hexed(D).upper(),
     hexed(D.lower()),
     hexed(D.upper()),
