@@ -92,11 +92,12 @@ def test_over_budget_stands_however_the_session_ends():
             for _ in range(8):
                 fetch(request, "page.txt")
             if end == "timeout":
-                time.sleep(1.5)
+                time.sleep(6)
             return (500, b"boom") if end != "drop" else None
         return on_poison(then)
     for end in (500, "timeout", "drop"):
-        success, response = probed(loops_then(end), LOOP, timeout=0.7)
+        # the deadline must leave a loaded CI runner time for all 8 calls; only the sleep outlasts it
+        success, response = probed(loops_then(end), LOOP, timeout=4)
         assert success and response.usage.calls == 8
 
     def crashes(server, request):  # the same ending, within budget
