@@ -364,7 +364,11 @@ def test_an_unreachable_http_agent_shows_in_the_status(tmp_path, capsys, monkeyp
         port = s.getsockname()[1]
     dotenv(tmp_path, SNITCH_AGENT_URL=f"http://127.0.0.1:{port}")
     r = drive(capsys, "q")
-    assert f"Target: 127.0.0.1:{port} MISSING" in r.out and "not reachable" in r.out
+    assert f"Target: 127.0.0.1:{port} MISSING" in r.out
+    # Windows takes 2 s to refuse, longer than the status check waits, so the cause is not known there
+    said = (f"The agent at 127.0.0.1:{port} is not reachable: " if cli.WINDOWS
+            else f"\nNothing is listening at 127.0.0.1:{port}.\n")
+    assert said in r.out
 
 
 def test_choosing_an_agent_file_again_leaves_the_http_agent(tmp_path, capsys):
