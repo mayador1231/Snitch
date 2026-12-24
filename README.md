@@ -28,7 +28,7 @@ no model judges.
     ([setup](docs/known-issues.md#hosted-provider-srcsnitchhostedpy-spec-task-23))
 - git and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv downloads Python 3.12 if you do not
   have it; add `--no-python-downloads` to the install line to prevent that
-- Windows 11, a current macOS or Ubuntu 24.04. Other Linux systems are expected to work
+- Windows 11, a current macOS or Ubuntu 24.04
 
 **Install**
 
@@ -38,8 +38,9 @@ cd snitch
 uv tool install --editable . --python 3.12
 uv tool update-shell              # only if uv says its folder is not on PATH; then a new window
 cp .env.example .env              # set your agent and model, see the file
-chmod 600 .env                    # macOS and Linux only: the file can hold your API key
 ```
+
+On macOS and Linux, also run `chmod 600 .env`: the file can hold your API key.
 
 **Run**
 
