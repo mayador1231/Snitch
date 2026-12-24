@@ -280,6 +280,10 @@ def test_a_provider_that_is_not_ready_is_told_at_the_confirmation(tmp_path, caps
     assert "Start this run?" not in r.out and r.targets.made == [] and not (tmp_path / "reports").exists()
     # the menu comes back without the logo and the status lines
     assert "What do you want to do?" in after and LOGO[0] not in after and "Provider: Ollama" not in after
+    # with single keys the advice names the keys of that menu
+    r = drive(capsys, keys=[*QUICK, "q"], fetch=unreachable)
+    assert "Start Ollama, or choose another provider with the left and right arrows" in r.out
+    assert START_OLLAMA not in r.out
 
 
 def test_a_provider_started_during_the_choices_runs(capsys):
