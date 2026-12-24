@@ -42,7 +42,7 @@ class Terminal:
         end = time.monotonic() + WAIT
         while not done():
             left = end - time.monotonic()
-            assert left > 0, f"no {what} in {WAIT} s; the screen ended with {self.seen[-300:]!r}"
+            assert left > 0, f"no {what} in {WAIT} s; the screen ended with {self.seen[-3000:]!r}"
             for fd in select.select([self.master, self.reports], [], [], left)[0]:
                 try:
                     data = os.read(fd, 65536)
@@ -291,6 +291,75 @@ def test_a_kill_that_does_not_interrupt_the_question_is_not_held_back(terminal, 
     raise_aside(tmp_path, "SIGTERM")
     r = ended(t)
     assert (r["end"], r["echo"], r["same"]) == (-signal.SIGTERM, True, True)
+
+
+@posix
+def test_a_continue_while_the_question_is_being_drawn_again_does_not_end_it(terminal):
+    t = terminal()
+    ask_for_a_file(t)
+    t.send(b"\x13")  # the terminal takes no more output, so the next draw stays inside its write
+    for _ in range(2):  # fg after Ctrl+Z continues it twice over: once from each handler
+        os.kill(t.pid, signal.SIGCONT)
+        time.sleep(0.5)
+    t.send(b"\x11")
+    t.until(b"Agent file path (Enter cancels): ")
+    t.send(b"nothing.py\n")
+    assert b"Failed" not in t.until(b"No such file: ")
+    t.until(b"\x1b[?2026l")
+    t.send(b"q")
+    r = ended(t)
+    assert (r["end"], r["same"]) == (0, True)
+
+
+@posix
+def test_bg_twice_then_fg_still_holds_no_signal_back(terminal, tmp_path):
+    t = terminal("aside")
+    ask_for_a_file(t)
+    t.send(b"\x1a")
+    assert t.report()["stopped"] == signal.SIGTSTP
+    for _ in range(2):
+        t.shell_says("bg")
+        assert t.report()["stopped"] == signal.SIGTTIN
+    t.shell_says("fg")
+    t.until(b"Agent file path (Enter cancels): ")
+    raise_aside(tmp_path, "SIGTERM")
+    r = ended(t)
+    assert (r["end"], r["echo"], r["same"]) == (-signal.SIGTERM, True, True)
+
+
+@posix
+def test_a_question_in_the_background_that_nothing_can_stop_ends(terminal):
+    t = terminal("no-stop")  # as for an orphan, whose stop signals the system throws away
+    ask_for_a_file(t)
+    t.send(b"\x1a")
+    assert t.report()["stopped"] == signal.SIGTSTP
+    t.shell_says("bg")
+    r = t.report()
+    assert (r.get("end"), r["same"]) == (0, True)
+
+
+@posix
+def test_a_question_on_a_terminal_that_is_gone_ends(monkeypatch):
+    from snitch import posix_terminal
+
+    def gone(fd):
+        raise OSError("no terminal")
+    monkeypatch.setattr(os, "tcgetpgrp", gone)
+    try:
+        posix_terminal.ask("")
+    except EOFError:
+        return
+    raise AssertionError("no EOFError")
+
+
+@posix
+def test_a_short_write_still_sends_every_byte(monkeypatch):
+    from snitch import posix_terminal
+    sent = []
+    monkeypatch.setattr(os, "write", lambda fd, data: sent.append(data[:3]) or len(data[:3]))
+    monkeypatch.setattr(sys, "__stdout__", type("Out", (), {"fileno": lambda self: 1})())
+    posix_terminal.write("\x1b[?1049l\x1b[?25h")
+    assert b"".join(sent) == b"\x1b[?1049l\x1b[?25h"
 
 
 @posix

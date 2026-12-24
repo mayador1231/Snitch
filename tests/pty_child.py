@@ -53,6 +53,9 @@ def snitch(how="", *_):
     if "noclose" in how:  # a way out that skips close(): atexit is the last net
         posix_terminal.single_keys()
         sys.exit(0)
+    if "no-stop" in how:
+        for number in (signal.SIGTTIN, signal.SIGTTOU):
+            signal.signal(number, signal.SIG_IGN)
     if "aside" in how:
         take_signals_aside()
     if "slow-esc" in how:  # longer by the same factor, so no wait stays no wait

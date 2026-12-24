@@ -1780,11 +1780,15 @@ class _Screen:
             return
         if self.away and self.entered:
             posix_terminal.write(ENTER_ALT + (MOUSE_ON if self.restore else ""))
-        self.away, self.resumed = False, True
-        if self.prompt is not None:  # a typed line waits, so nothing else is drawing
+        self.away, self.resumed = False, True  # drawn by the next look for input, never from here
+
+    def _asking(self) -> None:
+        """Between two looks for a typed line: after a stop, the screen and the question again."""
+        if self.resumed:
             self.resumed = False
             self._repaint()
-            posix_terminal.write(self.prompt)
+            self.out.write(self.prompt)
+            self.out.flush()
 
     def _mouse(self, on: bool) -> None:
         if on and self.restore is None and self.entered and self.io.stdout_tty():
@@ -2593,7 +2597,7 @@ def run_screen(io: Io, *, fetch, make_target, sleep) -> int:
     unguard = None
     if screen.arrows and not _is_windows():
         from snitch import posix_terminal
-        unguard = posix_terminal.guard(screen._leave, screen._back)
+        unguard = posix_terminal.guard(screen._leave, screen._back, screen._asking)
     try:
         screen.show()
     except (EOFError, KeyboardInterrupt):  # Ctrl+Z Enter / Ctrl+C: leave, never loop

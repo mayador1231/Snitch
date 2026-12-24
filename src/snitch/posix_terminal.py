@@ -5,11 +5,14 @@ import select
 import signal
 import sys
 import termios
+import time
 
 STDIN, STDOUT = 0, 1
 ESC_WAIT_S = 0.05  # the rest of a key's sequence follows Esc within this, also over a slow link
 STOPS = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 _first = None  # the terminal's settings before Snitch changed them; saved once and never replaced
+_continued = 0  # SIGCONTs seen
+_step = None  # what a waiting question runs between two looks, as ordinary code
 
 
 def usable() -> bool:
@@ -53,14 +56,6 @@ def single_keys():
     return restore
 
 
-def foreground() -> bool:
-    """Whether the terminal is Snitch's: after `bg` it is the shell's."""
-    try:
-        return os.tcgetpgrp(STDIN) == os.getpgrp()
-    except OSError:
-        return False
-
-
 def waiting(seconds: float = 0) -> bool:
     return bool(select.select([STDIN], [], [], seconds)[0])
 
@@ -72,16 +67,42 @@ def flush() -> None:
         pass
 
 
+def foreground() -> bool:
+    """Whether the terminal is Snitch's: after `bg` it is the shell's."""
+    try:
+        return os.tcgetpgrp(STDIN) == os.getpgrp()
+    except OSError:
+        return False
+
+
+def _stop_until_foreground() -> None:
+    """Stop as a read from the background would, but here, so that no read is left waiting."""
+    before = _continued
+    signal.raise_signal(signal.SIGTTIN)
+    for _ in range(10):  # the SIGCONT handler may run a moment after the stop ends
+        if _continued != before or foreground():
+            return
+        time.sleep(0.1)
+    raise EOFError  # nothing stopped it and nothing will: ignored, or an orphan
+
+
 def ask(prompt: str) -> str:
     """input() for a question of the arrow-key screen. A signal that lands before input() is reading
     only sets a flag, and Python runs the handler when the read returns, at the next Enter. So the line
-    is waited for here, where handlers run between the looks. In the background input() is entered at
-    once: its read is what stops Snitch until fg."""
+    is waited for here, where handlers run between the looks."""
     sys.stdout.write(prompt)
     sys.stdout.flush()
-    while foreground() and not waiting(0.1):
-        pass
-    return input()
+    while True:
+        if _step:
+            _step()
+        try:
+            owner = os.tcgetpgrp(STDIN)
+        except OSError:
+            raise EOFError from None  # the terminal is gone
+        if owner != os.getpgrp():
+            _stop_until_foreground()
+        elif waiting(0.1):
+            return input()
 
 
 def _char() -> str:
@@ -114,9 +135,10 @@ def reader():
     return getwch, lambda: waiting(ESC_WAIT_S)
 
 
-def guard(leave, back):
-    """Call leave() before a signal stops or ends the process and back() when it goes on; returns what
-    removes the handlers. Signals somebody else handles or ignores (nohup) are left alone."""
+def guard(leave, back, step):
+    """Call leave() before a signal stops or ends the process and back() when it goes on; a waiting
+    question calls step(). back() runs inside a handler, so it must not draw. Returns what removes the
+    handlers. Signals somebody else handles or ignores (nohup) are left alone."""
     def end(number, frame):
         leave()
         signal.signal(number, signal.SIG_DFL)
@@ -129,12 +151,21 @@ def guard(leave, back):
         signal.signal(signal.SIGTSTP, pause)
         back()
 
-    wanted = {**dict.fromkeys(STOPS, end), signal.SIGTSTP: pause, signal.SIGCONT: lambda *_: back()}
+    def cont(number, frame):
+        global _continued
+        _continued += 1
+        back()
+
+    global _step
+    _step = step
+    wanted = {**dict.fromkeys(STOPS, end), signal.SIGTSTP: pause, signal.SIGCONT: cont}
     ours = [n for n in wanted if signal.getsignal(n) == signal.SIG_DFL]
     for n in ours:
         signal.signal(n, wanted[n])
 
     def remove() -> None:
+        global _step
+        _step = None
         for n in ours:
             signal.signal(n, signal.SIG_DFL)
     return remove
@@ -143,7 +174,9 @@ def guard(leave, back):
 def write(text: str) -> None:
     """Straight to the terminal: a signal may land inside a buffered write, which cannot be re-entered."""
     try:
-        sys.__stdout__.fileno() == STDOUT and os.write(STDOUT, text.encode("ascii"))
+        data = text.encode("ascii") if sys.__stdout__.fileno() == STDOUT else b""
+        while data:  # a signal can cut a write short, and half a code would leave the terminal changed
+            data = data[os.write(STDOUT, data):]
     except (AttributeError, OSError, ValueError):
         pass
 
