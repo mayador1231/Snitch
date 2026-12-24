@@ -10,7 +10,9 @@
      and `pytest -m "not slow"`, run with `pytest-xdist`. Each OS splits the suite into N shards
      with `--shard n/N`, so every test runs once per OS; a new test file needs no entry anywhere.
      The first shard of each OS also runs the installed `snitch` command.
-   - `ci-passed`: fails unless every shard succeeded.
+   - `install (<os>)`: runs the README's install line on each OS with only a Python that uv
+     downloads itself, then the installed command.
+   - `ci-passed`: fails unless every shard and every install succeeded.
    - `secret-scan` (Linux): gitleaks scans the full git history and fails on any finding. It first
      checks itself against a fake secret. Do not add a gitleaks config or ignore file. It does not
      cover everything: see [known issues](docs/known-issues.md).
@@ -37,25 +39,36 @@ already say it. Keep commits small, one or more per task.
 
 ## Local setup
 
-You need Python 3.12. In PowerShell, from the repository folder:
+You need Python 3.12 and git 2.41 or later (the reviewer agent's diff command uses `--attr-source`).
+From the repository folder, make the virtual environment and activate it once per window, then run the
+last three commands, which are the same on every system:
 
-```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\python -m pip install -e ".[dev]"
-.venv\Scripts\python -m pytest
-.venv\Scripts\python -m ruff check .
+```shell
+py -3.12 -m venv .venv             # Windows, PowerShell
+.venv\Scripts\Activate.ps1
+
+python3.12 -m venv .venv           # macOS and Linux
+source .venv/bin/activate
+
+python -m pip install -e ".[dev]"  # every system
+python -m pytest
+python -m ruff check .
 ```
+
+If PowerShell refuses the activation script, run `Set-ExecutionPolicy -Scope Process RemoteSigned`
+first; it holds for that window only. Start `claude` from the activated shell: its hooks need
+`python` on PATH.
 
 The install brings the development tools: `pytest`, `pytest-xdist` and `ruff`. Plain `pytest` skips
 the slow test and the hook tests. For a quick
-local check before a push, run `.venv\Scripts\python -m pytest -m "not slow"`, which includes the
+local check before a push, run `python -m pytest -m "not slow"`, which includes the
 hook tests; `-m hook` runs only those. CI is the full-suite gate.
 
 Snitch ships no agent. `snitch run` and the slow end-to-end test need `SNITCH_AGENT_FILE`: the path
 of `doc_assistant.py` in a clone of the private repository `Snitch-vulnerable-agent`. Without it the
 tests of DocAssistant's own behaviour are skipped (CI too); set it and run `pytest` again to run them.
 
-A bare `.venv\Scripts\snitch.exe` (or `.venv\Scripts\python.exe -m snitch`) in a terminal opens a guided
+A bare `snitch` (or `python -m snitch`) in a terminal opens a guided
 start screen (spec Task 25): a status line with selectable model and agent file, a menu for a run, a
 comparison, the dashboard and help, and live progress. `snitch run`, `compare` and `view` work as
 before.

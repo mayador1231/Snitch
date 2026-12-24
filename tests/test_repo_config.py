@@ -1445,8 +1445,9 @@ DOCS = {
         "no force-push", "github enforces green ci before merge",
         "github cannot check the review", "a rule people follow",
         "blocks branch deletion and force pushes",
-        'pip install -e ".[dev]"', r".venv\scripts\python -m pytest",
-        r".venv\scripts\python -m ruff check ."]),
+        'pip install -e ".[dev]"', "python -m pytest", "python -m ruff check .",
+        "git 2.41 or later", "python3.12 -m venv .venv", "source .venv/bin/activate",
+        r".venv\scripts\activate.ps1"]),
     "SECURITY.md": (["Responsible use", "Reporting a vulnerability"], [
         "authorized security testing only",
         "systems you own or have explicit written permission to test",
