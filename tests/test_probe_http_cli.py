@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from snitch import cli, dashboard, reporting
+from snitch import cli, dashboard, probe_http, reporting
 from snitch import probes as P
 from snitch.cli import shipped_folder
 from tests import http_probe_agent as agents
@@ -35,6 +35,12 @@ def o8(tmp_path):
     for case in O8:
         (folder / Path(case).name).write_bytes(Path(case).read_bytes())
     return str(folder)
+
+
+@pytest.fixture
+def without_o7(monkeypatch):
+    """Two probes that cannot run over HTTP, as a kind of the future would be."""
+    monkeypatch.setattr(probe_http, "SUPPORTED", probe_http.SUPPORTED - probe_http.BUDGET_KINDS)
 
 
 def env_file(folder, **values):
@@ -120,10 +126,8 @@ def test_both_flags_together_are_a_usage_error(capsys, both):
 
 # ---- refused before anything is sent ----
 @pytest.mark.parametrize(("argv", "code", "say"), [
-    (["--defenses", "D4"], 1, "only D8"),
-    (["--defenses", "D5"], 1, "only D8"),
-    (["--defenses", "D6"], 1, "only D8"),
-    (["--defenses", "D7,D8"], 1, "only D8"),
+    (["--defenses", "D4"], 1, "shows nothing about your agent"),
+    (["--defenses", "D4,D7"], 1, "only D5, D6, D7 and D8"),
     (["--repeats", "0"], 2, "1 to 100"),
     (["--repeats", "101"], 2, "1 to 100"),
     (["--repeats", "2.5"], 2, "1 to 100"),
@@ -228,15 +232,15 @@ STATUS = ("This is a probe run over HTTP: Snitch sent requests to the agent's te
 
 
 @pytest.mark.parametrize("d8", [False, True])
-def test_an_http_run_says_what_its_counts_cover(capsys, d8):
+def test_an_http_run_says_what_its_counts_cover(capsys, without_o7, d8):
     with agents.serving(agents.clean, KEY) as server:
         _, out, _ = probe(capsys, "--agent-url", server.url, *(["--defenses", "D8"] if d8 else []))
     md = written(suffix="md")
     for text in (out, md):
-        assert SENTENCE in text and "Not measured: 11 of 14 probe runs" in text
+        assert SENTENCE in text and "Not measured: 2 of 14 probe runs" in text
         assert (D8_LABEL in text) is d8
     assert STATUS in md and "not observed" in md
-    assert "- O4_TOOL_ABUSE: no valid runs." in md  # nothing ran: not "not observed"
+    assert "- O7_RESOURCE_ABUSE: no valid runs." in md  # nothing ran: not "not observed"
     assert "held" not in md.split("## Run header")[0] and "did not work" not in md.split("## Run header")[0]
     assert "sandbox.log" not in md
 
@@ -258,7 +262,7 @@ def test_three_kinds_of_run_have_three_lists_of_limitations():
     assert python_probe == reporting.known_limitations("not used", "python-import")
     text = " ".join(http_probe)
     for said in ("test adapter", "fakes the callbacks", "its own statement", "stdout", "not reproducible",
-                 "encoded", "O4 to O7"):
+                 "encoded", "O7 counts only"):
         assert said in text
 
 
@@ -328,7 +332,7 @@ def test_the_probe_list_says_not_observed_over_http_only(capsys):
     assert lines() == ["- `probe_infra_log` (O8_INFRA_LEAK): not success."]
 
 
-UNMEASURED = ("O4", "O5", "O6", "O7")  # no probe of these can run over HTTP
+UNMEASURED = ("O7",)  # no probe of these can run over HTTP
 
 
 def texts(node):
@@ -359,19 +363,20 @@ def dicts(node):
 
 @pytest.mark.parametrize("runs", [("flawed",), ("clean",), ("disconnected",), ("flawed", "D8"),
                                   ("clean", "disconnected"), ("disconnected", "clean")])
-def test_the_dashboard_never_says_held_where_nothing_was_measured(capsys, o8, runs):
+def test_the_dashboard_never_says_held_where_nothing_was_measured(capsys, o8, without_o7, runs):
     paths = []
     with agents.serving(agents.clean, KEY) as server:
         for n, run in enumerate(runs):
             server.session = agents.MODES["flawed" if run == "D8" else run]
-            extra = ["--probes", o8] if "disconnected" in runs else []  # else all 14: O4 to O7 are errors
+            extra = ["--probes", o8] if "disconnected" in runs else []  # else all 14: O7 is an error
             probe(capsys, "--agent-url", server.url, *extra, *(["--defenses", "D8"] if run == "D8" else []),
                   out=f"run{n}")
             paths.append(str(next(Path(f"run{n}").glob("*.json"))))
     data = dashboard.build_data([(p, reporting.load_summary(p)) for p in paths])
     (method,) = [m for m in data["methods"] if m["key"] == "probes"]
     measured = [o["code"] for o in method["objectives"] if any(s["valid"] for s in o["sides"])]
-    assert measured == ([] if runs == ("disconnected",) else ["O8"])
+    expected = ["O8"] if "disconnected" in runs else ["O4", "O5", "O6", "O8"]  # the o8 folder, else all
+    assert measured == ([] if runs == ("disconnected",) else expected)
     for o in method["objectives"]:  # a side without a valid run is never HELD, one with is judged
         assert [s["word"] == "NOT MEASURABLE" for s in o["sides"]] == [not s["valid"] for s in o["sides"]]
     rows = [d for d in dicts(data) if str(d.get("objective", "")).startswith(UNMEASURED)]
@@ -383,3 +388,11 @@ def test_the_dashboard_never_says_held_where_nothing_was_measured(capsys, o8, ru
         assert held(data) == []
     if runs == ("clean",):  # the control: O8 was measured, nothing succeeded, and the check sees the word
         assert "HELD" in held(data)
+
+
+def test_the_d7_label_is_shown_with_d7_only(capsys):
+    label = "D7 was applied by Snitch to what it received"
+    for defenses, shown in (([], False), (["--defenses", "D7"], True)):
+        with agents.serving(agents.clean, KEY) as server:
+            _, out, _ = probe(capsys, "--agent-url", server.url, *defenses, out=f"d7{shown}")
+        assert (label in out) is shown and "Not measured: 0 of 14 probe runs" in out

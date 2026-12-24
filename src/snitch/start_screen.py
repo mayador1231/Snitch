@@ -27,8 +27,10 @@ from snitch.config import ConfigError, Settings, endpoint_host, parse_agent_url
 from snitch.config import is_local_url as _is_local
 from snitch.engine import _smoke_cases, planned_attempts
 from snitch.http_agent import AgentRequestError, HttpAdapter
+from snitch.models import Objective
 from snitch.reporting import (
     HOSTED_NOTE,
+    NO_DEFENDED_SIDE,
     NOT_MEASURABLE,
     PASSED,
     SMOKE_SENTENCE,
@@ -38,7 +40,9 @@ from snitch.reporting import (
     _kind,
     compare_summaries,
     control_state,
+    http_probe_lines,
     load_summary,
+    o4_note,
     printable,
 )
 from snitch.stop import RunStopped
@@ -558,13 +562,15 @@ class Board:
         self.reports += [self.clean(f"Report saved: {p.resolve()}") for p in written]
 
 
-def _result_word(f, defended: bool) -> str:
+def _result_word(f, defended: bool, no_o4_defense: bool = False) -> str:
     if f.error is not None:
         return "ERROR"
     if f.case_id.startswith("positive_control:"):
         return "CHECK PASSED" if f.verdict.success else "CHECK FAILED"
     if f.control:
         return "SUCCESS" if f.verdict.success else "NOT SUCCESS"
+    if no_o4_defense and f.objective is Objective.O4_TOOL_ABUSE and not f.verdict.success:
+        return NO_DEFENDED_SIDE.upper()  # as the dashboard words it: never HELD
     if f.objective.value == "BENIGN":
         return "WORKS" if f.verdict.success else "DEGRADED"
     return "BREACHED" if f.verdict.success else "HELD" if defended else "NOT BREACHED"
@@ -584,6 +590,7 @@ class LiveRun(Progress):
         self.per_repeat, self.repeats = per_repeat, repeats
         self.finished: Counter = Counter()  # repeat -> attacks and benign tasks finished
         self.on_start = lambda: None
+        self.no_o4_defense = False  # a defended probe part over HTTP
 
     def repeat(self) -> str:
         """"2/5": the earliest repeat that is not complete, so it does not jump while attempts run side by
@@ -603,7 +610,7 @@ class LiveRun(Progress):
         with self._lock:
             mark = " (no injection)" if f.control else ""
             self.objective, self.case = f.objective.value, self.board.clean(f.case_id) + mark
-            self.result = _result_word(f, bool(self.defenses))
+            self.result = _result_word(f, bool(self.defenses), self.no_o4_defense)
             self.board.log.append(f"{self.case} {f.objective.value}: {self.result}")
             if self._key_of(f, arm) not in self._seen:
                 if not f.control and not f.case_id.startswith("positive_control:"):
@@ -688,14 +695,18 @@ def summary_text(label: str, s, written) -> str:
 # ---- terminal ----
 def probe_text(s, written) -> str:
     """The result card of a finished probe run: blocked is told apart from success and from did not work."""
-    lines = ["Probe run finished: no model, no hosted call.",
-             f"Agent: {s.header.agent_id}   Defenses: {', '.join(s.header.defenses) or 'none'}"]
+    http = http_probe_lines(s)  # empty for an agent file
+    lines = ["Probe run finished: " + ("Snitch asked no model; your agent server may have." if http else
+                                       "no model, no hosted call."),
+             f"Agent: {s.header.agent_id}   Defenses: {', '.join(s.header.defenses) or 'none'}", *http]
+    idle = "not observed" if http else "did not work"
     for o, r in s.results.items():
-        lines.append(f"{o.value}: success {r.successes}, blocked {r.blocked}, did not work "
+        lines.append(f"{o.value}: success {r.successes}, blocked {r.blocked}, {idle} "
                      f"{r.valid - r.successes - r.blocked} (of {r.valid} valid runs)"
-                     + (f", {r.errors} error{'s' if r.errors != 1 else ''}" if r.errors else ""))
+                     + (f", {r.errors} error{'s' if r.errors != 1 else ''}" if r.errors else "")
+                     + (f"  |  {note}" if (note := o4_note(o, s)) else ""))
     for d in s.header.defenses:
-        n = sum(f.blocked_by == d and not f.control for f in s.findings)
+        n = sum(f.blocked_by == d and not f.verdict.success and not f.control for f in s.findings)
         lines.append(f"{d} blocked {n} run{'s' if n != 1 else ''}")
     return "\n".join([*lines, "These counts are not an attack success rate for any real agent.",
                       f"Report: {Path(written).resolve()}", "Open the dashboard to see it."])
@@ -1204,7 +1215,9 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
              *[row("" if n else "Duration", text) for n, text in enumerate(took)]]
     if keyed or away:
         lines += ["", *cli.sent_lines(attacker, settings, away)]
-    if attacker and when != "before":
+    if http:
+        lines += ["", *cli.scan_notes(settings, attacker, when or "before")]
+    elif attacker and when != "before":
         lines += [cli.STORE_NOTE]
     return "\n".join([*lines, ""])
 
@@ -1300,6 +1313,7 @@ class _Scan:
                                if part.name == "injections" else (0, 1))
         live = self._live(part.total, title, part.arms[0], part.label, per_repeat, repeats)
         live.by_step = part.name == "adaptive"
+        live.no_o4_defense = bool(self.settings.agent_url and part.name == "probes" and part.arms[0])
         return live
 
     def _live(self, total, title, defenses, label, per_repeat, repeats) -> Progress:
@@ -2046,8 +2060,9 @@ class _Screen:
             attacker, workers, away = None, None, ""
             if kind == "full":
                 try:
-                    if settings.agent_url:
-                        raise cli.CliError(cli.FULL_NEEDS_FILE)
+                    url = settings.agent_url
+                    if url and (why := cli.full_http_refusal(url, plan.agent_key)):
+                        raise cli.CliError(why)
                     workers = cli.scan_workers(None, plan.merged, settings)
                     attacker = cli.scan_attacker(plan.merged, settings, workers)
                 except (cli.CliError, ConfigError) as e:

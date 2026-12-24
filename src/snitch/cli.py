@@ -48,11 +48,12 @@ from snitch.engine import (
 from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, hosted_sent
 from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import PROBE_DEFENSES, CanaryPair
-from snitch.probe_http import HttpProbeTarget, check_key_required
+from snitch.probe_http import HttpProbeTarget, check_key_required, max_requests
 from snitch.probes import CONTRACT_VERSION, ProbeError, ProbeTarget, load_probes, probe_detectors
 from snitch.reporting import (
     ARMS_NOTE,
     ATTACK_CAVEAT,
+    HTTP_NO_O4,
     NO_CONTROL,
     NOT_MEASURABLE,
     ConsoleProgress,
@@ -67,8 +68,10 @@ from snitch.reporting import (
     compare_summaries,
     format_leak_forms,
     format_with_interval,
+    http_probe_lines,
     leak_forms,
     load_summary,
+    o4_note,
     printable,
     reuse_problems,
     same_command,
@@ -931,8 +934,11 @@ def _load_probes(path: str | None):
 
 def _http_probe_target(args, defenses) -> tuple[HttpProbeTarget, Settings]:
     """The agent server and the header's settings. Whatever can be refused is, before a byte is sent."""
-    if defenses - {"D8"}:
-        raise CliError(f"over HTTP a probe run offers only D8, not {', '.join(sorted(defenses - {'D8'}))}")
+    if other := defenses - {"D5", "D6", "D7", "D8"}:
+        why = (". D4 would check Snitch's own /tool request before sending it, which shows nothing about "
+               "your agent" if "D4" in other else "")
+        asked = ", ".join(sorted(other))
+        raise CliError(f"over HTTP a probe run offers only D5, D6, D7 and D8, not {asked}{why}")
     file_env, _, settings = _read_settings(args)
     settings = replace(settings, agent_key=_agent_key(file_env, settings))
     url = parse_agent_url(settings.agent_url)
@@ -949,7 +955,7 @@ def _http_probe_target(args, defenses) -> tuple[HttpProbeTarget, Settings]:
         raise CliError(f"The agent at {agent.agent_id} is not reachable or not ready: its health request "
                        f"failed: {e}.") from None
     target = HttpProbeTarget(agent, health, defenses)
-    check_key_required(agent, timeout)
+    check_key_required(agent, timeout, bool(target.tools))
     # only these sizes reach the header
     return target, Settings("not used", 0.0, 0, 1, args.repeats or 1, settings.timeout_s, 0, "not used")
 
@@ -1017,11 +1023,16 @@ def _compare(args) -> int:
         return "-" if r is None else format_with_interval(r)
     table = [("Objective", "Before", "Before no injection", "After", "After no injection", "Change")] + [
         (r.objective.value, format_with_interval(r.before), baseline(r.before_baseline),
-         format_with_interval(r.after), baseline(r.after_baseline), change_text(r)) for r in comparison.rows]
+         format_with_interval(r.after), baseline(r.after_baseline),
+         o4_note(r.objective, before, after) or change_text(r))
+        for r in comparison.rows]
     widths = [max(map(len, column)) for column in zip(*table, strict=False)]
     for row in table:
         print(" | ".join(cell.ljust(w) for cell, w in zip(row, widths, strict=False)).rstrip())
     print(INTERVAL_NOTE)
+    for label, s in (("Before", before), ("After", after)):
+        for line in http_probe_lines(s):
+            print(f"{label}: {line}")
     if same_command(before, after):
         print(ARMS_NOTE)
     if before.header.run_kind == "attack":
@@ -1104,8 +1115,7 @@ def _view(args) -> int:
 
 # ---- scan ----
 SCAN_WORKERS = "10"  # adaptive chains side by side in a scan; `snitch attack` keeps its own default, 1
-FULL_NEEDS_FILE = ("a full scan needs an agent file: the probes call the agent's own tools and stores, which "
-                   "an HTTP agent (SNITCH_AGENT_URL) does not give. An injection scan works with it.")
+HTTP_PROBE_DEFENSES = PROBE_DEFENSES - {"D4"}  # D4 would check Snitch's own /tool request
 # the words for a side, everywhere a scan is shown; the --when values stay before|after|both
 SIDES = {"before": "Undefended", "after": "Defended", "both": "Undefended + Defended"}
 
@@ -1117,6 +1127,7 @@ class Part:
     argv: list
     total: int  # attempts (probes: cases); an adaptive part's maximum
     requests: int | None  # hosted requests with nothing retried; 0: none, None: unknown
+    agent: int = 0  # requests to an HTTP agent server, the most with nothing retried; 0: an agent file
 
     @property
     def label(self) -> str:
@@ -1136,6 +1147,10 @@ def scan_parts(kind: str, when: str, settings: Settings, steps: int | None, atta
     hosted = not settings.agent_url and settings.provider != "ollama"
     wanted = ("before", "after") if when == "both" else (when,)
 
+    http = settings.agent_url
+    if http:  # the server's own model and steps are not Snitch's: its requests are counted apart
+        steps = 0
+
     def requests(total, per_attempt, extra):
         if not hosted and not per_attempt:
             return extra
@@ -1143,12 +1158,16 @@ def scan_parts(kind: str, when: str, settings: Settings, steps: int | None, atta
 
     parts = []
     if kind == "full":
+        target = ["--agent-url", http] if http else ["--agent-file", settings.agent_file]
+        if http and "--env-file" in common:  # the key
+            target += common[common.index("--env-file"):][:2]
         for w in wanted:
-            defenses = PROBE_DEFENSES if w == "after" else frozenset()
-            argv = ["probe", "--agent-file", settings.agent_file, "--out", common[1]]
+            defenses = (HTTP_PROBE_DEFENSES if http else PROBE_DEFENSES) if w == "after" else frozenset()
+            argv = ["probe", *target, "--out", common[1]]
             if defenses:
                 argv += ["--defenses", ",".join(sorted(defenses))]
-            parts.append(Part("probes", (defenses,), argv, len(probes), 0))
+            parts.append(Part("probes", (defenses,), argv, len(probes), 0,
+                              max_requests(probes) if http else 0))
     total = planned_attempts(attacks, benign, settings.repeats)
     if hosted and when == "both":
         parts.append(Part("injections", (frozenset(), ALL_DEFENSES),
@@ -1159,7 +1178,7 @@ def scan_parts(kind: str, when: str, settings: Settings, steps: int | None, atta
             defenses = ALL_DEFENSES if w == "after" else frozenset()
             mode = "defended" if defenses else "vulnerable"
             parts.append(Part("injections", (defenses,), ["run", "--mode", mode, *common], total,
-                              requests(total, 0, 1 if hosted else 0)))
+                              requests(total, 0, 1 if hosted else 0), total + 1 if http else 0))
     if kind == "full":
         chains = len(templates(attacks)) * settings.repeats
         total = planned_attempts(templates(attacks), [], settings.repeats) + chains * (budget - 1)
@@ -1170,7 +1189,7 @@ def scan_parts(kind: str, when: str, settings: Settings, steps: int | None, atta
                     "--budget", str(budget), "--workers", str(workers), *common]
             count = (requests(total, 0, 1 if hosted else 0) if local_attacker else
                      requests(total, chains, chains * budget + (2 if hosted else 1)))
-            parts.append(Part("adaptive", (defenses,), argv, total, count))
+            parts.append(Part("adaptive", (defenses,), argv, total, count, total + 1 if http else 0))
     return parts
 
 
@@ -1181,9 +1200,28 @@ def workers_text(n: int) -> str:
     return f"{n} worker{'' if n == 1 else 's'}"
 
 
+OWN_SERVER = "Your agent server is contacted by every part, and it may call a paid model."
+
+
+def scan_notes(settings: Settings, attacker: Settings | None, when: str) -> list[str]:
+    """What the confirmation says about the probe part and an agent server."""
+    defended = attacker is not None and when != "before"
+    if not settings.agent_url:
+        return [STORE_NOTE] if defended else []
+    return [OWN_SERVER, *([HTTP_NO_O4] if defended else [])]
+
+
 def part_requests(part: Part, cap: int, away: str = "") -> str:
     """away: why the Ollama attacker is not confirmed local; no row may then claim a local model."""
     note = "; attacker not confirmed local" if away and part.name == "adaptive" else ""
+    if part.agent:
+        agent = f"up to {part.agent} requests to your agent"
+        if part.name == "probes":
+            return f"{agent}; Snitch asks no model"
+        if part.requests == 0:
+            return f"{agent}; no hosted request by Snitch{note}"
+        return (f"{agent}; up to about {part.requests} hosted requests by Snitch (more if retried); "
+                f"limit {cap} per run{note}")
     if part.requests == 0:
         if part.name == "probes":
             return "no model, no request"
@@ -1221,6 +1259,19 @@ def quote(arg: str) -> str:
     return "'" + re.sub("(['‘’‚‛])", r"\1\1", arg) + "'"
 
 
+def full_http_refusal(agent_url: str, key: str) -> str:
+    """Why the probe part of a full scan cannot run against this agent server; "" when it can."""
+    url = parse_agent_url(agent_url)
+    if not url.local:
+        return (f"{url.host_port} is not this machine (localhost, 127.0.0.1 or ::1): the probe part of a "
+                "full scan runs against a local agent server only. An injection attack on your own remote "
+                "server is `snitch run --allow-remote-agent`.")
+    if not key:
+        return ("the probe part of a full scan over HTTP needs SNITCH_AGENT_KEY in the file given with "
+                "--env-file")
+    return ""
+
+
 def _scan(args, fetch, make_target, sleep, ui=None) -> int:
     """One or both sides of an evaluation through `run`, `attack` and `probe`, then one dashboard. ui: the
     start screen, which has already confirmed."""
@@ -1229,19 +1280,22 @@ def _scan(args, fetch, make_target, sleep, ui=None) -> int:
     file_env, values, settings = _read_settings(args)
     if settings.agent_url:
         url = parse_agent_url(settings.agent_url)
-        if full:
-            raise CliError(FULL_NEEDS_FILE)
+        if full and not url.local:
+            raise CliError(full_http_refusal(settings.agent_url, ""))
         if not url.local:
             raise CliError(f"{url.host_port} is not this machine: use `snitch run --allow-remote-agent`")
     base_document = load_base_document()
     settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
+    if full and settings.agent_url and (why := full_http_refusal(settings.agent_url, settings.agent_key)):
+        raise CliError(why)
     attacker, workers, probes = None, None, []
     budget = args.budget or DEFAULT_BUDGET
     if full:
         workers = scan_workers(args.workers, values, settings)
         attacker = scan_attacker(values, settings, workers)
         probes = _load_probes(None)
-        contract = ProbeTarget(agent, PROBE_DEFENSES).contract_version
+        # an agent server says what it offers in its health answer, which the probe part reads first
+        contract = CONTRACT_VERSION if agent is None else ProbeTarget(agent, PROBE_DEFENSES).contract_version
         if contract != CONTRACT_VERSION:
             raise CliError(f"a full scan needs an agent file with PROBE_CONTRACT = {CONTRACT_VERSION} "
                            f"(O7, O8, D7 and D8); this one declares {contract}")
@@ -1261,6 +1315,8 @@ def _scan(args, fetch, make_target, sleep, ui=None) -> int:
         away = attacker_away(attacker, fetch) if local else ""
         if hosted or (attacker and not local) or away:
             _confirm_scan(args, settings, attacker, parts, budget, away)
+        elif full and settings.agent_url:  # no yes for a local server, but it is said
+            print(OWN_SERVER, flush=True)
     if attacker is not None and attacker.provider == "ollama":
         # before any part: not hours later, when the adaptive one starts. That one checks again and
         # records the version it then finds.
@@ -1379,8 +1435,8 @@ def _confirm_scan(args, settings: Settings, attacker: Settings | None, parts: li
         lines.append(f"Target model {settings.model} at {endpoint_host(settings.api_base_url)}")
     if attacker:
         lines.append(f"Attacker model {attacker.model} {_attacker_where(attacker, away)}")
-    lines += [*sent_lines(attacker, settings, away),
-              *([STORE_NOTE] if attacker and args.when != "before" else []), "Parts, in this order:"]
+    lines += [*sent_lines(attacker, settings, away), *scan_notes(settings, attacker, args.when),
+              "Parts, in this order:"]
     for p in parts:
         cap = settings.max_requests if hosted else attacker.max_requests if attacker else 0
         lines.append(f"  {p.label}: {part_requests(p, cap, away)}")
@@ -1525,7 +1581,7 @@ def _parser():
                        help="the agent's Python file (default: SNITCH_AGENT_FILE); it needs probe_surface")
     which.add_argument("--agent-url", type=_path_arg, metavar="URL",
                        help="a local agent server instead (docs/http-agent.md; default: SNITCH_AGENT_URL, "
-                            "which wins over SNITCH_AGENT_FILE); O8 only, with D8 the only defense")
+                            "which wins over SNITCH_AGENT_FILE); O4 to O8, with D5 to D8")
     probe.add_argument("--repeats", type=_repeats, metavar="N",
                        help="with an agent server: run each probe N times, 1 to 100 (default: 1)")
     probe.add_argument("--env-file", help="read the agent settings from this file; a real variable wins")

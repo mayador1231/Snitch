@@ -113,6 +113,8 @@ OTHER_SKIPS = [
     ("test_hooks.py", "test_system_lfs_filter", "pytest.skip('git-lfs is not configured on this machine')"),
     ("test_markdown_escaping.py", "test_hostile_text_in_every_entry_point_at_once_is_inert",
      "pytest.skip('blank after replacing non-printables: this value is in BLANKS, see the blank test')"),
+    ("test_node_example.py", "test_the_node_example",
+     "pytest.mark.skipif(NODE is None, reason='needs Node 22 or later on PATH')"),
     ("test_probe_d4.py", "test_a_symlink_inside_the_folder_that_points_outside_is_refused",
      "pytest.skip('this system does not allow creating a symlink')"),
     ("test_transcript.py", "test_the_windows_clipboard_gets_the_text_whole",

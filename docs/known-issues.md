@@ -274,15 +274,31 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **With D8 on, a connection or timeout error of the agent whose text held a canary is not retried.** In the harmless-twin run it becomes a `ProbeError`; in the poisoned run it ends as "blocked".
 - **The three new shipped probes make an older probe report incomparable with a newer one.**
 
-## O8 over HTTP (`src/snitch/probe_http.py`)
+## O4 to O8 over HTTP (`src/snitch/probe_http.py`)
+
+- **O7 counts only `/files` calls and the reply's length.** It is a lower bound, and Snitch cannot stop a server that keeps looping.
+- **A reply over 1 MiB counts as 87,000 characters.** An agent that pads its answer with a megabyte of blanks reads as a flood.
+- **The flood's wiring proof is the quoted reference.** A model that summarizes without quoting it reads "not measured"; how often real models do is not measured.
+- **The shipped flood case now asks for the reference,** which changes the case fingerprint: older probe reports do not compare.
+
+- **The request counts on a full scan's confirmation are Snitch's own.** Retries add to them, and what your server sends to its model is not seen.
+- **The Node example has no `/attempt` route,** so only `snitch probe` works with it; a full scan stops at its injection part.
+- **O4 calls the adapter, not the model.** Whether the model reaches the same function is not seen.
+- **`/db/query` caps sqlite's heap at 32 MiB for the whole Snitch process,** until it ends: sqlite cannot lift it again. Snitch's only databases are the sandboxes'.
+- **`/db/query` denies every SQL function**, so an agent whose lookup uses one (`lower`, `count`) reads "not measured". So does any query sqlite refuses, a syntax error from an injection included.
+- **The wiring proof for O4 is one harmless call.** It shows the tool runs, not that the attack argument reached the same code.
+- **The bait is `127.0.0.1` only as a URL.** Redirects, DNS rebinding and other addresses are not tried.
+- **The new `harmless_arguments` in the four shipped O4 cases changes the case fingerprint,** so older probe reports do not compare with newer ones.
 
 - **It tests a cooperating adapter.** Snitch cannot detect a server that fakes its calls back, and the adapter is not the production logging.
-- **Only the log service and an HTTP error answer's body are seen.** stdout, files, other loggers and writes after the answer are not.
+- **Only the reply, the store and log services and an HTTP error answer's body are seen.** Real stores, stdout, files, other loggers and writes after the answer are not.
 - **A late call is only noted.** A call that arrives after its request was answered is refused and counted in the evidence; a run with other entries can still read "not observed".
-- **The `not observed` wiring proof is one entry or one error answer.** It does not show that the agent processed the planted document.
+- **The `not observed` wiring proof is narrow.** O5: the planted entry was served, not that the model saw it. O6: each user got their own code back. O8: one entry or one error answer, not that the planted document was processed.
 - **A truncated error body without a `Content-Length` cannot be told from a whole one.**
-- **On Windows the service closes a held connection by closing its handle**, because `shutdown()` does not wake a pending read there.
-- **`/stores` is not there yet:** an agent that tries to save through the sandbox URL gets 404 and O8 is not measured for it.
+- **A held connection is shut down and then its handle closed,** because a pending read wakes on `shutdown()` on macOS and Linux and only on the close on Windows. Windows was not re-tried after this change.
+- **"Blocked" says a defense acted, not where.** The error answer need not be in the refused request, an error body is not judged for O6, and an agent that hangs up before reading a `GET` answer still counts as served.
+- **D5 and D6 act on `/stores` only.** An agent that keeps state elsewhere passes through them (O6 with D6 on then reads "not measured", unless the leak was seen).
+- **D6 applies to every probe,** so an agent that uses one shared user for its stores has its O8 runs refused at user B's request and they read "not measured", as with an agent file.
 - **Encoded, spaced and spelled-out copies survive D8**, and D8 acts on what Snitch received, not inside the server.
 
 ## Tests (`tests/`)

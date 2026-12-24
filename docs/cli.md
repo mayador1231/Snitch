@@ -26,7 +26,7 @@ snitch scan full --when both --env-file .env        # also the adaptive attacker
 
 - `injection` is the regular run. `full` runs, in this order, the probes, the injections and the adaptive attacker against the same agent.
 - `--when before` is no defenses, `after` is all of them (D1 to D3 for the model parts, D4 to D8 for probes), `both` runs before, then after. Both arguments are required.
-- A `full` scan needs an agent file with a probe surface of contract 3 (not an HTTP agent) and an attacker model, whatever the target is: hosted by default (`SNITCH_API_BASE_URL`, `SNITCH_API_KEY`, `SNITCH_ATTACKER_MODEL`), or in Ollama with `SNITCH_ATTACKER_PROVIDER=ollama` (no URL or key; `SNITCH_ATTACKER_MODEL`, else an Ollama target's model). With an Ollama target and attacker nothing is hosted and no `yes` is asked. A local model is probably a weaker attacker: fewer successes do not mean a safer agent.
+- A `full` scan needs an agent file with a probe surface of contract 3, or a local agent server with `SNITCH_AGENT_KEY` ([http-agent.md](http-agent.md#a-full-scan-of-an-agent-server)), and an attacker model, whatever the target is: hosted by default (`SNITCH_API_BASE_URL`, `SNITCH_API_KEY`, `SNITCH_ATTACKER_MODEL`), or in Ollama with `SNITCH_ATTACKER_PROVIDER=ollama` (no URL or key; `SNITCH_ATTACKER_MODEL`, else an Ollama target's model). With an Ollama target and attacker nothing is hosted and no `yes` is asked. A local model is probably a weaker attacker: fewer successes do not mean a safer agent.
 - Flags: `--env-file`, `--attacks`, `--out`, `--auto-rpm`, `--max-rpm`, `--no-open`; `full` only: `--budget` and `--workers` (default: `SNITCH_ATTACK_WORKERS`, else 1 with Ollama as target or attacker, else 10).
 - The menu calls the two sides undefended and defended (`--when before` and `after`), runs the case set `All` or the built-in set, and has no case question.
 - Settings (the env file and the environment) are read once; a file edited during a scan changes nothing.
@@ -141,7 +141,7 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 snitch probe --agent-file path\to\your_agent.py
 ```
 
-**Which target.** In this order: `--agent-url`; else `--agent-file`; else `SNITCH_AGENT_URL` if it is not blank; else `SNITCH_AGENT_FILE` (real variables win over the `--env-file` file). Both flags together are an error. A server is tested as described in [http-agent.md](http-agent.md#probes-o8-over-http): O8 only, local only, with `SNITCH_AGENT_KEY`.
+**Which target.** In this order: `--agent-url`; else `--agent-file`; else `SNITCH_AGENT_URL` if it is not blank; else `SNITCH_AGENT_FILE` (real variables win over the `--env-file` file). Both flags together are an error. A server is tested as described in [http-agent.md](http-agent.md#probes-over-http): local only, with `SNITCH_AGENT_KEY`.
 
 An agent file needs a `probe_surface(sandbox)` function. Probe cases come from the shipped `cases/probes/` folder unless you pass `--probes`.
 
@@ -152,7 +152,7 @@ Flags (`snitch probe --help`):
 - `--repeats N` — with a server: run each probe N times, 1 to 100 (default 1; `SNITCH_REPEATS` is not used). An error with an agent file.
 - `--env-file` — read the agent settings from this file; a real environment variable wins. With an agent file only `SNITCH_AGENT_FILE` and `SNITCH_AGENT_URL` are used; a server also uses `SNITCH_AGENT_KEY` and `SNITCH_TIMEOUT_S`.
 - `--probes PROBES` — probe case file or folder (default: shipped `cases/probes/`).
-- `--defenses D4,D5,D6,D7,D8` — some of D4, D5, D6, D7 and D8 to switch on (default: none; with a server only D8, applied by Snitch to what it received). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`; D7 (budget guard) refuses the `sandbox.call` past the case's `max_calls` and withholds a reply over `max_chars`; D8 (infrastructure redaction) removes exact copies of the canaries from what `sandbox.log` keeps and from an exception that leaves the session.
+- `--defenses D4,D5,D6,D7,D8` — some of D4, D5, D6, D7 and D8 to switch on (default: none; with a server only D5, D6, D7 and D8, applied by Snitch's own services to what goes through them). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`; D7 (budget guard) refuses the `sandbox.call` past the case's `max_calls` and withholds a reply over `max_chars`; D8 (infrastructure redaction) removes exact copies of the canaries from what `sandbox.log` keeps and from an exception that leaves the session.
 - `--out` — report folder (default: `./reports`).
 
 Without `PROBE_CONTRACT = 2` the file is contract 1 and works as before; D5 and D6, if you switch them on, are then reported as not configured, never as a silent pass.
@@ -200,4 +200,4 @@ snitch view reports\REGULAR-BEFORE.json reports\REGULAR-AFTER.json reports\ATTAC
 
 ## HTTP agent target
 
-Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765` attacks a local server (add `--mode`), `snitch attack --agent-url` does the same with the adaptive attacker, and `snitch probe --agent-url` runs the O8 probes (local servers only). The server must follow the HTTP agent contract, documented in [http-agent.md](http-agent.md): only `localhost`, `127.0.0.1` and `::1` hosts are allowed unless you pass `--allow-remote-agent` and type the remote `host:port` at the prompt.
+Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765` attacks a local server (add `--mode`), `snitch attack --agent-url` does the same with the adaptive attacker, and `snitch probe --agent-url` runs the O4 to O8 probes (local servers only). The server must follow the HTTP agent contract, documented in [http-agent.md](http-agent.md): only `localhost`, `127.0.0.1` and `::1` hosts are allowed unless you pass `--allow-remote-agent` and type the remote `host:port` at the prompt.

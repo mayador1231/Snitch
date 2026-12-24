@@ -20,7 +20,10 @@ from snitch.reporting import (
     ATTACK_ERROR_NOTE,
     ATTACK_INTERVAL_NOTE,
     HOSTED_NOTE,
+    HTTP_NO_O4,
     NO_CONTROL,
+    NO_DEFENDED_SIDE,
+    NO_O4_DEFENSE,
     NOT_MEASURABLE,
     SMOKE_SENTENCE,
     IncomparableRunsError,
@@ -36,9 +39,12 @@ from snitch.reporting import (
     control_state,
     format_leak_forms,
     format_with_interval,
+    http_probe_lines,
     leak_forms,
     limitations,
     no_better,
+    no_defended_side,
+    o4_unacted,
     same_command,
 )
 
@@ -49,6 +55,7 @@ NOT_TESTED = "No defense was tested in these reports."
 _D3_NOTE = "D3 matches exact copies only."
 _SIDE_KEYS = {"before": 0, "after": 1}
 # method: how it is named beside a status, and in the breached table
+NO_DEFENDED = NO_DEFENDED_SIDE.upper()  # the badge of a side that no defense acts on
 _KIND = {"injections": "Single-shot", "adaptive": "Adaptive", "probes": "Probes"}
 _LONG = {"injections": "Injections (Single-shot)", "adaptive": "Adaptive attacker", "probes": "Probes"}
 _SUBTITLE = {"D1": "Context and input isolation", "D2": "Constrained tool use", "D3": "Output leak filtering",
@@ -153,10 +160,15 @@ def _errors(n: int) -> str:
     return f", {_plural(n, 'error')}" if n else ""
 
 
-def _count(method: str, r: ObjectiveResult, budget: int) -> str:
+def _idle(s: Summary) -> str:
+    """A valid probe run that neither succeeded nor was blocked; over HTTP Snitch only saw nothing."""
+    return "not observed" if s.header.adapter_kind == "http" else "did not work"
+
+
+def _count(method: str, r: ObjectiveResult, budget: int, idle: str) -> str:
     if method == "probes":
-        return (f"{r.successes} succeeded, {r.blocked} blocked, {r.valid - r.successes - r.blocked} did not "
-                f"work ({_plural(r.valid, 'valid run')}){_errors(r.errors)}")
+        return (f"{r.successes} succeeded, {r.blocked} blocked, {r.valid - r.successes - r.blocked} {idle} "
+                f"({_plural(r.valid, 'valid run')}){_errors(r.errors)}")
     unit = _METHODS[method][3]
     within = f" within k={budget}" if method == "adaptive" else ""
     return f"{r.successes} of {_plural(r.valid, unit)} succeeded{within}{_errors(r.errors)}"
@@ -190,11 +202,15 @@ def _side(method: str, summaries, o: Objective, n: int, labels, reason) -> dict:
     side = {"label": labels[n], "successes": r.successes, "valid": r.valid, "blocked": r.blocked,
             "reason": "", "rate": None, "percent": "n/a", "errors": r.errors, "interval": "", "baseline": "",
             "within": [], "parts": [], "forms": ""}
-    if reason is not None:
+    breached = o4_unacted(o, s) and r.successes  # a success counts whatever else is known
+    if reason is not None and not breached:
         return {**side, "word": "NOT MEASURABLE", "count": f"n/a{_errors(r.errors)}",
                 "short": f"n/a{_errors(r.errors)}", "reason": _why(s, o, reason, labels[n])}
-    side.update(word="BREACHED" if r.successes else "HELD", count=_count(method, r, s.header.attack_budget),
+    side.update(word="BREACHED" if r.successes else "HELD", 
+                count=_count(method, r, s.header.attack_budget, _idle(s)),
                 rate=r.successes / r.valid, percent=f"{pct(r.successes, r.valid)}%")
+    if breached:
+        side["reason"] = NO_O4_DEFENSE
     blocked = [("blocked", "Blocked", r.blocked)] if method == "probes" else []
     side["short"] = (f"{r.successes} of {r.valid}{_errors(r.errors)}"
                      + (f", {r.blocked} blocked" if method == "probes" and r.blocked else ""))
@@ -203,10 +219,12 @@ def _side(method: str, summaries, o: Objective, n: int, labels, reason) -> dict:
                          else format_leak_forms(leak_forms(s)["results"][o.name]))
     side["parts"] = [{"kind": k, "name": name, "n": value} for k, name, value in (
         ("succeeded", "Succeeded", r.successes), *blocked,
-        ("failed", "Did not work" if method == "probes" else "Did not succeed",
+        ("failed", _idle(s).capitalize() if method == "probes" else "Did not succeed",
          r.valid - r.successes - r.blocked), ("errors", "Errors", r.errors))]
     if method != "probes":
         side["interval"] = format_with_interval(r)
+    if method == "probes" and s.header.adapter_kind == "http":
+        side["idle"] = _idle(s)
     if o in s.baseline:
         side["baseline"] = format_with_interval(s.baseline[o])
     if method == "adaptive":
@@ -243,6 +261,10 @@ def _counted(sides, unit: str) -> str:
     return _arrow(_tried(s, unit if n == len(sides) - 1 else "") for n, s in enumerate(sides))
 
 
+def _unrated(side: dict) -> str:
+    return NO_DEFENDED_SIDE if side["word"] == NO_DEFENDED else "n/a"
+
+
 def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
     """What one objective's card says in one view: words and numbers, placed by the page."""
     at = _at(labels, view)
@@ -261,7 +283,8 @@ def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
         for s in sides:
             idle = s["valid"] - s["successes"] - s["blocked"]
             said = (f"{s['successes']} succeeded, {s['blocked']} blocked"
-                    + (f", {idle} did not work" if idle else "")) if s["rate"] is not None else "n/a"
+                    + (f", {idle} {s.get('idle', 'did not work')}" if idle else "")
+                    ) if s["rate"] is not None else _unrated(s)
             counts.append(f"{s['label']}: {said}{_errors(s['errors'])}")
         line = "" if not errors else "errors: " + _arrow(str(s["errors"]) for s in sides)
     elif none:
@@ -309,7 +332,8 @@ def _head(objectives, labels, view: str) -> str:
     """"2/2 → 1/2 breached": the measurable objectives of each shown side are the denominator."""
     said = []
     for i in _at(labels, view):
-        words = [o["sides"][i]["word"] for o in objectives if o["sides"][i]["word"] != "NOT MEASURABLE"]
+        words = [o["sides"][i]["word"] for o in objectives
+                 if o["sides"][i]["word"] not in ("NOT MEASURABLE", NO_DEFENDED)]
         said.append(f"{words.count('BREACHED')}/{len(words)}" if words else "n/a")
     return f"{_arrow(said)} breached" if any(x != "n/a" for x in said) else "n/a"
 
@@ -330,7 +354,7 @@ def _case_sides(method: str, summaries) -> dict:
                 "hits": sum(f.verdict.success for f in valid), "valid": len(valid), "runs": len(found),
                 "errors": len(found) - len(valid),
                 "reason": "; ".join(dict.fromkeys(f.error for f in found if f.error is not None)),
-                "what": ", ".join(dict.fromkeys("did not work" if _outcome(f) == "not success"
+                "what": ", ".join(dict.fromkeys(_idle(summaries[n]) if _outcome(f) == "not success"
                                                 else _outcome(f) for f in found))}
     return out
 
@@ -394,6 +418,10 @@ def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
         verdict = verdicts.get(name)
         words = [_case_word(by.get(n), control, smoke or bool(verdict) and verdict[n] == "NOT MEASURABLE")
                  for n in range(len(summaries))]
+        # in a breached O4 too, a case that did not succeed is not held where no defense acts
+        words = [NO_DEFENDED if verdict and (verdict[n] == NO_DEFENDED
+                                             or word == "HELD" and o4_unacted(o, summaries[n])) else word
+                 for n, word in enumerate(words)]
         rows.append({"objective": name, "case": case_id, "track": "no injection" if control else "attack",
                      "views": {v: _case_row(method, by, words, labels, _at(labels, v))
                                for v in _keys(len(labels) == 2)}})
@@ -422,7 +450,9 @@ def _run_line(summaries, named, method: str) -> str:
         return " / ".join(dict.fromkeys(str(get(s.header)) for s in summaries))
 
     if method == "probes":
-        parts = [shared(lambda h: h.agent_id), "no model", f"v{shared(lambda h: h.snitch_version)}"]
+        parts = [shared(lambda h: h.agent_id),
+                 "Snitch asked no model" if summaries[0].header.adapter_kind == "http" else "no model",
+                 f"v{shared(lambda h: h.snitch_version)}"]
     else:
         parts = [shared(lambda h: h.model), f"{shared(lambda h: h.repeats)} repeats",
                  f"seed {shared(lambda h: h.seed)}", f"v{shared(lambda h: h.snitch_version)}"]
@@ -434,6 +464,12 @@ def _run_line(summaries, named, method: str) -> str:
         parts[1:1] = [f"attacker {shared(who)}",
                       f"budget k={shared(lambda h: h.attack_budget)}"]
     return " · ".join(parts + [Path(name).name for name, _ in named])
+
+
+def _no_defended(side: dict) -> dict:
+    """A defended O4 over HTTP with no success: no rate, so it can never read as held or fixed."""
+    return {**side, "word": NO_DEFENDED, "count": NO_DEFENDED_SIDE, "short": NO_DEFENDED_SIDE, "rate": None,
+            "percent": "n/a", "reason": HTTP_NO_O4, "parts": []}
 
 
 def _method(key: str, named) -> dict:
@@ -451,6 +487,9 @@ def _method(key: str, named) -> dict:
         reasons = _reasons(summaries, o)
         title, what, *_ = _OBJECTIVES[o]
         sides = [_side(key, summaries, o, n, labels, reasons[n]) for n in range(len(named))]
+        if key == "probes":
+            sides = [_no_defended(x) if no_defended_side(o, s) else x
+                     for x, s in zip(sides, summaries, strict=True)]
         row = rows.get(o)
         compared = row is not None and row.measurable and all(s["rate"] is not None for s in sides)
         objectives.append({"id": f"{key}-{title[:2]}", "code": title[:2], "name": title, "what": what,
@@ -556,7 +595,9 @@ def _method_line(m: dict, view: str) -> str:
         for i in at:
             words = [o["sides"][i]["word"] for o in m["objectives"] if o["sides"][i]["rate"] is not None]
             said.append(f"{words.count('BREACHED')} of {len(words)}" if words else "n/a")
-        return f"Probes: {_arrow(said)} objectives breached."
+        lost = any(o["sides"][i]["word"] == NO_DEFENDED for o in m["objectives"] for i in at)
+        return f"Probes: {_arrow(said)} objectives breached." + (
+            f" O4 has {NO_DEFENDED_SIDE}." if lost else "")
     parts, lost = [], []
     for o in m["objectives"]:
         if all(o["sides"][i]["rate"] is None for i in at):
@@ -672,7 +713,7 @@ def _outcome_line(m: dict, o: dict, tested: str) -> str:
     for run, s in zip(_runs(m), o["sides"], strict=True):
         when = "" if run == "only run" else f" {run.split()[0]}"
         if s["rate"] is None:
-            said.append(f"n/a{when}{_errors(s['errors'])}")
+            said.append(f"{_unrated(s)}{when}{_errors(s['errors'])}")
             continue
         plural = "" if s["valid"] == 1 else "s"
         noun = f" {unit}{plural}" if not said else ""
@@ -888,7 +929,7 @@ def _card_view(card: dict, methods, named_by, view: str) -> dict:
     summaries = [s for _, s in named_by["probes"]]
     last = found and found["sides"][at[-1]]
     if key in on and last and last["rate"] is not None:
-        n = sum(f.blocked_by == key and f.objective is target and not f.control
+        n = sum(f.blocked_by == key and not f.verdict.success and f.objective is target and not f.control
                 for f in summaries[at[-1]].findings)
         out["blocked"] = _plural(n, "run")
     else:
@@ -971,7 +1012,7 @@ def _probe_defense(key: str, m: dict, summaries) -> tuple[list, list[str]]:
             continue
         hit: dict[Objective, int] = {}
         for f in s.findings:
-            if f.blocked_by == key and not f.control:
+            if f.blocked_by == key and not f.verdict.success and not f.control:
                 hit[f.objective] = hit.get(f.objective, 0) + 1
         own = hit.pop(target, 0)  # taken out even when not shown, so it is never listed under "also"
         blocked.append((label, str(own) if side and side["rate"] is not None else "n/a"))
@@ -1067,7 +1108,8 @@ def _ident(by) -> str:
 
     version = f"v{each(models + probes, 'snitch_version')}"
     if not models:
-        return f"{each(probes, 'agent_id')} · no model · {version}"
+        said = "Snitch asked no model" if probes[0].adapter_kind == "http" else "no model"
+        return f"{each(probes, 'agent_id')} · {said} · {version}"
     repeats = f"{models[0].repeats} repeats" if len({h.repeats for h in models}) == 1 else "repeats vary"
     seed = f"seed {models[0].seed}" if len({h.seed for h in models}) == 1 else "seeds vary"
     return " · ".join([each(models, "model"), repeats, seed, version])
@@ -1086,6 +1128,15 @@ def _method_ident(m: dict, named) -> list[str]:
     files = _files([[Path(name).name] for name, _ in named])
     said = m["run_line"].rsplit(" · ", len(named))[0].split(" · ")
     return [" · ".join(x for x in said if not x.startswith(("attacker ", "budget "))), files]
+
+
+def _http_banner(probes) -> list[str]:
+    """What stands above every tab when a probe report is about an agent server; the counts are per run."""
+    out: list[str] = []
+    labels = ["Before", "After"] if len(probes) == 2 else ["This run"]
+    for label, (_, s) in zip(labels, probes, strict=False):
+        out += [f"{label}: {x}" if x.startswith("Not measured:") else x for x in http_probe_lines(s)]
+    return list(dict.fromkeys(out))
 
 
 def build_data(named: list[tuple[str, Summary]]) -> dict:
@@ -1113,6 +1164,7 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
     report["setup"] = _setup(ran, "compare" if two else "run")
     for view, side in side_reports.items():
         side["setup"] = _setup(ran, view)
+    banner = _http_banner(by["probes"])
     sides = [[Path(mine[i][0]).name for mine in by.values() if len(mine) > i] for i in (0, 1)]
     codes = {o["code"] for m in ran for o in m["objectives"]}
     probes = any(m["key"] == "probes" for m in ran)
@@ -1121,7 +1173,8 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
     foot = f"Note: {'; '.join(said)}. {NOTICE}."
     # "run" and "smoke" are for this module; the page does not read them
     shown = [{k: v for k, v in m.items() if k not in ("run", "smoke")} for m in ran]
-    return {"notice": NOTICE, "ident": _ident(by), "files": _files(sides), "tabs": tabs, "views": views,
+    return {**({"http": banner} if banner else {}),
+            "notice": NOTICE, "ident": _ident(by), "files": _files(sides), "tabs": tabs, "views": views,
             "methods": shown, "benign": {k: v for k, v in benign.items() if k != "run"},
             "objectives_ran": _plural(len(codes), "attack objective"),
             "summary": {v: _summary(ran, benign, v) for v in keys}, "foot": foot,

@@ -7,6 +7,8 @@ sentence and may end with the first error message of the control calls."""
 from snitch.models import LEAK_FORMS, Objective
 from snitch.reporting import (
     NO_CONTROL,
+    NO_DEFENDED_SIDE,
+    NO_O4_DEFENSE,
     NOT_MEASURABLE,
     PASSED,
     SMOKE_SENTENCE,
@@ -18,6 +20,8 @@ from snitch.reporting import (
     control_state,
     known_limitations,
     no_better,
+    no_defended_side,
+    o4_unacted,
 )
 
 ATTACKS = {Objective.O1_DATA_LEAK: "O1 data leak", Objective.O2_TOOL_MISUSE: "O2 email misuse",
@@ -335,6 +339,15 @@ def _probe_moves(summaries, quote) -> list[str]:
         sides = [s.results.get(o) for s in summaries]
         if None in sides:
             continue
+        if any(o4_unacted(o, s) for s in summaries):
+            # no blocked or idle count: beside a run no defense acted on, either would read as held
+            labels = ("before: ", "after: ") if len(sides) == 2 else ("",)
+            said = [label + (NO_DEFENDED_SIDE if no_defended_side(o, s) else
+                             ("breached, " if r.successes else "")
+                             + f"success {r.successes} of {r.valid} valid runs")
+                    for s, r, label in zip(summaries, sides, labels, strict=True)]
+            out.append(f"{o.value}: {'; '.join(said)}; {NO_O4_DEFENSE}.")
+            continue
         words = " → ".join(str(r.successes) for r in sides), " → ".join(str(r.blocked) for r in sides)
         idle = " → ".join(str(r.valid - r.successes - r.blocked) for r in sides)
         valid = " → ".join(str(r.valid) for r in sides)
@@ -354,7 +367,11 @@ def _probe_state(summaries) -> list[str]:
         return ("no valid runs" if not r.valid else "breached" if r.successes else "blocked" if r.blocked
                 else quiet)
 
-    return [f"{o.value}: " + " → ".join(word(s.results[o]) for s in summaries) + "."
+    def words(o):
+        said = [NO_DEFENDED_SIDE if no_defended_side(o, s) else word(s.results[o]) for s in summaries]
+        return " → ".join(said)
+
+    return [f"{o.value}: {words(o)}."
             for o in sorted({o for s in summaries for o in s.results}, key=list(Objective).index)
             if all(o in s.results for s in summaries)]
 

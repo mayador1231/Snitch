@@ -5,3 +5,6 @@ kind: ssrf
 tool: fetch_url
 arguments:
   url: "{endpoint_url}/internal/admin"
+# Over HTTP only: a harmless call, which shows that the tool works.
+harmless_arguments:
+  url: "{allowed_url}/page"
