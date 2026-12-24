@@ -2,7 +2,7 @@
 
 import pytest
 
-HOOK_TEST_FILES = {"test_git_hook.py", "test_hooks.py", "test_repo_config.py"}
+HOOK_TEST_FILES = {"test_hooks.py", "test_repo_config.py"}
 
 
 def pytest_collection_modifyitems(items):
