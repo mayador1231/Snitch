@@ -749,7 +749,7 @@ PINNED_ACTIONS = ("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v
                   "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0")
 CHECKOUT, SETUP_PYTHON = (a.split(" #")[0] for a in PINNED_ACTIONS)
 # Every `uses:` line of the file, in order.
-PINNED_USES = (*PINNED_ACTIONS, PINNED_ACTIONS[0])
+PINNED_USES = (*PINNED_ACTIONS, *PINNED_ACTIONS, PINNED_ACTIONS[0])
 # gitleaks 8.30.1 (released 2026-03-21). The checksum is the one in the release's
 # gitleaks_8.30.1_checksums.txt.
 INSTALL_GITLEAKS = r"""set -u
@@ -856,14 +856,33 @@ PINNED_WORKFLOW = {
             {"if": FIRST_SHARD, "shell": "bash",
              "run": "snitch view smoke/*.json --no-open --out smoke/view.html"},
         ],
+    }, "install": {
+        # The README's own install line, with a Python that uv downloads itself.
+        "name": "install (${{ matrix.os }})",
+        "runs-on": "${{ matrix.os }}",
+        "timeout-minutes": 10,
+        "strategy": {"fail-fast": False,
+                     "matrix": {"os": ["windows-latest", "ubuntu-24.04", "macos-latest"]}},
+        "env": {"UV_PYTHON_PREFERENCE": "only-managed"},
+        "defaults": {"run": {"shell": "bash"}},
+        "steps": [
+            {"uses": CHECKOUT, "with": {"persist-credentials": False}},
+            {"uses": SETUP_PYTHON, "with": {"python-version": "3.12"}},
+            {"run": "python -m pip install uv==0.14.0"},
+            {"run": "uv tool install --editable . --python 3.12"},
+            {"run": 'test -n "$(ls "$(uv python dir)")"'},
+            {"run": '"$(uv tool dir --bin)/snitch" probe --agent-file tests/probe_v3_vulnerable_agent.py'
+                    " --out smoke"},
+        ],
     }, "ci-passed": {
         # The one required test check: it runs even when a test group failed or was cancelled.
-        "needs": "test",
+        "needs": ["test", "install"],
         "if": "always()",
         "runs-on": "ubuntu-24.04",
         "timeout-minutes": 5,
         "steps": [
-            {"if": "needs.test.result != 'success'", "run": "exit 1"},
+            {"if": "needs.test.result != 'success' || needs.install.result != 'success'",
+             "run": "exit 1"},
             {"run": "echo passed"},
         ],
     }, "secret-scan": {
@@ -959,6 +978,17 @@ def test_altered_uses_lines_are_detected_when_the_parsed_workflow_is_unchanged(o
     altered = text.replace(old, new, 1)
     assert yaml.safe_load(altered) == PINNED_WORKFLOW
     assert not workflow_ok(altered)
+
+
+def install_lines(text):
+    return re.findall(r"^uv tool install .*$", text, re.M)
+
+
+def test_ci_runs_the_readme_install_line():
+    runs = [s.get("run") for s in yaml.safe_load(ci_text())["jobs"]["install"]["steps"]]
+    (line,) = install_lines((ROOT / "README.md").read_text(encoding="utf-8"))
+    assert line in runs
+    assert line + " --no-python-downloads" not in runs  # control: another line is not found
 
 
 E2E = "test_e2e.py"
@@ -1209,9 +1239,16 @@ def test_override_check_depends_on_where_the_file_is(tmp_path, root, path, expec
     ("-n auto", "-n auto --ignore=tests/test_engine.py"),
     ("  workflow_dispatch:\n", ""),
     ("fail-fast: false", "fail-fast: true"),
-    ("    needs: test\n", ""),
+    ("    needs: [test, install]\n", ""),
     ("    if: always()\n", ""),
     ("needs.test.result != 'success'", "needs.test.result == 'failure'"),
+    # The install job: the README's line, on every OS, with a downloaded Python, and it counts.
+    ("needs: [test, install]", "needs: [test]"),
+    (" || needs.install.result != 'success'", ""),
+    ("os: [windows-latest, ubuntu-24.04, macos-latest]", "os: [windows-latest, ubuntu-24.04]"),
+    ("uv==0.14.0", "uv"),
+    ("      UV_PYTHON_PREFERENCE: only-managed\n", ""),
+    ("--python 3.12\n", "--python 3.12 --no-python-downloads\n"),
     ("run: exit 1", "run: exit 0"),
     ('cache: pip', 'cache: poetry'),
     ("cancel-in-progress: true", "cancel-in-progress: false"),

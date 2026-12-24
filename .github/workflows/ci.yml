@@ -61,14 +61,42 @@ jobs:
         shell: bash
         run: snitch view smoke/*.json --no-open --out smoke/view.html
 
-  # The one test check to require: it fails unless every test group succeeded.
+  # The README's own install line on a machine whose Python uv may not use.
+  install:
+    name: install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-latest]
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Only to have a pip that can install uv.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install uv==0.14.0
+      - run: uv tool install --editable . --python 3.12
+      # Fails if uv used the runner's Python instead of its own.
+      - run: test -n "$(ls "$(uv python dir)")"
+      - run: '"$(uv tool dir --bin)/snitch" probe --agent-file tests/probe_v3_vulnerable_agent.py --out smoke'
+
+  # The one test check to require: it fails unless every test group and install succeeded.
   ci-passed:
-    needs: test
+    needs: [test, install]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - if: needs.test.result != 'success'
+      - if: needs.test.result != 'success' || needs.install.result != 'success'
         run: exit 1
       - run: echo passed
 
