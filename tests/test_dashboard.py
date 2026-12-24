@@ -481,6 +481,8 @@ def test_canary_shaped_text_and_full_paths_never_reach_the_page():
     assert canary not in html and "[REDACTED]" in html
     assert "someone" not in html and "secret\\\\folder" not in html
     assert "snitch-20261222-1200.json" in html  # a report file name is not a canary
+    html = html_of(replace(s, baseline_reuse="/a/b/snitch-1.json"))
+    assert "snitch-1.json" in html and "a/b/" not in html
 
 
 @pytest.mark.parametrize("path", [
