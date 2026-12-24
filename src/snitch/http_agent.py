@@ -46,6 +46,14 @@ class AgentRequestError(Exception):
     """A request that failed for good. Not a network error type, so the engine never retries it."""
 
 
+class AgentHttpError(AgentRequestError):
+    """An error status with its body, for the caller that asked for it. The body is the agent's text."""
+
+    def __init__(self, code: int, body: bytes):
+        super().__init__(f"HTTP {code}")
+        self.code, self.body = code, body
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     # urllib would forward the attack and Authorization to wherever Location points
     def http_error_302(self, req, fp, code, msg, headers):
@@ -95,10 +103,11 @@ class HttpAdapter:
         self._key = key
         self._timeout_s = timeout_s
 
-    def _exchange(self, path: str, timeout: float, body: dict | None = None) -> bytes:
+    def _exchange(self, path: str, timeout: float, body: dict | None = None, with_key: bool = True,
+                  error_body: bool = False) -> bytes:
         """One request, never repeated here: a timeout or lost connection goes to the engine's retry."""
         headers = {"Content-Type": "application/json"}
-        if self._key:
+        if self._key and with_key:
             headers["Authorization"] = f"Bearer {self._key}"
         request = urllib.request.Request(self._url.base + path, headers=headers,
                                          data=None if body is None else json.dumps(body).encode())
@@ -131,6 +140,22 @@ class HttpAdapter:
                 raise TimeoutError(late)
         except urllib.error.HTTPError as e:  # its body, reason and headers are never shown
             code = e.code
+            if error_body and 400 <= code < 600:  # read before the deadline is cancelled
+                # a failure in here is not caught by the clauses below
+                try:
+                    data = e.read(MAX_BODY + 1)
+                    cut = bool(getattr(e.fp, "length", 0))  # read() does not say that a body ended early
+                except (OSError, http.client.HTTPException, ValueError):
+                    data, cut = b"", True
+                finally:
+                    e.close()
+                if expired.is_set():
+                    raise TimeoutError(late) from None
+                if len(data) > MAX_BODY:
+                    raise AgentRequestError("the error answer is over 1 MiB") from None
+                if cut:
+                    raise AgentRequestError("the error answer could not be read") from None
+                raise AgentHttpError(code, data) from None
             e.close()
             if 300 <= code < 400:
                 raise AgentRequestError(f"the agent answered with a redirect (HTTP {code}); "
@@ -153,8 +178,8 @@ class HttpAdapter:
             raise AgentRequestError("the answer is over 1 MiB")
         return answer
 
-    def check_health(self, timeout: float) -> None:
-        """GET /health; raises AgentRequestError with the reason."""
+    def check_health(self, timeout: float) -> dict:
+        """GET /health, returned parsed; raises AgentRequestError with the reason."""
         try:
             health = _json(self._exchange("/health", timeout))
         except (OSError, MalformedAnswerError) as e:
@@ -173,6 +198,7 @@ class HttpAdapter:
         if version and not (self._key and self._key in version):
             self.agent_fingerprint, self.agent_fingerprint_method = version, FINGERPRINT_METHOD
         self.agent_max_steps = steps
+        return health
 
     def _clean(self, value):
         if not self._key:

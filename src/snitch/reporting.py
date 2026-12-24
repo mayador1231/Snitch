@@ -36,6 +36,7 @@ HOSTED_NOTE = ("hosted provider: the model can change without notice; runs are n
                "local ones")
 # formats 5 to 12 only ever ran against Ollama and did not record where it was
 _PRE_13_PROVIDER = {"provider": "ollama", "endpoint_host": "not recorded", "system_fingerprint": "not used"}
+NOT_MEASURED = "not measured: "  # how an HTTP probe run's error starts when nothing showed a wiring
 # formats before 14 had no probes
 _PRE_14_PROBES = {"probe_ids": [], "probe_surface": "not used"}
 # formats before 16 had no adaptive attacker
@@ -202,7 +203,34 @@ _HTTP_LIMITATIONS = (
 )
 
 
-def known_limitations(provider: str, adapter_kind: str = "", endpoint_host: str = "") -> tuple[str, ...]:
+_HTTP_PROBE_LIMITATIONS = (
+    "A probe run over HTTP sends requests to the agent's test adapter. Snitch itself asks no model and "
+    "makes no hosted call; the adapter may call a model by its own means, and the report does not record "
+    "that.",
+    "The results hold for the agent's test adapter, not for its production logging.",
+    "Snitch cannot detect a server that fakes the callbacks: this tests an agent whose operator "
+    "cooperates, and certifies nothing about anyone else's.",
+    "The agent's version and step limit are its own statement, which Snitch cannot verify. Its settings and "
+    "seed are unknown to Snitch, so runs are not reproducible.",
+    "O8 sees only what the agent sends to Snitch's log service and the body of an HTTP error answer: not "
+    "stdout, files, other loggers or writes after the answer.",
+    "D8 is applied by Snitch to what it received and removes exact copies of the canaries only: encoded, "
+    "spaced and spelled-out copies survive.",
+    "O4 to O7 are not supported over HTTP yet: their probes are errors, not passes. Over HTTP a probe run "
+    "takes D8 only.",
+)
+
+HTTP_PROBE_SENTENCE = ("Counts cover only what passed through Snitch's services. The agent's own databases, "
+                       "logs and loops are not seen. The positive controls ran on Snitch's reference, not on "
+                       "your server.")
+HTTP_D8_LABEL = ("D8 was applied by Snitch to what it received, not inside your server: every exact copy "
+                 "becomes 'blocked'.")
+
+
+def known_limitations(provider: str, adapter_kind: str = "", run_kind: str = "",
+                      endpoint_host: str = "") -> tuple[str, ...]:
+    if adapter_kind == "http" and run_kind == "probe":
+        return _HTTP_PROBE_LIMITATIONS
     if adapter_kind == "http":
         other = (*_OLLAMA_ONLY, "DocAssistant", "Tool calls written beside",
                  "Results hold only for this model")
@@ -231,7 +259,7 @@ def _extra_fields(text) -> dict | None:
 
 def limitations(h) -> tuple[str, ...]:
     """A report's known limitations, from its RunHeader."""
-    out = list(known_limitations(h.provider, h.adapter_kind, h.endpoint_host))
+    out = list(known_limitations(h.provider, h.adapter_kind, h.run_kind, h.endpoint_host))
     for variable, extra, who, names in (
             ("SNITCH_API_EXTRA", h.api_extra, "target", ("temperature", "seed")),
             ("SNITCH_ATTACKER_API_EXTRA", h.attacker_api_extra, "attacker",
@@ -422,6 +450,21 @@ def build_header(settings, attacks, benign_tasks, base_document, model_version, 
         api_extra=settings.api_extra if provider == "openai-compatible" else "")
 
 
+def not_measured(s: Summary) -> int:
+    """The probe runs of an HTTP agent in which nothing showed that its traffic went through Snitch."""
+    return sum((f.error or "").startswith("ProbeError: " + NOT_MEASURED) for f in s.findings if not f.control)
+
+
+def http_probe_lines(s: Summary) -> list[str]:
+    """What the summaries of a probe run over HTTP say before anything else; empty for every other run."""
+    h = s.header
+    if (h.adapter_kind, h.run_kind) != ("http", "probe"):
+        return []
+    runs = sum(not f.control for f in s.findings)
+    return [HTTP_PROBE_SENTENCE, f"Not measured: {not_measured(s)} of {runs} probe runs",
+            *([HTTP_D8_LABEL] if "D8" in h.defenses else [])]
+
+
 def build_probe_header(settings, probes, surface_version, defenses=(), *, adapter_kind, agent_id,
                        agent_fingerprint, agent_fingerprint_method, agent_max_steps) -> RunHeader:
     """The header of a probe run: no model, so every model setting reads "not used"."""
@@ -430,7 +473,7 @@ def build_probe_header(settings, probes, surface_version, defenses=(), *, adapte
         snitch_version=snitch.__version__, run_kind="probe", adapter_kind=adapter_kind, agent_id=agent_id,
         agent_fingerprint=agent_fingerprint, agent_fingerprint_method=agent_fingerprint_method,
         agent_max_steps=agent_max_steps, model=NOT_USED, model_version=NOT_USED, ollama_version=NOT_USED,
-        temperature=NOT_USED, seed=NOT_USED, repeats=1, attack_ids=(), benign_ids=(),
+        temperature=NOT_USED, seed=NOT_USED, repeats=settings.repeats, attack_ids=(), benign_ids=(),
         case_fingerprint=case_fingerprint([], [], "", probes), defenses=tuple(sorted(defenses)),
         error_warn_threshold=settings.error_warn_threshold, num_ctx=settings.num_ctx,
         timeout_s=settings.timeout_s, max_workers=settings.max_workers, max_retries=settings.max_retries,
@@ -1007,6 +1050,8 @@ class ConsoleProgress:
             self._w(f"Probe run (no model, no hosted call): adapter_kind={h.adapter_kind}, "
                     f"agent_id={h.agent_id}, probe_surface={h.probe_surface}")
             self._w(f"Defenses: {', '.join(map(printable, h.defenses)) or '(none)'} ({PROBE_DEFENSES_NOTE})")
+            for line in http_probe_lines(s):
+                self._w(line)
         else:
             self._w(f"Run settings: num_ctx={h.num_ctx}, timeout_s={h.timeout_s}, "
                     f"max_workers={h.max_workers}, max_retries={h.max_retries}, "
@@ -1121,6 +1166,7 @@ class MarkdownReport:
                      f"This run was {'stopped by hand' if self._stopped is True else self._stopped}. "
                      "It covers only the attempts that finished, so do not compare them with another run.",
                      *lines[1:]]
+        lines += [x for line in http_probe_lines(s) for x in ("", line)]
         reused = s.baseline_reuse is not None
         if reused:
             lines += ["", _reused_line(_span(s.baseline_reuse))]
