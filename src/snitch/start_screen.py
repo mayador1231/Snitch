@@ -1679,7 +1679,8 @@ class _Screen:
             if sys.platform == "linux":
                 from snitch import posix_terminal
                 if posix_terminal.clipboard_command() is None:
-                    self.copied += " (Linux needs xclip or wl-clipboard)"
+                    self.copied = ("Could not copy: clipboard not available "
+                                   "(Linux needs xclip or wl-clipboard)")
 
     def _idle(self) -> None:
         """A reader found no input waiting: a press from now on is aimed at this frame, and a pointer
