@@ -16,6 +16,7 @@ if os.name != "nt":
 ROOT = Path(__file__).resolve().parents[1]
 posix = pytest.mark.skipif(os.name == "nt", reason="a pseudo-terminal needs macOS or Linux")
 ALT_ON, ALT_OFF, MOUSE_OFF = b"\x1b[?1049h", b"\x1b[?1049l", b"\x1b[?1002l"
+MOUSE_ON = b"\x1b[?1006h"
 WAIT = 20
 
 
@@ -97,11 +98,12 @@ def terminal(tmp_path):
 def menu(t):
     t.until("› 1".encode())
     t.until(b"\x1b[?2026l")
+    t.until(MOUSE_ON)  # written after the first frame: only now are keys read one by one
 
 
 def ended(t):
     r = t.report()
-    t._wait(lambda: ALT_OFF in t.seen or not select.select([t.master], [], [], 0.2)[0], "end")
+    t._wait(lambda: ALT_OFF in t.seen or not select.select([t.master], [], [], 1)[0], "end")
     return r
 
 
@@ -116,7 +118,6 @@ def test_every_way_out_gives_the_terminal_back(terminal, how, keys, number, code
     t.until(ALT_ON)
     if how != "crash":
         menu(t)
-        time.sleep(0.1)
     if keys:
         t.send(keys)
     if number:
@@ -143,16 +144,16 @@ def test_a_way_out_that_skips_close_still_gives_the_terminal_back(terminal, how,
 
 @posix
 def test_arrows_and_esc_in_pieces(terminal):
-    t = terminal()
+    t = terminal("slow-esc")  # 1 s for the rest of a sequence, so a busy machine cannot break it off
     menu(t)
     t.send(b"\x1b[B")
     t.until("› 2".encode())
     t.send(b"\x1b")
-    time.sleep(0.01)
+    time.sleep(0.2)  # long enough that no wait at all would read a lone Esc
     t.send(b"[B")  # split, as over a slow link
     t.until("› 3".encode())
     t.send(b"\x1b[")  # Alt+[: no key, and the next one still counts
-    time.sleep(0.2)
+    time.sleep(3)  # well past the wait
     t.send(b"\x1b[A")
     t.until("› 2".encode())
     t.send(b"\x1b")

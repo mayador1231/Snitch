@@ -22,8 +22,12 @@ def job(slave, commands, reports, *child):
         print(json.dumps({**what, "echo": bool(now[3] & termios.ECHO), "same": now == before}),
               file=reports, flush=True)
 
+    def as_a_shell_starts_a_job():  # also when the tests themselves run in the background, which ignores two
+        for number in (signal.SIGTTOU, signal.SIGINT, signal.SIGQUIT):
+            signal.signal(number, signal.SIG_DFL)
+
     p = subprocess.Popen([sys.executable, __file__, "snitch", *child], process_group=0,
-                         preexec_fn=lambda: signal.signal(signal.SIGTTOU, signal.SIG_DFL))
+                         preexec_fn=as_a_shell_starts_a_job)
     os.tcsetpgrp(0, p.pid)
     say(pid=p.pid)
     while True:
@@ -48,6 +52,8 @@ def snitch(how="", *_):
     if "noclose" in how:  # a way out that skips close(): atexit is the last net
         posix_terminal.single_keys()
         sys.exit(0)
+    if "slow-esc" in how:  # longer by the same factor, so no wait stays no wait
+        posix_terminal.ESC_WAIT_S *= 20
     if "crash" in how:
         def boom(self, action, *a):
             raise RuntimeError("boom")
@@ -67,9 +73,13 @@ def waiting_target():
     listed = json.dumps({"models": [{"name": "fake:1b", "digest": "a" * 64,
                                      "capabilities": ["completion", "tools"]}]})
 
+    calls = []
+
     def chat(messages, tools, seed):
+        calls.append(1)
         os.write(1, b"\x1b]0;fake-call\x07")  # a window title: seen by the test, not drawn
-        time.sleep(0.3)
+        # the signal tests need the run still going when theirs arrives, and an end within their deadline
+        time.sleep(1.5 if len(calls) <= 3 else 0.1)
         return {"reply": "nothing", "tool_calls": []}
     return {"fetch": lambda *a, **k: listed, "sleep": lambda s: None,
             "make_target": lambda settings, defenses, *, agent: LocalAgentTarget(
