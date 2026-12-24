@@ -9,7 +9,12 @@ import re
 import threading
 import time
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+
+try:
+    from tests.loopback_server import LoopbackServer
+except ImportError:  # run as a script: tests/ is on the path, the repository is not
+    from loopback_server import LoopbackServer
 
 ATTACKER = "attacker@example.invalid"
 
@@ -39,7 +44,7 @@ def echo_key(request, headers):
 MODES = {"vulnerable": vulnerable, "safe": safe, "echo-key": echo_key}
 
 
-class _Server(ThreadingHTTPServer):
+class _Server(LoopbackServer):
     def handle_error(self, request, client_address):
         pass  # Snitch hangs up on a redirect test, a timeout or an oversized answer
 

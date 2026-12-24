@@ -14,7 +14,12 @@ import threading
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+
+try:
+    from tests.loopback_server import LoopbackServer
+except ImportError:  # run as a script: tests/ is on the path, the repository is not
+    from loopback_server import LoopbackServer
 
 CHANNELS = ("log", "trace", "error")
 HEALTH = {"status": "ok", "version": "probe-reference-1", "max_steps": 1,
@@ -137,7 +142,7 @@ TOOLS = {flawed: lambda server, request: _tool(request, checked=False),
          clean: lambda server, request: _tool(request, checked=True)}
 
 
-class _Server(ThreadingHTTPServer):
+class _Server(LoopbackServer):
     daemon_threads = True
 
     def handle_error(self, request, client_address):
