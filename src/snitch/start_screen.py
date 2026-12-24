@@ -110,8 +110,12 @@ def _read_key(getwch=None, waiting=None) -> str:
     "other" is a key with no use here; "" is input that is no key press.
     `waiting` tells a lone Esc from the start of a terminal sequence."""
     if getwch is None:
-        import msvcrt
-        getwch, waiting = msvcrt.getwch, msvcrt.kbhit
+        if _is_windows():
+            import msvcrt
+            getwch, waiting = msvcrt.getwch, msvcrt.kbhit
+        else:
+            from snitch import posix_terminal
+            getwch, waiting = posix_terminal.reader()
     ch = getwch()
     if ch in ("\x00", "\xe0"):  # arrows and other special keys arrive as two characters
         return {"H": "up", "P": "down", "K": "left", "M": "right", "G": "home", "O": "end",
@@ -153,7 +157,8 @@ def _vt_input() -> Callable[[], None] | None:
     """Make the console send keys and the mouse as terminal sequences; returns what undoes it, or None
     when it cannot, and then the mouse is not asked for."""
     if not _is_windows():
-        return None
+        from snitch import posix_terminal
+        return posix_terminal.single_keys()
     try:
         import ctypes
         kernel = ctypes.windll.kernel32
@@ -184,18 +189,16 @@ def _enable_ansi() -> bool:
 
 def _key_waiting() -> bool:
     if not _is_windows():
-        return True  # no single keys there, so nothing waits on this
+        from snitch import posix_terminal
+        return posix_terminal.waiting()
     import msvcrt
     return msvcrt.kbhit()
 
 
 def _poll_key() -> str:
     """The key pressed during a run, "" for none."""
-    if not _is_windows():
-        return ""
-    import msvcrt
     try:
-        return _read_key() if msvcrt.kbhit() else ""
+        return _read_key() if _key_waiting() else ""
     except EOFError:  # Ctrl+Z is no key of the run screen, and must not end its thread
         return ""
     except KeyboardInterrupt:  # Ctrl+C read as a key: handled as the signal is
@@ -209,6 +212,17 @@ def _flush_keys() -> None:
         import msvcrt
         while msvcrt.kbhit():
             msvcrt.getwch()
+    else:
+        from snitch import posix_terminal
+        posix_terminal.flush()
+
+
+def _key_reader() -> Callable[[], str] | None:
+    """What reads single keys here; None: the menu is typed."""
+    if _is_windows():
+        return _read_key
+    from snitch import posix_terminal
+    return _read_key if posix_terminal.usable() else None
 
 
 def _to_clipboard(text: str) -> bool:
@@ -268,7 +282,7 @@ class Io:
     nap: Callable[[float], None] = time.sleep
     flush: Callable[[], None] = _flush_keys
     tick_s: float = 2.0  # the status line redraws at least this often
-    key: Callable[[], str] | None = _read_key if os.name == "nt" else None  # None: the menu is typed
+    key: Callable[[], str] | None = field(default_factory=_key_reader)  # None: the menu is typed
     ansi: Callable[[], bool] = _enable_ansi
     encoding: Callable[[], str] = lambda: sys.stdout.encoding or "ascii"
     poll: Callable[[], str] = _poll_key  # keys pressed while a run is going

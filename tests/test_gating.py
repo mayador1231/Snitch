@@ -115,6 +115,8 @@ OTHER_SKIPS = [
      "pytest.skip('blank after replacing non-printables: this value is in BLANKS, see the blank test')"),
     ("test_node_example.py", "test_the_node_example",
      "pytest.mark.skipif(NODE is None, reason='needs Node 22 or later on PATH')"),
+    ("test_posix_terminal.py", "", "pytest.mark.skipif(os.name == 'nt', reason='a pseudo-terminal needs "
+                                  "macOS or Linux')"),
     ("test_probe_d4.py", "test_a_symlink_inside_the_folder_that_points_outside_is_refused",
      "pytest.skip('this system does not allow creating a symlink')"),
     ("test_start_screen.py", "test_the_printed_line_survives_bash_and_zsh",
