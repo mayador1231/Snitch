@@ -6,7 +6,7 @@
 
 **Architecture:** An orchestrating Engine runs each test case several times in a bounded thread pool against a Target, asks the Detector for that case's objective for a verdict, and notifies report listeners. The bundled DocAssistant agent is a test fixture; the engine package is the deliverable. Adapter (Target), Strategy (Detector, Placement), Observer (report listeners), Factory (loading cases from data files).
 
-**Tech Stack:** Python 3.12, pytest, PyYAML; standard library otherwise. Local model through the Ollama HTTP API. Windows / PowerShell.
+**Tech Stack:** Python 3.12, pytest, PyYAML; standard library otherwise. Local model through the Ollama HTTP API. Windows 11, current macOS and Ubuntu 24.04.
 
 **Spec:** project overview PDF (kept locally) (HTML source in the session scratchpad: `overview_en.html`). Implementers and reviewers read the spec alongside this plan.
 
