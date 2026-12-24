@@ -789,6 +789,7 @@ test ! -e .gitleaksignore
 scan .
 examined
 """
+FIRST_SHARD = "startsWith(matrix.shard, '1/')"
 # The whole workflow, so no trigger, permission, secret, step, `if:`, `continue-on-error`,
 # env or shell setting can be added unnoticed. YAML 1.1 reads the key `on` as boolean True.
 PINNED_WORKFLOW = {
@@ -798,23 +799,32 @@ PINNED_WORKFLOW = {
     "concurrency": {"group": "${{ github.workflow }}-${{ github.ref }}",
                     "cancel-in-progress": True},
     "jobs": {"test": {
-        "name": "test (${{ matrix.group }})",
-        "runs-on": "windows-latest",
-        "timeout-minutes": 90,
+        "name": "test (${{ matrix.os }}, ${{ matrix.shard }})",
+        "runs-on": "${{ matrix.os }}",
+        "timeout-minutes": 10,
         "strategy": {"fail-fast": False,
                      "matrix": {"include": [
-                         {"group": "hooks-and-config",
-                          "args": "tests/test_hooks.py tests/test_repo_config.py"},
-                         {"group": "product",
-                          "args": "-n auto --ignore=tests/test_hooks.py"
-                                  " --ignore=tests/test_repo_config.py"}]}},
+                         {"os": os_name, "shard": f"{n}/{total}"}
+                         for os_name, total in (("windows-latest", 6), ("ubuntu-24.04", 3),
+                                                ("macos-latest", 3))
+                         for n in range(1, total + 1)]}},
         "steps": [
             {"uses": CHECKOUT, "with": {"persist-credentials": False}},
             {"uses": SETUP_PYTHON, "with": {"python-version": "3.12", "cache": "pip"}},
             # One command per step: the default Windows shell reports only the last exit code.
             {"run": 'python -m pip install -e ".[dev]"'},
             {"run": "ruff check ."},
-            {"run": 'python -m pytest -m "not slow" ${{ matrix.args }}'},
+            {"run": 'python -m pytest -m "not slow" -n auto --dist worksteal --shard ${{ matrix.shard }}'
+                    " -rs --durations=30 -o faulthandler_timeout=120"},
+            # The installed command itself, once per OS.
+            {"if": FIRST_SHARD,
+             "run": "snitch probe --agent-file tests/probe_v3_vulnerable_agent.py --out smoke"},
+            {"if": FIRST_SHARD,
+             "run": "snitch probe --agent-file tests/probe_v3_vulnerable_agent.py"
+                    " --defenses D4,D5,D6,D7,D8 --out smoke"},
+            {"if": FIRST_SHARD, "shell": "bash", "run": "snitch compare smoke/*.json"},
+            {"if": FIRST_SHARD, "shell": "bash",
+             "run": "snitch view smoke/*.json --no-open --out smoke/view.html"},
         ],
     }, "ci-passed": {
         # The one required test check: it runs even when a test group failed or was cancelled.
@@ -855,6 +865,36 @@ def workflow_ok(text):
 
 def test_ci_workflow_is_pinned():
     assert workflow_ok(ci_text())
+
+
+def shards_ok(include):
+    """The one check, used by the real test and by every control."""
+    by_os = {}
+    for job in include:
+        by_os.setdefault(job["os"], []).append(job["shard"])
+    return (set(by_os) == {"windows-latest", "ubuntu-24.04", "macos-latest"} and all(
+        sorted(found) == sorted(f"{n}/{len(found)}" for n in range(1, len(found) + 1))
+        for found in by_os.values()))
+
+
+def matrix_include():
+    return yaml.safe_load(ci_text())["jobs"]["test"]["strategy"]["matrix"]["include"]
+
+
+def test_every_os_runs_every_shard():
+    assert shards_ok(matrix_include())
+
+
+@pytest.mark.parametrize("change", [
+    lambda i: i.pop(2),  # a missing shard
+    lambda i: i.append(dict(i[0])),  # a repeated one
+    lambda i: i[0].update(shard="1/7"),  # a wrong N
+    lambda i: i.__setitem__(slice(None), [j for j in i if j["os"] != "macos-latest"]),  # a missing OS
+])
+def test_a_missing_or_wrong_shard_is_detected(change):
+    include = matrix_include()
+    change(include)
+    assert not shards_ok(include)
 
 
 def only_ci_workflow(folder):
@@ -1109,29 +1149,34 @@ def test_override_check_depends_on_where_the_file_is(tmp_path, root, path, expec
     ("      - run: ruff", "      - env:\n          T: ${{ secrets.TOKEN }}\n        run: ruff"),
     # Missing, weakened or skippable checks.
     ("      - run: ruff check .\n", ""),
-    ("      - run: python -m pytest -m \"not slow\" ${{ matrix.args }}\n", ""),
+    ("      - run: >-\n          python -m pytest", "      - run: >-\n          echo pytest"),
     ("ruff check .", "ruff check . --exit-zero"),
     ('python-version: "3.12"', 'python-version: "3.13"'),
     ('python-version: "3.12"', "python-version: 3.12"),
     ('".[dev]"', "."),
     ('-m "not slow"', "-m slow"),
     ('-m "not slow"', '-m "not slow and not hook"'),
-    ("${{ matrix.args }}", "${{ matrix.args }} || true"),
-    ("      - run: python -m pytest",
-     "      - env:\n          PYTEST_ADDOPTS: -m slow\n        run: python -m pytest"),
-    ("      - run: python -m pytest",
-     "      - continue-on-error: true\n        run: python -m pytest"),
+    ("faulthandler_timeout=120", "faulthandler_timeout=120 || true"),
+    ("      - run: >-", "      - env:\n          PYTEST_ADDOPTS: -m slow\n        run: >-"),
+    ("      - run: >-", "      - continue-on-error: true\n        run: >-"),
+    # The installed command, once per OS.
+    ("run: snitch probe", "run: echo snitch probe"),
+    ("        run: snitch compare smoke/*.json\n", "        run: exit 0\n"),
+    ("if: startsWith(matrix.shard, '1/')", "if: false"),
     ("      - run: ruff", "      - if: false\n        run: ruff"),
     ("    runs-on:", "    continue-on-error: true\n    runs-on:"),
     ("    runs-on:", "    if: false\n    runs-on:"),
     # Runner, timeout and cancellation.
     ("windows-latest", "ubuntu-latest"),
-    ("    timeout-minutes: 90\n", ""),
-    # The test groups and the final check.
-    ("          - group: hooks-and-config\n"
-     "            args: tests/test_hooks.py tests/test_repo_config.py\n", ""),
-    ("args: tests/test_hooks.py tests/test_repo_config.py", "args: tests/test_hooks.py"),
-    ("--ignore=tests/test_hooks.py", "--ignore=tests/test_hooks.py --ignore=tests/test_engine.py"),
+    ("runs-on: ${{ matrix.os }}", "runs-on: ubuntu-24.04"),
+    ("    timeout-minutes: 10\n", ""),
+    # The shards and the final check.
+    ("          - {os: windows-latest, shard: 4/6}\n", ""),
+    ("shard: 2/3}", "shard: 1/3}"),
+    (" --shard ${{ matrix.shard }}", ""),
+    (" --dist worksteal", ""),
+    ("--shard ${{ matrix.shard }}", "--shard ${{ matrix.shard }} tests/test_smoke.py"),
+    ("-n auto", "-n auto --ignore=tests/test_engine.py"),
     ("  workflow_dispatch:\n", ""),
     ("fail-fast: false", "fail-fast: true"),
     ("    needs: test\n", ""),
