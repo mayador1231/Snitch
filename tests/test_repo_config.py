@@ -118,8 +118,8 @@ def launchers(tool, module, folders):
 RUFF_TARGETS = ["", " .", " src", " tests"]
 RUFF_ALLOWED = ("check", "check --fix", "format")
 # git fetch and git branch are exact read-only forms: a trailing wildcard would also allow
-# --upload-pack, -c, -D, -f and -M. Everything else with a wildcard is judged again by the git
-# command hook (tests/test_git_hook.py), which can still ask or deny.
+# --upload-pack, -c, -D, -f and -M. Everything else with a wildcard is limited
+# only by the ask and deny rules below.
 GITS = ("git", "git.exe")
 GIT_ALLOW = ["status", "status *", "diff *", "log *",
              "fetch", "fetch origin", "branch", "branch -a", "branch -vv", "branch --show-current",
@@ -143,7 +143,7 @@ def required_allow():
     return rules
 
 
-# git.exe push has no ask rule any more: the git command hook judges it.
+# The push rules below name `git` only: no ask or deny rule covers `git.exe push`.
 ASK = ["gh pr merge *", "*snitch* run *",
        "*pip install *", "*pip3 install *", "*pip.exe install *", "*pip * install *",
        "*pip3 * install *", "*pip3.* install *", "*pip.exe * install *",
@@ -198,10 +198,7 @@ def hook_command(script):
             "args": ["-I", f"${{CLAUDE_PROJECT_DIR}}/.claude/hooks/{script}"]}
 
 
-# onFailure: without it, a hook that cannot start or times out lets the command run.
-PINNED_HOOKS = {"PreToolUse": [{"matcher": "Bash|PowerShell|Monitor", "hooks": [
-    {**hook_command("git_command_hook.py"), "timeout": 10, "onFailure": "block"}]}],
-    "PostToolUse": [{"matcher": "Edit|Write",
+PINNED_HOOKS = {"PostToolUse": [{"matcher": "Edit|Write",
                                  "hooks": [{**hook_command("ruff_check.py"), "timeout": 30}]}]}
 
 
@@ -238,12 +235,9 @@ def test_settings_are_pinned():
     lambda c: c.pop("hooks"),
     lambda c: c.update(hooks={}),
     lambda c: c["hooks"].update(PreToolUse=[{"hooks": [{"type": "command", "command": "x"}]}]),
-    lambda c: c["hooks"].pop("PreToolUse"),
-    lambda c: c["hooks"]["PreToolUse"][0].update(matcher="Bash"),
-    lambda c: c["hooks"]["PreToolUse"][0]["hooks"][0].update(timeout=600),
-    lambda c: c["hooks"]["PreToolUse"][0]["hooks"][0].pop("onFailure"),
-    lambda c: c["hooks"]["PreToolUse"][0]["hooks"][0].update(onFailure="continue"),
-    lambda c: c["hooks"]["PreToolUse"][0]["hooks"][0]["args"].pop(0),
+    lambda c: c["hooks"].pop("PostToolUse"),
+    lambda c: c["hooks"]["PostToolUse"][0]["hooks"][0].update(timeout=600),
+    lambda c: c["hooks"]["PostToolUse"][0]["hooks"][0]["args"].pop(0),
     lambda c: c["permissions"]["ask"].append("Bash(git push *)"),
     lambda c: c["permissions"]["ask"].append("PowerShell(git.exe push *)"),
     lambda c: c["permissions"]["ask"].remove("Bash(gh pr merge *)"),
@@ -271,8 +265,7 @@ def test_altered_settings_are_detected(mutate):
 
 
 def test_hook_scripts_named_in_the_pins_exist():
-    for entry in (PINNED_HOOKS["PreToolUse"] + PINNED_HOOKS["PostToolUse"]
-                  + PINNED_AGENT["hooks"]["PreToolUse"]):
+    for entry in PINNED_HOOKS["PostToolUse"] + PINNED_AGENT["hooks"]["PreToolUse"]:
         for hook in entry["hooks"]:
             assert (ROOT / hook["args"][-1].removeprefix("${CLAUDE_PROJECT_DIR}/")).is_file()
 
@@ -484,8 +477,7 @@ CASES = {
              "git diff && git push origin main",
              *(f"git {c} {a}" for c in ("switch", "checkout")
                for a in ("-f task", "--force task", "task -f", "--discard-changes task"))],
-    # Commands no rule decides prompt, or are judged by the git command hook
-    # (tests/test_git_hook.py).
+    # Commands no rule decides: they prompt.
     "default": ["git -C . push origin main", "git switch -C main HEAD~5", "git switch task",
                 "git checkout -- file", "git switch main && git commit -m x && git push origin",
                 "git -C . push", "git -c a=b push", "git push", "git diff && git push",
@@ -510,7 +502,7 @@ CASES = {
                 "pytest && python -c 1"],
 }
 # The git push rules allow `git push origin *` for task branches. Main, master, forces and
-# deletes are denied above; the rest is for the git command hook.
+# deletes are denied above, in their plain spellings only; the rest runs unprompted.
 GIT_PUSH_ALLOWED = ["git push origin", "git push -u origin", "git push origin @",
                     "git push origin task/x:refs/heads/master-data",
                     "git push -u origin task/maintenance", "git push origin task/header",
@@ -727,7 +719,7 @@ PINNED_ACTIONS = ("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v
                   "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0")
 CHECKOUT, SETUP_PYTHON = (a.split(" #")[0] for a in PINNED_ACTIONS)
 # Every `uses:` line of the file, in order.
-PINNED_USES = (PINNED_ACTIONS[0], *PINNED_ACTIONS, PINNED_ACTIONS[0])
+PINNED_USES = (*PINNED_ACTIONS, PINNED_ACTIONS[0])
 # gitleaks 8.30.1 (released 2026-03-21). The checksum is the one in the release's
 # gitleaks_8.30.1_checksums.txt.
 INSTALL_GITLEAKS = r"""set -u
@@ -805,22 +797,17 @@ PINNED_WORKFLOW = {
     "permissions": {"contents": "read"},
     "concurrency": {"group": "${{ github.workflow }}-${{ github.ref }}",
                     "cancel-in-progress": True},
-    "jobs": {"changes": {
-        "runs-on": "ubuntu-24.04",
-        "timeout-minutes": 5,
-        "outputs": {"matrix": "${{ steps.groups.outputs.matrix }}"},
-        "steps": [
-            # Two commits: the merge commit CI checks out, and its parents.
-            {"uses": CHECKOUT, "with": {"fetch-depth": 2, "persist-credentials": False}},
-            {"id": "groups", "run": "python3 .github/scripts/ci_groups.py"},
-        ],
-    }, "test": {
+    "jobs": {"test": {
         "name": "test (${{ matrix.group }})",
-        "needs": "changes",
         "runs-on": "windows-latest",
         "timeout-minutes": 90,
         "strategy": {"fail-fast": False,
-                     "matrix": "${{ fromJSON(needs.changes.outputs.matrix) }}"},
+                     "matrix": {"include": [
+                         {"group": "hooks-and-config",
+                          "args": "tests/test_hooks.py tests/test_repo_config.py"},
+                         {"group": "product",
+                          "args": "-n auto --ignore=tests/test_hooks.py"
+                                  " --ignore=tests/test_repo_config.py"}]}},
         "steps": [
             {"uses": CHECKOUT, "with": {"persist-credentials": False}},
             {"uses": SETUP_PYTHON, "with": {"python-version": "3.12", "cache": "pip"}},
@@ -830,14 +817,13 @@ PINNED_WORKFLOW = {
             {"run": 'python -m pytest -m "not slow" ${{ matrix.args }}'},
         ],
     }, "ci-passed": {
-        # The one required test check: it runs even when a job above failed or was cancelled.
-        "needs": ["changes", "test"],
+        # The one required test check: it runs even when a test group failed or was cancelled.
+        "needs": "test",
         "if": "always()",
         "runs-on": "ubuntu-24.04",
         "timeout-minutes": 5,
         "steps": [
-            {"if": "needs.changes.result != 'success' || needs.test.result != 'success'",
-             "run": "exit 1"},
+            {"if": "needs.test.result != 'success'", "run": "exit 1"},
             {"run": "echo passed"},
         ],
     }, "secret-scan": {
@@ -1017,7 +1003,7 @@ CONFTEST = '''"""Marks the hook and repo-config tests, which a plain local run l
 
 import pytest
 
-HOOK_TEST_FILES = {"test_git_hook.py", "test_hooks.py", "test_repo_config.py"}
+HOOK_TEST_FILES = {"test_hooks.py", "test_repo_config.py"}
 
 
 def pytest_collection_modifyitems(items):
@@ -1115,14 +1101,15 @@ def test_override_check_depends_on_where_the_file_is(tmp_path, root, path, expec
     # Runner, timeout and cancellation.
     ("windows-latest", "ubuntu-latest"),
     ("    timeout-minutes: 90\n", ""),
-    # The path filter and the final check.
-    ("fetch-depth: 2", "fetch-depth: 1"),
+    # The test groups and the final check.
+    ("          - group: hooks-and-config\n"
+     "            args: tests/test_hooks.py tests/test_repo_config.py\n", ""),
+    ("args: tests/test_hooks.py tests/test_repo_config.py", "args: tests/test_hooks.py"),
+    ("--ignore=tests/test_hooks.py", "--ignore=tests/test_hooks.py --ignore=tests/test_engine.py"),
     ("  workflow_dispatch:\n", ""),
     ("fail-fast: false", "fail-fast: true"),
-    ("    needs: changes\n", ""),
-    ("fromJSON(needs.changes.outputs.matrix)", "fromJSON('{}')"),
+    ("    needs: test\n", ""),
     ("    if: always()\n", ""),
-    ("needs: [changes, test]", "needs: [changes]"),
     ("needs.test.result != 'success'", "needs.test.result == 'failure'"),
     ("run: exit 1", "run: exit 0"),
     ('cache: pip', 'cache: poetry'),
@@ -1317,9 +1304,9 @@ DOCS = {
         "independent review", "principles in claude.md", "mutation testing",
         "surviving mutation is blocking", "squash and merge, never a merge commit",
         "when ci is green on the exact head commit", "the repository owner decides",
-        "no force-push", "github does not enforce green ci before merge",
-        "cannot check ci or the review", "a rule people follow",
-        "rules that require passing checks must be set",
+        "no force-push", "github enforces green ci before merge",
+        "github cannot check the review", "a rule people follow",
+        "blocks branch deletion and force pushes",
         'pip install -e ".[dev]"', r".venv\scripts\python -m pytest",
         r".venv\scripts\python -m ruff check ."]),
     "SECURITY.md": (["Responsible use", "Reporting a vulnerability"], [
