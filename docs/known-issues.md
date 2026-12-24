@@ -274,6 +274,17 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **With D8 on, a connection or timeout error of the agent whose text held a canary is not retried.** In the harmless-twin run it becomes a `ProbeError`; in the poisoned run it ends as "blocked".
 - **The three new shipped probes make an older probe report incomparable with a newer one.**
 
+## O8 over HTTP (`src/snitch/probe_http.py`)
+
+- **It tests a cooperating adapter.** Snitch cannot detect a server that fakes its calls back, and the adapter is not the production logging.
+- **Only the log service and an HTTP error answer's body are seen.** stdout, files, other loggers and writes after the answer are not.
+- **A late call is only noted.** A call that arrives after its request was answered is refused and counted in the evidence; a run with other entries can still read "not observed".
+- **The `not observed` wiring proof is one entry or one error answer.** It does not show that the agent processed the planted document.
+- **A truncated error body without a `Content-Length` cannot be told from a whole one.**
+- **On Windows the service closes a held connection by closing its handle**, because `shutdown()` does not wake a pending read there.
+- **`/stores` is not there yet:** an agent that tries to save through the sandbox URL gets 404 and O8 is not measured for it.
+- **Encoded, spaced and spelled-out copies survive D8**, and D8 acts on what Snitch received, not inside the server.
+
 ## Tests (`tests/`)
 
 - The layering tests read imports and attributes from the source. They do not follow dynamic imports (`importlib`, `getattr`) or a package object copied to another name (`s = snitch`). Acceptable: that takes deliberate evasion, which review is the check for.

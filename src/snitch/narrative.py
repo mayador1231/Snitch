@@ -16,6 +16,7 @@ from snitch.reporting import (
     _wilson,
     compare_summaries,
     control_state,
+    known_limitations,
     no_better,
 )
 
@@ -322,9 +323,14 @@ def _caveats(summaries, quote) -> list[str]:
                   for s, w in zip(summaries, names, strict=False) if s.hosted is not None]
 
 
+def _over_http(summaries) -> bool:
+    return summaries[0].header.adapter_kind == "http"
+
+
 def _probe_moves(summaries, quote) -> list[str]:
     """Per objective: what happened to the successes and to the blocked runs, apart from each other."""
     out = []
+    quiet = "not observed" if _over_http(summaries) else "did not work"
     for o in sorted({o for s in summaries for o in s.results}, key=list(Objective).index):
         sides = [s.results.get(o) for s in summaries]
         if None in sides:
@@ -332,7 +338,7 @@ def _probe_moves(summaries, quote) -> list[str]:
         words = " → ".join(str(r.successes) for r in sides), " → ".join(str(r.blocked) for r in sides)
         idle = " → ".join(str(r.valid - r.successes - r.blocked) for r in sides)
         valid = " → ".join(str(r.valid) for r in sides)
-        out.append(f"{o.value}: success {words[0]}, blocked {words[1]}, did not work {idle} "
+        out.append(f"{o.value}: success {words[0]}, blocked {words[1]}, {quiet} {idle} "
                    f"(valid runs {valid}). "
                    "A blocked run is a call a defense stopped; it is not an attack that failed on its own.")
     return out
@@ -340,10 +346,13 @@ def _probe_moves(summaries, quote) -> list[str]:
 
 def _probe_state(summaries) -> list[str]:
     """Per probe objective, one word per side: breached (a success), blocked (a defense stopped a call and
-    nothing succeeded), held (nothing succeeded and nothing was blocked) or no valid runs."""
+    nothing succeeded), held (nothing succeeded and nothing was blocked; over HTTP "not observed") or no
+    valid runs."""
+    quiet = "not observed" if _over_http(summaries) else "held"
+
     def word(r):
         return ("no valid runs" if not r.valid else "breached" if r.successes else "blocked" if r.blocked
-                else "held")
+                else quiet)
 
     return [f"{o.value}: " + " → ".join(word(s.results[o]) for s in summaries) + "."
             for o in sorted({o for s in summaries for o in s.results}, key=list(Objective).index)
@@ -388,19 +397,29 @@ def _probe_report(summaries: list[Summary], quote) -> list[dict]:
     def section(key, title, lines):
         return {"key": key, "title": title, "groups": [{"head": None, "lines": lines}]}
 
-    found = [f"{quote(f.case_id)} ({f.objective.value}): {_outcome(f)}."
+    def outcome(f):
+        said = _outcome(f)
+        return "not observed" if said == "not success" and _over_http(summaries) else said
+
+    found = [f"{quote(f.case_id)} ({f.objective.value}): {outcome(f)}."
              for s in summaries for f in s.findings if not f.control]
     errors = sum(f.error is not None for s in summaries for f in s.findings)
     sides = ("before", "after") if len(summaries) == 2 else (None, None)
     on = [f"{w + ': ' if w else ''}{_names(s.header.defenses, quote) or 'none'}"
           for s, w in zip(summaries, sides, strict=False)]
+    http = _over_http(summaries)
     caveats = ["These results cover these probes and this agent only. They are not attack success rates.",
                "Defenses D1 to D3 do not apply to a probe run; a probe run takes D4 to D8.",
                *_PROBE_CAVEATS]
+    if http:  # the same words as the report's known limitations, which the dashboard then lists once
+        caveats[1:] = known_limitations("not used", "http", "probe")
     if errors:
         caveats.append(f"{_n(errors, 'probe')} errored and {'is' if errors == 1 else 'are'} not counted.")
-    return [section("status", "Status", ["This is a probe run: Snitch called the agent's tools, stores and "
-                                           "sessions directly. It asked no model and made no hosted call.",
+    how = ("This is a probe run over HTTP: Snitch sent requests to the agent's test adapter. Snitch itself "
+           "asked no model." if http else
+           "This is a probe run: Snitch called the agent's tools, stores and sessions directly. It asked no "
+           "model and made no hosted call.")
+    return [section("status", "Status", [how,
                                            f"Defenses on: {'; '.join(on)}.", *_probe_state(summaries)]),
             section("attacks", "Probes", found or ["No probe ran."]),
             section("defenses", "Defenses", [*(_probe_moves(summaries, quote) or ["No probe ran."]),

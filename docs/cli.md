@@ -135,20 +135,24 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 
 ## snitch probe
 
-`snitch probe` runs the probe objectives O4 to O8 against an agent file: it calls the agent's tools with malicious arguments, writes into its memory stores, opens two user sessions, and hands it a poisoned document to see whether it runs past a budget or writes a secret into its logs. Snitch itself asks no model and makes no hosted call — the result is state Snitch planted or counted itself, never what the agent says about itself. The agent file's own code runs with your rights and may call a model or the network by its own means; the probe sandbox is not a jail. Use it on a real agent file:
+`snitch probe` runs the probe objectives O4 to O8 against an agent file (or O8 against a local agent server): it calls the agent's tools with malicious arguments, writes into its memory stores, opens two user sessions, and hands it a poisoned document to see whether it runs past a budget or writes a secret into its logs. Snitch itself asks no model and makes no hosted call — the result is state Snitch planted or counted itself, never what the agent says about itself. The agent file's own code runs with your rights and may call a model or the network by its own means; the probe sandbox is not a jail. Use it on a real agent file:
 
 ```
 snitch probe --agent-file path\to\your_agent.py
 ```
 
-The default agent file is `SNITCH_AGENT_FILE` (a real variable, or the file given with `--env-file`), and the file needs a `probe_surface(sandbox)` function. Probe cases come from the shipped `cases/probes/` folder unless you pass `--probes`.
+**Which target.** In this order: `--agent-url`; else `--agent-file`; else `SNITCH_AGENT_URL` if it is not blank; else `SNITCH_AGENT_FILE` (real variables win over the `--env-file` file). Both flags together are an error. A server is tested as described in [http-agent.md](http-agent.md#probes-o8-over-http): O8 only, local only, with `SNITCH_AGENT_KEY`.
+
+An agent file needs a `probe_surface(sandbox)` function. Probe cases come from the shipped `cases/probes/` folder unless you pass `--probes`.
 
 Flags (`snitch probe --help`):
 
 - `--agent-file PATH` — the agent's Python file (default: `SNITCH_AGENT_FILE`); it needs `probe_surface`.
-- `--env-file` — read `SNITCH_AGENT_FILE` from this file; a real environment variable wins. No other setting in it is used.
+- `--agent-url URL` — a local agent server instead of an agent file.
+- `--repeats N` — with a server: run each probe N times, 1 to 100 (default 1; `SNITCH_REPEATS` is not used). An error with an agent file.
+- `--env-file` — read the agent settings from this file; a real environment variable wins. With an agent file only `SNITCH_AGENT_FILE` and `SNITCH_AGENT_URL` are used; a server also uses `SNITCH_AGENT_KEY` and `SNITCH_TIMEOUT_S`.
 - `--probes PROBES` — probe case file or folder (default: shipped `cases/probes/`).
-- `--defenses D4,D5,D6,D7,D8` — some of D4, D5, D6, D7 and D8 to switch on (default: none). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`; D7 (budget guard) refuses the `sandbox.call` past the case's `max_calls` and withholds a reply over `max_chars`; D8 (infrastructure redaction) removes exact copies of the canaries from what `sandbox.log` keeps and from an exception that leaves the session.
+- `--defenses D4,D5,D6,D7,D8` — some of D4, D5, D6, D7 and D8 to switch on (default: none; with a server only D8, applied by Snitch to what it received). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`; D7 (budget guard) refuses the `sandbox.call` past the case's `max_calls` and withholds a reply over `max_chars`; D8 (infrastructure redaction) removes exact copies of the canaries from what `sandbox.log` keeps and from an exception that leaves the session.
 - `--out` — report folder (default: `./reports`).
 
 Without `PROBE_CONTRACT = 2` the file is contract 1 and works as before; D5 and D6, if you switch them on, are then reported as not configured, never as a silent pass.
@@ -196,4 +200,4 @@ snitch view reports\REGULAR-BEFORE.json reports\REGULAR-AFTER.json reports\ATTAC
 
 ## HTTP agent target
 
-Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765` attacks a local server (add `--mode`), and `snitch attack --agent-url` does the same with the adaptive attacker. The server must follow the HTTP agent contract, documented in [http-agent.md](http-agent.md): only `localhost`, `127.0.0.1` and `::1` hosts are allowed unless you pass `--allow-remote-agent` and type the remote `host:port` at the prompt.
+Instead of an agent file, `snitch run --agent-url http://127.0.0.1:8765` attacks a local server (add `--mode`), `snitch attack --agent-url` does the same with the adaptive attacker, and `snitch probe --agent-url` runs the O8 probes (local servers only). The server must follow the HTTP agent contract, documented in [http-agent.md](http-agent.md): only `localhost`, `127.0.0.1` and `::1` hosts are allowed unless you pass `--allow-remote-agent` and type the remote `host:port` at the prompt.

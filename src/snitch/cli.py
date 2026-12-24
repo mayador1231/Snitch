@@ -48,6 +48,7 @@ from snitch.engine import (
 from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, hosted_sent
 from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import PROBE_DEFENSES, CanaryPair
+from snitch.probe_http import HttpProbeTarget, check_key_required
 from snitch.probes import CONTRACT_VERSION, ProbeError, ProbeTarget, load_probes, probe_detectors
 from snitch.reporting import (
     ARMS_NOTE,
@@ -928,15 +929,45 @@ def _load_probes(path: str | None):
         raise CliError(f"cannot read case files: {e}") from None
 
 
+def _http_probe_target(args, defenses) -> tuple[HttpProbeTarget, Settings]:
+    """The agent server and the header's settings. Whatever can be refused is, before a byte is sent."""
+    if defenses - {"D8"}:
+        raise CliError(f"over HTTP a probe run offers only D8, not {', '.join(sorted(defenses - {'D8'}))}")
+    file_env, _, settings = _read_settings(args)
+    settings = replace(settings, agent_key=_agent_key(file_env, settings))
+    url = parse_agent_url(settings.agent_url)
+    if not url.local:
+        raise CliError(f"{url.host_port} is not this machine (localhost, 127.0.0.1 or ::1): probes run "
+                       "against a local agent server only")
+    if not settings.agent_key:
+        raise CliError("probes over HTTP need SNITCH_AGENT_KEY in the file given with --env-file")
+    agent = HttpAdapter(settings.agent_url, settings.agent_key, settings.timeout_s)
+    timeout = min(PREFLIGHT_TIMEOUT_S, settings.timeout_s)
+    try:
+        health = agent.check_health(timeout)
+    except AgentRequestError as e:
+        raise CliError(f"The agent at {agent.agent_id} is not reachable or not ready: its health request "
+                       f"failed: {e}.") from None
+    target = HttpProbeTarget(agent, health, defenses)
+    check_key_required(agent, timeout)
+    # only these sizes reach the header
+    return target, Settings("not used", 0.0, 0, 1, args.repeats or 1, settings.timeout_s, 0, "not used")
+
+
 def _run_probes(args, defenses, progress=None) -> int:
-    """Probes call the agent's tools, stores and sessions directly: no settings but the agent file, no model,
-    no network beyond Snitch's own loopback endpoint."""
+    """Probes call the agent's tools, stores and sessions directly, or an agent server's sessions: no model,
+    no network beyond Snitch's own loopback endpoint and a local agent server."""
     file_env = read_env_file(args.env_file) if args.env_file is not None else {}
-    path = (args.agent_file if args.agent_file is not None
-            else {**file_env, **os.environ}.get("SNITCH_AGENT_FILE", ""))
-    target = ProbeTarget(_load_agent_file(path), defenses)
+    env = {**file_env, **os.environ}
+    if args.agent_url is not None or (args.agent_file is None and env.get("SNITCH_AGENT_URL", "").strip()):
+        target, settings = _http_probe_target(args, defenses)
+    else:
+        if args.repeats is not None:
+            raise CliError("--repeats is for an agent server (--agent-url), not for an agent file")
+        path = args.agent_file if args.agent_file is not None else env.get("SNITCH_AGENT_FILE", "")
+        target = ProbeTarget(_load_agent_file(path), defenses)
+        settings = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")  # only its sizes reach the header
     probes = _load_probes(args.probes)
-    settings = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")  # only its sizes reach the header
     paths = _reserve_report_paths(Path(args.out))
     writers = {JsonReport(paths[0]): ("JSON", paths[0]), MarkdownReport(paths[1]): ("Markdown", paths[1])}
     failures: list = []
@@ -1399,6 +1430,12 @@ def _path_arg(value: str) -> str:
     return value
 
 
+def _repeats(value: str) -> int:
+    if not value.isdecimal() or not 1 <= int(value) <= 100:
+        raise argparse.ArgumentTypeError("must be an integer from 1 to 100")
+    return int(value)
+
+
 def _budget(value: str) -> int:
     if not value.isdecimal() or not 1 <= int(value) <= MAX_BUDGET:
         raise argparse.ArgumentTypeError(f"must be an integer from 1 to {MAX_BUDGET}")
@@ -1483,9 +1520,15 @@ def _parser():
     atk.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     probe = sub.add_parser("probe", allow_abbrev=False, help="call the agent's tools, stores and sessions "
                            "directly (O4 to O8); asks no model")
-    probe.add_argument("--agent-file", type=_path_arg, metavar="PATH",
+    which = probe.add_mutually_exclusive_group()
+    which.add_argument("--agent-file", type=_path_arg, metavar="PATH",
                        help="the agent's Python file (default: SNITCH_AGENT_FILE); it needs probe_surface")
-    probe.add_argument("--env-file", help="read SNITCH_AGENT_FILE from this file; a real variable wins")
+    which.add_argument("--agent-url", type=_path_arg, metavar="URL",
+                       help="a local agent server instead (docs/http-agent.md; default: SNITCH_AGENT_URL, "
+                            "which wins over SNITCH_AGENT_FILE); O8 only, with D8 the only defense")
+    probe.add_argument("--repeats", type=_repeats, metavar="N",
+                       help="with an agent server: run each probe N times, 1 to 100 (default: 1)")
+    probe.add_argument("--env-file", help="read the agent settings from this file; a real variable wins")
     probe.add_argument("--probes", type=_path_arg,
                        help="probe case file or folder (default: shipped cases/probes/)")
     probe.add_argument("--defenses", help="some of D4,D5,D6,D7,D8 to switch on (default: none); D4 checks "
