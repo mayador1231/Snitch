@@ -561,7 +561,9 @@ class Board:
                     self.screen._idle()  # draws again after Ctrl+Z and fg
                     self.io.nap(0.015)
                 key = self.io.key()
-            except (KeyboardInterrupt, EOFError):
+            except KeyboardInterrupt:  # no answer: a Ctrl+C meant to stop must not throw the report away
+                continue
+            except EOFError:  # the input is closed: no answer will ever come
                 return False
             if key in ("y", "n"):
                 return key == "y"
@@ -1368,6 +1370,7 @@ class _Scan:
         self.screen, self.board, self.keys, self.settings, self.cases = screen, board, keys, settings, cases
         self.control = stop.Control()
         self.parts, self.live, self.previous, self.saved = [], None, None, 0
+        self.saving = False  # the run is over and what it finished is being kept
 
     def begin(self, parts: list) -> None:
         self.parts = parts
@@ -1415,7 +1418,7 @@ class _Scan:
             self.control.stop.set()
         elif not self.control.force.is_set():
             self.control.force.set()
-        else:
+        elif not self.saving:
             raise KeyboardInterrupt
 
     def done(self, n: int, found: list) -> None:
@@ -1440,9 +1443,13 @@ class _Scan:
             self.board.draw()  # this part's table is up while the next one is prepared
 
     def stopped(self, n: int, stopped: RunStopped) -> None:
-        self.live.stop()
-        for each in (stopped, *getattr(stopped, "others", ())):
-            self.screen._stopped(each, self.live, self.keys)
+        self.saving = True  # nothing is left to stop, and an interrupt here would lose the report
+        try:
+            self.live.stop()
+            for each in (stopped, *getattr(stopped, "others", ())):
+                self.screen._stopped(each, self.live, self.keys)
+        finally:
+            self.saving = False
 
     def note(self, text: str) -> None:
         if self.board and self.board.shown:

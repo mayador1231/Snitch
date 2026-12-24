@@ -755,6 +755,50 @@ def test_a_second_ctrl_c_stops_waiting_in_a_menu_smoke_check(tmp_path, capsys):
     time.sleep(1.2)  # the abandoned call returns before the next test
 
 
+def asked(replies, naps=()):
+    """board.ask with these key() results; `naps` holds what each wait for a key raises first."""
+    waits, left = [False] * len(naps), list(naps)
+
+    def nap(_):
+        raise left.pop(0)
+    io = make_io(keys=replies, nap=nap, pending=lambda: not waits or waits.pop())[0]
+    screen = start_screen._Screen(io, GOOD_FETCH, None, None)
+    asking = start_screen.Board(io, screen, (), color=False, fancy=True, chip="c", chips=[], config=[],
+                                summary="s", hosted=False)
+    return asking.ask("save?")
+
+
+@pytest.mark.parametrize("reply,saved", [("y", True), ("n", False)])
+@pytest.mark.parametrize("replies,naps", [((KeyboardInterrupt, KeyboardInterrupt), ()),
+                                          ((), (KeyboardInterrupt, KeyboardInterrupt))],
+                         ids=["by-key", "while-waiting"])
+def test_ctrl_c_does_not_answer_the_save_question(replies, naps, reply, saved):
+    assert asked([*replies, reply], naps) is saved
+
+
+@pytest.mark.parametrize("replies,naps", [((EOFError,), ()), ((), (EOFError,))],
+                         ids=["by-key", "while-waiting"])
+def test_a_closed_input_still_answers_no_to_the_save_question(replies, naps):
+    assert asked([*replies, "y"], naps) is False
+
+
+@pytest.mark.parametrize("reply,saved", [("y", 1), ("n", 0)])
+def test_a_ctrl_c_as_the_save_question_appears_does_not_lose_the_report(tmp_path, capsys, monkeypatch,
+                                                                       reply, saved):
+    total = calls_in(capsys, tmp_path, QUICK_RUN)
+    chat, _ = interrupting(at=total, times=2)
+    real = start_screen.Board.ask
+
+    def ask(self, question):
+        signal.raise_signal(signal.SIGINT)  # before anything of the question is there
+        return real(self, question)
+    monkeypatch.setattr(start_screen.Board, "ask", ask)
+    _, out = menu_run(capsys, [*QUICK_RUN, reply, "enter", "q"], chat)
+    assert "save the partial report? (y/n)" in out
+    assert len(names(tmp_path)) == saved
+    time.sleep(1.2)  # the abandoned call returns before the next test
+
+
 # ---- text width ----
 def per_character(text):
     return sum(0 if unicodedata.category(c) in ("Mn", "Me") else

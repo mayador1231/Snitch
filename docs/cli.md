@@ -12,7 +12,7 @@ In a terminal that reads single keys, the start screen is one transcript that Sn
 - Drag with the left button to highlight text. Releasing only highlights; Ctrl+C then copies the highlighted text to the clipboard, clears the highlight and keeps Snitch open, and the last line of the window says how much was copied. Only what is on the screen is copied, so a masked key stays masked.
 - To select more than the window holds, rest the pointer on the top row or on the last line of the window and the view scrolls. The wheel works during a drag too.
 - While text is highlighted the view stands still; a run goes on behind it. Esc, any other key or a click clears the highlight; Esc and Enter do nothing else then, other keys also do their usual work.
-- With nothing highlighted, Ctrl+C stops a run or quits as usual. A highlight takes only one press.
+- With nothing highlighted, Ctrl+C stops a run or quits as usual. A highlight takes only one press. At the question "save the partial report?" Ctrl+C is ignored: answer y or n.
 - Shift and drag is still the terminal's own selection.
 - On Linux copying needs `wl-copy` (Wayland) or `xclip` (X11); macOS uses `pbcopy`.
 - On macOS and Linux, Ctrl+Z gives the terminal back and `fg` returns to Snitch. If Snitch was killed with `kill -9` and the terminal shows no typing, run `stty sane` or `reset`.
