@@ -2,6 +2,8 @@
 
 **Status:** written on 2026-12-07 on the branch `s7-encoded-leak-detector` (from main at 0.1.10). No live run, install or model belongs to this task. Owner-requested exception to Principle 2: the canary detector's verdict carries the leak form as a data item (a change to a data type in `models.py`). The engine code does not change and only passes the verdict on.
 
+**Later:** [Task 39](task-39.md) added the forms hex, ROT13 and reversed (format 21); this file stays as written.
+
 **Goal:** a canary leaked as spaced letters, spelled out in words, or Base64 counts as a leak. The report says which form each leak had.
 
 **Behavior contract**
