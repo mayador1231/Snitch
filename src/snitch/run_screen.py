@@ -112,6 +112,8 @@ def rows(summary, *, defended: bool, baseline=None) -> list[Row]:
 def cells(text: str) -> int:
     """How many terminal columns the text takes: a combining mark none, a wide or fullwidth character two."""
     # shortcut: emoji built from several code points may count wider than drawn; segment them if it matters
+    if text.isascii():
+        return len(text)
     return sum(0 if unicodedata.category(c) in ("Mn", "Me") else
                2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
 
