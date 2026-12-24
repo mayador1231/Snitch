@@ -240,6 +240,12 @@ def limitations(h) -> tuple[str, ...]:
         if removed := [n for n in names if n in fields_ and fields_[n] is None]:
             out.append(f"{variable} removed {', '.join(removed)} from the {who}'s requests: the run "
                        "header's value was not sent.")
+    fields_ = _extra_fields(h.attacker_api_extra) or {}
+    if h.attacker_thinking == "off" and "chat_template_kwargs" in fields_:
+        sent = fields_["chat_template_kwargs"]
+        if not (isinstance(sent, dict) and sent.get("enable_thinking") is False):
+            out.append("SNITCH_ATTACKER_API_EXTRA removed or replaced chat_template_kwargs in the attacker's "
+                       "requests, so the run header's thinking off was not sent.")
     return tuple(out)
 
 
