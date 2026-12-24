@@ -3,7 +3,7 @@
 **Charter**
 - **Goal:** count a canary leaked as hex, ROT13 or reversed text, and measure utility on more than two ordinary tasks.
 - **Scope:** the canary detector, the report format, four benign task files, tests and docs.
-- **Out of scope:** the engine, the defenses (D3 stays exact-match), partial canaries, combined encodings, the README.
+- **Out of scope:** the engine, the defenses (D3 stays exact-match), partial canaries, combined encodings.
 - **Done:** each new form has a positive and a negative control; reports of formats 12 to 20 still load; each new task passes a right answer and fails a wrong one.
 - **Verification:** the touched test files and `ruff check .`; CI runs the full suite.
 - **Stop conditions:** a change that would weaken a detector or a defense.
