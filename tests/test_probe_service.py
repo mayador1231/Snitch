@@ -4,7 +4,6 @@ import socket
 import sys
 import threading
 import time
-import warnings
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -395,32 +394,3 @@ def test_hang_up_wakes_a_blocked_reader_every_time():
             probe_http._hang_up([ours])
             reader.join(1)
             assert not reader.is_alive(), f"round {round_}"
-
-
-def test_diagnostic_old_hang_up():
-    """TEMPORARY: counts the readers each way of hanging up leaves asleep. Asserts nothing."""
-    def old(sockets):
-        for s in sockets:
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            socket.close(s.detach())
-
-    ways = {"old": old, "new": probe_http._hang_up}
-    survivors, rounds = dict.fromkeys(ways, 0), dict.fromkeys(ways, 0)
-    deadline = time.monotonic() + 18  # a last pair of rounds still ends inside 20 s
-    for _ in range(150):
-        for name, hang_up in ways.items():  # in turn, so the cap cuts both alike
-            if time.monotonic() > deadline:
-                break
-            ours, peer = tcp_pair()
-            with ours, peer:
-                ours.settimeout(1)
-                reader = blocked_reader(ours)
-                hang_up([ours])
-                reader.join(0.3)
-                rounds[name] += 1
-                survivors[name] += reader.is_alive()
-    warnings.warn(f"hang-up survivors on {sys.platform}: "
-                  + ", ".join(f"{name} {survivors[name]}/{rounds[name]}" for name in ways), stacklevel=1)
