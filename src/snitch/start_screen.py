@@ -898,6 +898,11 @@ def _hide(text: str, keys) -> str:
     return text
 
 
+def _holds_key(texts, keys) -> bool:
+    """Give it the values before quoting too: quoting changes a key that holds a quote."""
+    return any(key in text for key in keys for text in texts)
+
+
 # ---- what is sent where ----
 def _hosted_needs(values) -> tuple[str, ...]:
     """A server on this machine needs no key."""
@@ -2176,7 +2181,7 @@ class _Screen:
             argv = [*what,
                     *(["--env-file", plan.env_file] if plan.env_file else []), *more]
             command = _same_as(plan.overrides, argv)
-            if any(key in command for key in plan.keys):
+            if _holds_key((command, *argv, *plan.overrides.values()), plan.keys):
                 self._say("Not started: the command would contain the API key.")
                 return
             hosted = settings.provider == HOSTED
@@ -2325,7 +2330,7 @@ class _Screen:
     def _command(self, command: str, paths: list, keys) -> None:
         picked = [str(p) for p in paths]
         line = f"Same as: snitch {command} {' '.join(map(cli.quote, picked))}"
-        if any(key in line for key in keys):
+        if _holds_key((line, *picked), keys):
             self._say("Not started: the command would contain the API key.")
             return
         self._say(line)

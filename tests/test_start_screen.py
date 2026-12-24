@@ -1242,6 +1242,47 @@ def test_neither_key_may_appear_in_the_command(tmp_path, capsys, monkeypatch, wh
     assert "Not started" in r.out and which not in r.out and r.targets.made == []
 
 
+# quoting doubles or escapes a quote, so the finished command no longer holds such a key as written
+QUOTE_KEYS = ["not-a-key'x", "not-a-key\u2019x"]
+
+
+@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("key", QUOTE_KEYS, ids=["straight", "curly"])
+@pytest.mark.parametrize("named", [True, False], ids=["key", "control"])
+def test_a_key_with_a_quote_is_found_before_the_command_to_run_is_quoted(tmp_path, capsys, monkeypatch,
+                                                                        windows, key, named):
+    monkeypatch.setattr(cli, "WINDOWS", windows)
+    monkeypatch.setenv("SNITCH_API_KEY", key)
+    folder = tmp_path / (key if named else "plain")
+    folder.mkdir()
+    (folder / "a.py").write_bytes(TINY.read_bytes())
+    r = drive(capsys, "t", "2", (folder / "a.py").as_posix(), *QUICK, YES, "q")
+    if named:
+        assert "Not started: the command would contain the API key." in r.out
+        assert "not-a-key" not in r.out + r.err and r.targets.made == []
+    else:
+        assert "Same as:" in r.out and "plain" in r.out and len(r.targets.made) == 1
+
+
+@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("key", QUOTE_KEYS, ids=["straight", "curly"])
+@pytest.mark.parametrize("named", [True, False], ids=["key", "control"])
+def test_a_key_with_a_quote_is_found_in_the_paths_of_a_report_command(capsys, monkeypatch, windows, key,
+                                                                      named):
+    monkeypatch.setattr(cli, "WINDOWS", windows)
+    ran = []
+    monkeypatch.setattr(cli, "main", lambda argv, **kw: ran.append(argv))
+    screen = start_screen._Screen(make_io()[0], GOOD_FETCH, None, lambda s: None)
+    path = f"reports/{key if named else 'plain'}.json"
+    screen._command("view", [path], (key,))
+    out = capsys.readouterr().out
+    if named:
+        assert "Not started: the command would contain the API key." in out
+        assert "not-a-key" not in out and ran == []
+    else:
+        assert "Same as: snitch view" in out and ran == [["view", path]]
+
+
 def test_a_key_in_the_agent_path_is_hidden_in_the_confirmation(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("SNITCH_API_KEY", "window-key-zz")
     (tmp_path / "window-key-zz").mkdir()
