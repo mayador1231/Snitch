@@ -334,7 +334,8 @@ def test_the_loader_still_refuses_not_used_for_a_python_agent(tmp_path, capsys):
 
 
 # ---- the start screen's Target menu ----
-def test_the_target_menu_takes_an_http_agent_and_runs_it(tmp_path, capsys):
+def test_the_target_menu_takes_an_http_agent_and_runs_it(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "WINDOWS", True)
     dotenv(tmp_path, SNITCH_REPEATS="1", SNITCH_AGENT_KEY=KEY)
     with ref.serving(ref.vulnerable) as server:
         # Target > HTTP agent > its URL; Run > Injection scan > Before > demo cases > Yes; quit
@@ -404,7 +405,8 @@ def test_the_timeout_bounds_the_whole_exchange(head, chunk):
     assert time.monotonic() - start < 3
 
 
-def test_the_copied_command_keeps_an_agent_file_chosen_over_a_url(tmp_path, capsys):
+def test_the_copied_command_keeps_an_agent_file_chosen_over_a_url(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "WINDOWS", True)
     with ref.serving(ref.safe) as server:
         dotenv(tmp_path, SNITCH_AGENT_URL=server.url, SNITCH_AGENT_FILE=str(TINY), SNITCH_MODEL=MODEL,
                SNITCH_REPEATS="1")

@@ -130,7 +130,7 @@ These replace any bullet below that says otherwise. The layout above shows the s
 - Prints the normal help of `snitch` and of each command, then returns to the menu.
 
 **Equivalent command**
-- Pasted into Windows PowerShell it does the same, including paths with spaces, quotes or `$`. A session choice that differs from the file and environment is shown as `$env:` lines before the command, with a note that they stay set in that window. No line ever holds a key.
+- Pasted into Windows PowerShell it does the same, including paths with spaces, quotes or `$`. A session choice that differs from the file and environment is shown as `$env:` lines before the command, with a note that they stay set in that window. No line ever holds a key. On macOS and Linux the settings stand in front of the command on the same line, quoted for bash and zsh, and do not stay set.
 
 **Unchanged limits**
 - Standard library only, no new dependency. No network except the local Ollama model list, and the run itself after its confirmation. Nothing is installed or downloaded.

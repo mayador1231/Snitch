@@ -117,6 +117,8 @@ OTHER_SKIPS = [
      "pytest.mark.skipif(NODE is None, reason='needs Node 22 or later on PATH')"),
     ("test_probe_d4.py", "test_a_symlink_inside_the_folder_that_points_outside_is_refused",
      "pytest.skip('this system does not allow creating a symlink')"),
+    ("test_start_screen.py", "test_the_printed_line_survives_bash_and_zsh",
+     "pytest.mark.skipif(os.name == 'nt', reason='bash and zsh')"),
     ("test_start_screen.py", "test_the_quoting_survives_windows_powershell",
      "pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell')"),
     ("test_transcript.py", "test_the_windows_clipboard_gets_the_text_whole",

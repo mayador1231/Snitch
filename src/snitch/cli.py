@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sys
 import threading
 import time
@@ -1252,8 +1253,16 @@ def scan_attacker(values: dict, settings: Settings, workers) -> Settings:
                        "or a local one: SNITCH_ATTACKER_PROVIDER=ollama") from None
 
 
+WINDOWS = os.name == "nt"  # the shell that printed commands are for: PowerShell, else bash or zsh
+
+
 def quote(arg: str) -> str:
-    """One argument as PowerShell reads it; it treats the curly quotes as quotes too."""
+    """One argument as this system's usual shell reads it."""
+    if not WINDOWS:
+        quoted = shlex.quote(arg)
+        # zsh expands a word that starts with "=", which shlex leaves bare
+        return f"'{arg}'" if quoted == arg and arg.startswith("=") else quoted
+    # PowerShell treats the curly quotes as quotes too
     if re.fullmatch(r"[A-Za-z0-9_.:\\/=-]+", arg):
         return arg
     return "'" + re.sub("(['‘’‚‛])", r"\1\1", arg) + "'"

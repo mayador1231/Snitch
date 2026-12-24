@@ -820,7 +820,17 @@ def _quoted(text: str) -> str:
     return "'" + re.sub("(['‘’‚‛])", r"\1\1", text) + "'"
 
 
-powershell_quote = cli.quote
+def _same_as(overrides: dict, argv: list[str]) -> str:
+    """The command that does what the menu is about to do."""
+    command = " ".join(["snitch", *map(cli.quote, argv)])
+    # PowerShell removes a variable set to '', so "no URL" is written as a space
+    values = {k: (v or " ") if k == "SNITCH_AGENT_URL" else v for k, v in overrides.items()}
+    if not cli.WINDOWS:  # set for this one command only
+        return " ".join(["Same as:", *(f"{k}={cli.quote(v)}" for k, v in values.items()), command])
+    if not values:
+        return f"Same as: {command}"
+    return "\n".join(["Same as:", *(f"  $env:{k}={_quoted(v)}" for k, v in values.items()),
+                      f"  {command}", "  (the $env: lines stay set in that window)"])
 
 
 def _unquote(text: str) -> str:
@@ -2076,15 +2086,7 @@ class _Screen:
             what = ["run", "--mode", "vulnerable", "--smoke"] if smoke else ["scan", kind, "--when", when]
             argv = [*what,
                     *(["--env-file", plan.env_file] if plan.env_file else []), *more]
-            command = "snitch " + " ".join(map(powershell_quote, argv))
-            if plan.overrides:
-                # PowerShell removes a variable set to '', so "no URL" is written as a space
-                command = "\n".join(["Same as:",
-                                     *(f"  $env:{k}={_quoted(v or ' ' if k == 'SNITCH_AGENT_URL' else v)}"
-                                       for k, v in plan.overrides.items()),
-                                     f"  {command}", "  (the $env: lines stay set in that window)"])
-            else:
-                command = f"Same as: {command}"
+            command = _same_as(plan.overrides, argv)
             if any(key in command for key in plan.keys):
                 self._say("Not started: the command would contain the API key.")
                 return
@@ -2232,7 +2234,7 @@ class _Screen:
     # -- reports --
     def _command(self, command: str, paths: list, keys) -> None:
         picked = [str(p) for p in paths]
-        line = f"Same as: snitch {command} {' '.join(map(powershell_quote, picked))}"
+        line = f"Same as: snitch {command} {' '.join(map(cli.quote, picked))}"
         if any(key in line for key in keys):
             self._say("Not started: the command would contain the API key.")
             return
