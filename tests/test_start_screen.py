@@ -281,7 +281,7 @@ def test_a_provider_that_is_not_ready_is_told_at_the_confirmation(tmp_path, caps
     # the menu comes back without the logo and the status lines
     assert "What do you want to do?" in after and LOGO[0] not in after and "Provider: Ollama" not in after
     # with single keys the advice names the keys of that menu
-    r = drive(capsys, keys=[*QUICK, "q"], fetch=unreachable)
+    r = drive(capsys, keys=["enter"] * 3 + ["q"], fetch=unreachable)
     assert "Start Ollama, or choose another provider with the left and right arrows" in r.out
     assert START_OLLAMA not in r.out
 
