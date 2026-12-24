@@ -494,8 +494,8 @@ def test_a_path_with_a_space_leaks_no_half_of_itself(path):
         assert ("kept" in shown) is ("kept" in said)  # a closing quote ends the path
 
 
-@pytest.mark.parametrize("root", ["/private/var/folders/ab/T", "/Volumes/My Disk", "/media/u", "/run/user/1000",
-                                  "/workspace/u", "/data/u"])
+@pytest.mark.parametrize("root", ["/private/var/folders/ab/T", "/Volumes/My Disk", "/media/u",
+                                  "/run/user/1000", "/workspace/u", "/data/u"])
 def test_macos_and_more_linux_paths_disappear(root):
     shown = dashboard._clean(f"cannot open '{root}/x.py', kept")
     assert shown == "cannot open '[path]', kept"
