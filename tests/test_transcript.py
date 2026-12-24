@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import snitch
 from snitch import cli, start_screen
 from tests.test_cli import GOOD_FETCH, Targets, clean_env  # noqa: F401
 from tests.test_start_screen import Clock, Script, dotenv, drive, hosted, hosted_values, make_io  # noqa: F401
@@ -590,11 +591,33 @@ def test_a_press_queued_before_the_frame_was_read_is_ignored():
     assert screen.mark and copied == []
 
 
-def test_a_clipboard_that_cannot_be_written_is_said_in_one_line(capsys):
+def test_a_clipboard_that_cannot_be_written_is_said_in_one_line(monkeypatch, capsys):
+    if sys.platform == "linux":  # CI has no clipboard tool: say one was found, so every system says the same
+        from snitch import posix_terminal
+        monkeypatch.setattr(posix_terminal, "clipboard_command", lambda: ["xclip"])
     r, _ = session(capsys, [*select((1, 1), (5, 1)), KeyboardInterrupt, "down", "q"], pending=calm(),
                    copy=lambda text: False)
     assert "Could not copy: the clipboard is not available" in r.out and r.code == 0
     assert "Traceback" not in r.out + r.err and "› 2" in "\n".join(screens(r.out)[-1])
+
+
+SHORT = "Could not copy: the clipboard is not available"
+
+
+@pytest.mark.parametrize("platform, tool, said", [
+    ("linux", None, "Could not copy: clipboard not available (Linux needs xclip or wl-clipboard)"),
+    ("linux", ["xclip"], SHORT),  # a tool that was found and failed
+    ("darwin", None, SHORT),
+    ("win32", None, SHORT),
+])
+def test_only_linux_without_a_clipboard_tool_names_one(monkeypatch, platform, tool, said):
+    screen, _, _ = selecting(NUMBERED, copy=lambda text: False)
+    feed_after_idle(screen, *select((1, 1), (5, 1)))
+    fake = types.SimpleNamespace(clipboard_command=lambda: tool)
+    monkeypatch.setattr(snitch, "posix_terminal", fake, raising=False)
+    monkeypatch.setattr(sys, "platform", platform)
+    screen._copy()
+    assert screen.copied == said and len(said) <= 79  # an 80-column row is cut at 79
 
 
 def everything(screen):
