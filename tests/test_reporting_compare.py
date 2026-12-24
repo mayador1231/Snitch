@@ -303,6 +303,19 @@ def test_a_tampered_extra_does_not_load(tmp_path, field, value):
         load_summary(path)
 
 
+@pytest.mark.parametrize("value, noted", [
+    ("null", True), ('{"a":1}', True), ('{"enable_thinking":true}', True), ("1", True),
+    ('{"enable_thinking":false,"a":1}', False),
+])
+def test_the_report_says_when_the_header_thinking_off_was_not_sent(value, noted):
+    extra = f'{{"chat_template_kwargs":{value}}}'
+    note = "so the run header's thinking off was not sent"
+    off = header(attacker_thinking="off", attacker_api_extra=extra)
+    assert (note in " ".join(limitations(off))) is noted
+    assert note not in " ".join(limitations(header(attacker_api_extra=extra)))  # nothing was claimed
+    assert note not in " ".join(limitations(header(attacker_thinking="off")))
+
+
 def test_the_report_says_which_header_values_were_not_sent(tmp_path):
     h = header(api_extra='{"seed":null,"temperature":null}', attacker_api_extra='{"max_tokens":null}')
     text = " ".join(limitations(h))
