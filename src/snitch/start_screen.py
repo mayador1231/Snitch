@@ -6,6 +6,7 @@ import io as streams
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import sys
@@ -834,7 +835,15 @@ def _same_as(overrides: dict, argv: list[str]) -> str:
 
 
 def _unquote(text: str) -> str:
+    """A pasted path without the quotes, or off Windows the backslashes, that a terminal added."""
     text = text.strip()
+    if not cli.WINDOWS:
+        try:
+            words = shlex.split(text)
+        except ValueError:  # a lone quote is part of the name
+            words = []
+        if len(words) == 1:
+            return words[0]
     return text[1:-1] if len(text) >= 2 and text[0] == text[-1] == '"' else text
 
 

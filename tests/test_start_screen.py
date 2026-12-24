@@ -924,6 +924,23 @@ def test_the_menu_prints_the_command_for_the_systems_shell(capsys, monkeypatch, 
         assert "$env:" not in r.out and "stay set" not in r.out
 
 
+# ---- pasted paths ----
+@pytest.mark.parametrize("typed,path", [
+    ("'/a b/x.py'", "/a b/x.py"), ("/a\\ b/x.py", "/a b/x.py"), ('"/a b/x.py"', "/a b/x.py"),
+    ("/a b/x.py", "/a b/x.py"), ("/o'brien/x.py", "/o'brien/x.py"),
+    ("http://127.0.0.1:8765", "http://127.0.0.1:8765"), ("  ", "")])
+def test_a_pasted_path_loses_what_the_terminal_added(monkeypatch, typed, path):
+    monkeypatch.setattr(cli, "WINDOWS", False)
+    assert start_screen._unquote(typed) == path
+
+
+@pytest.mark.parametrize("typed,path", [('"C:\\a b\\x.py"', "C:\\a b\\x.py"), ("C:\\a\\b.py", "C:\\a\\b.py"),
+                                        ("'C:\\a.py'", "'C:\\a.py'")])
+def test_on_windows_only_double_quotes_are_removed(monkeypatch, typed, path):
+    monkeypatch.setattr(cli, "WINDOWS", True)
+    assert start_screen._unquote(typed) == path
+
+
 # ---- secrets, errors and untrusted text ----
 @pytest.mark.parametrize("how", ["hosted", "rejected setting", "url password", "fetch error",
                                  "base url path"])
