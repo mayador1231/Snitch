@@ -1283,6 +1283,22 @@ def test_a_key_with_a_quote_is_found_in_the_paths_of_a_report_command(capsys, mo
         assert "Same as: snitch view" in out and ran == [["view", path]]
 
 
+def test_the_mouse_and_the_screen_count_as_on_until_their_bytes_are_out():
+    # a signal in between then still writes the codes: what waits in a buffer dies with the process
+    screen = start_screen._Screen(make_io(keys=[])[0], GOOD_FETCH, None, lambda s: None)
+    on = []
+
+    class Out(io.StringIO):
+        def flush(self):
+            on.append((screen.restore is not None, screen.entered))
+    screen.out, screen.entered, screen.restore = Out(), True, lambda: None
+    screen.close()
+    screen.close()  # a second close writes nothing
+    assert on == [(True, True), (False, True)]
+    assert (screen.restore, screen.entered) == (None, False)
+    assert screen.out.getvalue() == start_screen.MOUSE_OFF + start_screen.LEAVE_ALT
+
+
 def test_a_key_in_the_agent_path_is_hidden_in_the_confirmation(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("SNITCH_API_KEY", "window-key-zz")
     (tmp_path / "window-key-zz").mkdir()

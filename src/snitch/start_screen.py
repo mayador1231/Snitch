@@ -1778,11 +1778,12 @@ class _Screen:
                 self.out.write(MOUSE_ON)
                 self.out.flush()
         elif not on and self.restore:
-            restore, self.restore = self.restore, None
+            restore = self.restore
             try:
                 self.out.write(MOUSE_OFF)
                 self.out.flush()
             finally:
+                self.restore = None  # only now: a signal before the flush still turns the mouse off
                 restore()
 
     def _draw(self, body: list[tuple], head: bool = True, *, top=(), text=(), must: bool = False) -> None:
@@ -1831,9 +1832,11 @@ class _Screen:
             try:
                 self._mouse(False)
             finally:
-                self.entered = False
-                self.out.write(LEAVE_ALT)
-                self.out.flush()
+                try:
+                    self.out.write(LEAVE_ALT)
+                    self.out.flush()
+                finally:
+                    self.entered = False
 
     def _lines(self, text: str, keys=()) -> list[str]:
         return _hide("\n".join(printable(x) for x in text.split("\n")), keys).split("\n")
