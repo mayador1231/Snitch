@@ -494,6 +494,23 @@ def test_a_path_with_a_space_leaks_no_half_of_itself(path):
         assert ("kept" in shown) is ("kept" in said)  # a closing quote ends the path
 
 
+@pytest.mark.parametrize("root", ["/private/var/folders/ab/T", "/Volumes/My Disk", "/media/u",
+                                  "/run/user/1000", "/workspace/u", "/data/u"])
+def test_macos_and_more_linux_paths_disappear(root):
+    shown = dashboard._clean(f"cannot open '{root}/x.py', kept")
+    assert shown == "cannot open '[path]', kept"
+
+
+def test_the_systems_own_temporary_path_disappears(tmp_path):
+    assert dashboard._clean(f"cannot open '{tmp_path.resolve() / 'x.py'}'") == "cannot open '[path]'"
+
+
+@pytest.mark.parametrize("text", ["http://127.0.0.1:8765/run/a", "https://h.example/data/x", "read/media/x",
+                                  "the /data endpoint"])
+def test_addresses_and_bare_words_are_not_paths(text):
+    assert dashboard._clean(text) == text
+
+
 def test_limits_are_short_and_every_other_one_is_kept_in_the_full_list():
     hosted = {"requests_sent": 3, "request_cap": 9, "cap_reached": False}
     regular = replace(summary(provider="openai-compatible"), hosted=hosted)

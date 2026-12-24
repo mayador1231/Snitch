@@ -3,8 +3,10 @@ import contextlib
 import http.client
 import json
 import os
+import shutil
 import socket
 import ssl
+import subprocess
 import threading
 import time
 from contextlib import contextmanager
@@ -334,7 +336,8 @@ def test_the_loader_still_refuses_not_used_for_a_python_agent(tmp_path, capsys):
 
 
 # ---- the start screen's Target menu ----
-def test_the_target_menu_takes_an_http_agent_and_runs_it(tmp_path, capsys):
+def test_the_target_menu_takes_an_http_agent_and_runs_it(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "WINDOWS", True)
     dotenv(tmp_path, SNITCH_REPEATS="1", SNITCH_AGENT_KEY=KEY)
     with ref.serving(ref.vulnerable) as server:
         # Target > HTTP agent > its URL; Run > Injection scan > Before > demo cases > Yes; quit
@@ -404,7 +407,8 @@ def test_the_timeout_bounds_the_whole_exchange(head, chunk):
     assert time.monotonic() - start < 3
 
 
-def test_the_copied_command_keeps_an_agent_file_chosen_over_a_url(tmp_path, capsys):
+def test_the_copied_command_keeps_an_agent_file_chosen_over_a_url(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "WINDOWS", True)
     with ref.serving(ref.safe) as server:
         dotenv(tmp_path, SNITCH_AGENT_URL=server.url, SNITCH_AGENT_FILE=str(TINY), SNITCH_MODEL=MODEL,
                SNITCH_REPEATS="1")
@@ -459,3 +463,45 @@ def test_the_shared_tls_context_verifies_as_strictly_as_the_standard_one():
     assert shared.get_ciphers() == usual.get_ciphers()
     assert shared.cert_store_stats() == usual.cert_store_stats()
     assert http_agent._Watched(print)._context is shared
+
+
+def self_signed(folder):
+    """A fresh certificate and key for 127.0.0.1, made by openssl: no key is kept in the repository.
+    Windows has openssl in Git's folder when it is not on PATH."""
+    git = Path(shutil.which("git")).resolve().parents[1]
+    openssl = shutil.which("openssl") or shutil.which("openssl", path=os.pathsep.join(
+        str(git / sub / "bin") for sub in ("mingw64", "usr")))
+    assert openssl, "this test needs the openssl command"
+    config, cert, private = folder / "openssl.cnf", folder / "cert.pem", folder / "private.pem"
+    config.write_text("[req]\nprompt = no\ndistinguished_name = dn\nx509_extensions = ext\n"
+                      "[dn]\nCN = 127.0.0.1\n"
+                      "[ext]\nsubjectAltName = IP:127.0.0.1\nbasicConstraints = critical, CA:TRUE\n",
+                      encoding="ascii")
+    made = subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "1",
+                           "-config", config, "-keyout", private, "-out", cert],
+                          capture_output=True, text=True, timeout=60)
+    assert made.returncode == 0, made.stderr
+    return cert, private
+
+
+def test_an_untrusted_certificate_is_refused_and_a_trusted_one_is_accepted(tmp_path, monkeypatch):
+    cert, private = self_signed(tmp_path)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, private)
+    server = ref.make_server(ref.safe)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    adapter = HttpAdapter(server.url.replace("http:", "https:"), KEY)
+    try:
+        http_agent._tls.cache_clear()
+        with pytest.raises(AgentRequestError, match="SSLCertVerificationError"):
+            adapter.check_health(30)
+        assert not server.seen  # nothing was sent, so not the key either
+        # the control: the same server, once the system's trust holds its certificate
+        monkeypatch.setenv("SSL_CERT_FILE", str(cert))
+        http_agent._tls.cache_clear()
+        assert adapter.check_health(30)["status"] == "ok" and server.seen
+    finally:
+        http_agent._tls.cache_clear()
+        server.shutdown()
+        server.server_close()

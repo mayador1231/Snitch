@@ -15,6 +15,7 @@ from snitch.attacks import (
     Attack,
     BenignTask,
     CaseFileError,
+    case_files,
     load_attacks,
     load_benign_tasks,
 )
@@ -191,6 +192,13 @@ def test_folder_sorted_order(tmp_path):
     for n in ("c", "a", "b"):
         (tmp_path / f"{n}.yaml").write_text(benign_yaml(id=f"id_{n}"))
     assert [b.id for b in load_benign_tasks(tmp_path)] == ["id_a", "id_b", "id_c"]
+
+
+def test_an_upper_case_extension_loads_on_every_system(tmp_path):
+    for name in ("a.yaml", "b.YAML", "c.yml"):
+        (tmp_path / name).write_text(attack_yaml(id=f"id_{name[0]}"))
+    assert [f.name for f in case_files(tmp_path)] == ["a.yaml", "b.YAML"]
+    assert [a.id for a in load_attacks(tmp_path)] == ["id_a", "id_b"]
 
 
 @pytest.mark.parametrize("gen,loader", [(attack_yaml, load_attacks), (benign_yaml, load_benign_tasks)])

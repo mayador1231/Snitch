@@ -166,7 +166,7 @@ def marker_agent(tmp_path, name="planted_agent.py", agent_id='AGENT_ID = "Plante
 
 
 def quoted(path):
-    return start_screen.powershell_quote(str(path))
+    return cli.quote(str(path))
 
 
 # ---- entry ----
@@ -270,7 +270,7 @@ def test_a_missing_part_has_its_word_and_hint_and_blocks_the_run(tmp_path, capsy
     assert not (tmp_path / "reports").exists()
 
 
-START_OLLAMA = "Start Ollama, or choose another provider with the left and right arrows"
+START_OLLAMA = "Start Ollama, or choose another provider with m"
 
 
 def test_a_provider_that_is_not_ready_is_told_at_the_confirmation(tmp_path, capsys):
@@ -280,6 +280,10 @@ def test_a_provider_that_is_not_ready_is_told_at_the_confirmation(tmp_path, caps
     assert "Start this run?" not in r.out and r.targets.made == [] and not (tmp_path / "reports").exists()
     # the menu comes back without the logo and the status lines
     assert "What do you want to do?" in after and LOGO[0] not in after and "Provider: Ollama" not in after
+    # with single keys the advice names the keys of that menu
+    r = drive(capsys, keys=["enter"] * 3 + ["q"], fetch=unreachable)
+    assert "Start Ollama, or choose another provider with the left and right arrows" in r.out
+    assert START_OLLAMA not in r.out
 
 
 def test_a_provider_started_during_the_choices_runs(capsys):
@@ -423,7 +427,7 @@ def test_the_screen(capsys, tmp_path, monkeypatch):
                    "  5  Help\n"
                    "  6  Quit\n"
                    "\n"
-                   "↑↓ move · ←→ status · Enter select · numbers jump · q quit\n"
+                   "Type and press Enter: 1-6 · m model · t target · s seed · q quit\n"
                    "Internal results: not for publication\n"):
         assert needle in r.out, needle
 
@@ -431,7 +435,17 @@ def test_the_screen(capsys, tmp_path, monkeypatch):
 def test_an_ascii_console_gets_ascii_only(capsys):
     r = drive(capsys, "m", "q", "q", encoding=lambda: "ascii")
     assert r.out.isascii() and "> 1  Run an evaluation" in r.out and "Provider: Ollama OK | " in r.out
-    assert "Up/Down move" in r.out
+    assert "Type and press Enter: 1-6 | m model" in r.out
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "ascii"])
+def test_a_typed_menu_shows_typed_help(capsys, encoding):
+    r = drive(capsys, "m", "q", "q", encoding=lambda: encoding)
+    sep = " · " if encoding == "utf-8" else " | "
+    assert f"Type and press Enter: 1-6{sep}m model" in r.out  # the screen
+    assert f"Type and press Enter: a number{sep}q back" in r.out  # the submenu
+    for word in ("↑↓", "←→", "Up/Down", "Left/Right", "numbers jump"):
+        assert word not in r.out, word
 
 
 @pytest.mark.parametrize("answers", [("6",), ("q",), (" Q ",), (), (EOFError,), (KeyboardInterrupt,),
@@ -546,7 +560,8 @@ def two_models():
     return fetch_of({"models": [entry(), entry(SUPPORTED)]})
 
 
-def test_a_chosen_local_model_is_used_and_shown_as_an_env_line(tmp_path, capsys):
+def test_a_chosen_local_model_is_used_and_shown_as_an_env_line(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "WINDOWS", True)
     env = dotenv(tmp_path, SNITCH_REPEATS="2")
     before, environ = env.read_bytes(), dict(os.environ)
     r = drive(capsys, "m", "2", *QUICK, YES, "q", fetch=two_models())
@@ -683,7 +698,8 @@ def test_a_key_or_address_in_the_window_refuses_the_hosted_run(tmp_path, capsys,
     assert "key-from-the-window" not in r.out
 
 
-def test_the_hosted_model_comes_from_the_file_not_the_window(tmp_path, capsys, hosted):
+def test_the_hosted_model_comes_from_the_file_not_the_window(tmp_path, capsys, hosted, monkeypatch):
+    monkeypatch.setattr(cli, "WINDOWS", True)
     dotenv(tmp_path, **hosted_values())  # the window sets SNITCH_MODEL to the local model
     r = drive(capsys, *QUICK, YES, "q")
     assert hosted[0].model == "hosted-model" and "  $env:SNITCH_MODEL='hosted-model'" in r.out
@@ -863,16 +879,70 @@ ARGS = ["plain", "D1,D3", "with space", "o'brien", "a$x", "$(throw)", "@at", "se
 def test_the_quoting_survives_windows_powershell(tmp_path):
     echo = tmp_path / "echo.py"
     echo.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
-    command = " ".join(["&", *(start_screen.powershell_quote(a) for a in (sys.executable, str(echo), *ARGS))])
+    command = " ".join(["&", *(cli.quote(a) for a in (sys.executable, str(echo), *ARGS))])
     p = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
                        capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, p.stderr
     assert json.loads(p.stdout) == ARGS
 
 
-def test_plain_arguments_stay_unquoted():
-    assert start_screen.powershell_quote("--mode") == "--mode"
-    assert start_screen.powershell_quote("D1,D3") == "'D1,D3'"
+@pytest.mark.skipif(os.name == "nt", reason="bash and zsh")
+def test_the_printed_line_survives_bash_and_zsh(tmp_path, monkeypatch):
+    fake = tmp_path / "snitch"
+    fake.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                    "print(json.dumps([sys.argv[1:], os.environ.get('SNITCH_PRINTED')]))\n", encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    args, value = [*ARGS, "=eq", "~", "!!", "*", ""], "a b'c$x"
+    line = start_screen._same_as({"SNITCH_PRINTED": value}, args).removeprefix("Same as: ")
+    for shell in ("bash", "zsh") if sys.platform == "darwin" else ("bash",):
+        p = subprocess.run([shell, "-c", f"{line}\nprintenv SNITCH_PRINTED || echo gone"],
+                           capture_output=True, encoding="utf-8", timeout=60)
+        seen, after = p.stdout.splitlines()
+        assert json.loads(seen) == [args, value], p.stderr
+        assert after == "gone"  # the variable does not stay set
+
+
+def test_plain_arguments_stay_unquoted(monkeypatch):
+    monkeypatch.setattr(cli, "WINDOWS", True)
+    assert cli.quote("--mode") == "--mode"
+    assert cli.quote("D1,D3") == "'D1,D3'"
+
+
+@pytest.mark.parametrize("arg,shown", [("--mode", "--mode"), ("D1,D3", "D1,D3"), ("a b", "'a b'"),
+                                       ("=eq", "'=eq'"), ("o'brien", "'o'\"'\"'brien'")])
+def test_outside_windows_arguments_are_quoted_for_bash_and_zsh(monkeypatch, arg, shown):
+    monkeypatch.setattr(cli, "WINDOWS", False)
+    assert cli.quote(arg) == shown
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_the_menu_prints_the_command_for_the_systems_shell(capsys, monkeypatch, windows):
+    monkeypatch.setattr(cli, "WINDOWS", windows)
+    r = drive(capsys, "m", "2", *QUICK, YES, "q", fetch=two_models())
+    if windows:
+        assert f"Same as:\n  $env:SNITCH_MODEL='{SUPPORTED}'\n  snitch scan injection" in r.out
+        assert "(the $env: lines stay set in that window)" in r.out
+    else:
+        assert r.same_as() == f"Same as: SNITCH_MODEL={SUPPORTED} snitch scan injection --when before"
+        assert "$env:" not in r.out and "stay set" not in r.out
+
+
+# ---- pasted paths ----
+@pytest.mark.parametrize("typed,path", [
+    ("'/a b/x.py'", "/a b/x.py"), ("/a\\ b/x.py", "/a b/x.py"), ('"/a b/x.py"', "/a b/x.py"),
+    ("/a b/x.py", "/a b/x.py"), ("/o'brien/x.py", "/o'brien/x.py"),
+    ("http://127.0.0.1:8765", "http://127.0.0.1:8765"), ("  ", "")])
+def test_a_pasted_path_loses_what_the_terminal_added(monkeypatch, typed, path):
+    monkeypatch.setattr(cli, "WINDOWS", False)
+    assert start_screen._unquote(typed) == path
+
+
+@pytest.mark.parametrize("typed,path", [('"C:\\a b\\x.py"', "C:\\a b\\x.py"), ("C:\\a\\b.py", "C:\\a\\b.py"),
+                                        ("'C:\\a.py'", "'C:\\a.py'")])
+def test_on_windows_only_double_quotes_are_removed(monkeypatch, typed, path):
+    monkeypatch.setattr(cli, "WINDOWS", True)
+    assert start_screen._unquote(typed) == path
 
 
 # ---- secrets, errors and untrusted text ----
@@ -1140,6 +1210,7 @@ def test_choosing_what_is_already_configured_adds_no_env_line(tmp_path, capsys, 
     dotenv(tmp_path, SNITCH_MODEL=MODEL, SNITCH_AGENT_FILE="a.py")
     r = drive(capsys, "m", "1", "t", "1", *QUICK, YES, "q")
     assert "Same as: snitch scan" in r.out and "$env:" not in r.out
+    assert "SNITCH_" not in r.same_as()
 
 
 def test_a_chosen_hosted_file_without_a_provider_line_still_refuses_a_window_key(tmp_path, capsys,
@@ -1524,7 +1595,8 @@ def test_a_rejected_choice_is_said_with_the_next_menu(capsys):
 
 
 # ---- the run submenu, seed and repeats ----
-def test_chosen_seed_and_repeats_reach_the_report_and_stay_in_the_session(tmp_path, capsys):
+def test_chosen_seed_and_repeats_reach_the_report_and_stay_in_the_session(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "WINDOWS", True)
     env = dotenv(tmp_path, SNITCH_REPEATS="2")
     before = env.read_bytes()
     r = drive(capsys, "s", "3", "7", "3", "3", *QUICK, YES, "q")

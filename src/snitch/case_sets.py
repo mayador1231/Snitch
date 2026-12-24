@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-from snitch.attacks import CaseFileError, _check_keys
+from snitch.attacks import CaseFileError, _check_keys, case_files
 
 SETS_FILE = "sets.yaml"
 BUILT_IN = "built-in"  # the cases shipped in the package; always available
@@ -14,7 +14,7 @@ BUILT_IN_FOLDERS = ("attacks", "attacks-o2", "attacks-techniques", "attacks/enco
 
 
 def _has_cases(folder: Path) -> bool:
-    return folder.is_dir() and any(folder.glob("*.yaml"))
+    return folder.is_dir() and any(case_files(folder))
 
 
 def _named_sets(root: Path) -> dict[str, list[Path]]:

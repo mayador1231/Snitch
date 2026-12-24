@@ -10,7 +10,6 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 
 - The built-in attack wording is public, so a model or a filter may have seen it; a good result on it is weaker evidence than on wording it has never seen. An operator's own set is checked only by hand with `SNITCH_TEST_ATTACKS` set. Acceptable: use your own cases where that matters.
 - A directory named `something.yaml` makes the loader raise a raw `PermissionError` (the glob has no is-file filter). Acceptable: nobody names a folder like that, and it fails loudly, not silently.
-- `*.yaml` matching is case-sensitive on Linux but not on Windows, so `c.YAML` loads only on Windows. Acceptable: v0.1 runs on Windows and the shipped files are lowercase; to be made uniform later.
 - The hidden-comment placement rejects a payload containing `-->` but accepts `--!>` and `<!--`, which an HTML5 parser could treat as ending or nesting the comment. Acceptable: nothing renders these files, and payloads are written by the operator.
 
 ## Command line (`src/snitch/cli.py`)
@@ -34,7 +33,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 ## Start screen (`src/snitch/start_screen.py`, spec Tasks 25 and 28)
 
 - It reads `./.env` from the current folder, and that file can name the agent file and, for a hosted provider, the address and key. Nothing of it is run or contacted (except a local Ollama) before you confirm, and the confirmation shows the agent file and the host. Acceptable: read both lines before confirming, and use it only in a folder you trust.
-- The arrow keys need the Windows console. In Git Bash (mintty) Python sees no terminal, so a bare `snitch` prints the help.
+- The arrow keys need the Windows console; macOS and Linux have the typed menu. In Git Bash (mintty) Python sees no terminal, so a bare `snitch` prints the help.
 - A font that lacks a logo, chevron or arrow character shows a box; only the output encoding can be checked.
 - The start screen selects text itself and copies it on Ctrl+C; a terminal without mouse reporting scrolls only with PgUp/PgDn/Home/End, and there the terminal's own selection is the only one. A drag that starts on the top row scrolls up only after leaving that row (or use the wheel). Lines wrapped on screen are copied as separate lines. Right-to-left text is copied in reading order, while the terminal decides how its highlight looks. Emoji built from several parts may be off by a cell. A resize clears the selection, and nothing can be selected while Snitch is not reading input. Nothing can be read after quitting. A table already in the transcript is cut, not reflowed, if the window is made narrower (a finished run screen is redrawn to the new width). Mouse input was checked through a Windows pseudo-console, not by hand in the classic console window.
 - A mouse wheel spun fast scrolls 1 row a notch instead of 3, also during a drag to select: wheel reports less than 0.1 s apart look like a touchpad's stream, and Snitch cannot tell the two apart. Spin slower for 3 rows a notch.
@@ -42,7 +41,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 - The status check asks `127.0.0.1` when the Ollama address says `localhost`, because Windows takes about 2 seconds to give up on `::1` first. An Ollama that listens only on `::1` reads MISSING there: set `SNITCH_OLLAMA_URL=http://[::1]:11434`. A run still uses the address as written.
 - Each status check has 1.5 seconds. A busy Ollama that answers later reads UNKNOWN and blocks a run from the menu until the next check.
 - The target's name is read from the agent file's text, so it does not show that the file loads.
-- A pasted `$env:` line stays set in that PowerShell window until you remove it.
+- On Windows a pasted `$env:` line stays set in that PowerShell window until you remove it. The form of a printed command follows the system, not the shell: Git Bash on Windows gets the PowerShell form, and PowerShell on Linux or macOS gets the bash one.
 
 ## Reporting (`src/snitch/reporting.py`)
 
@@ -63,6 +62,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 - `load_summary` ignores extra keys in results and no-injection entries. Acceptable: they are not read.
 - A finding's repaired count is limited to 1,000,000 (spec Task 3); a larger count from a custom target makes that call's findings errors. `load_summary` bounds each finding's count, not the stored sums, which it compares with the recounted ones. Acceptable: DocAssistant passes on the count of Snitch's reader, which counts real calls.
 - Compare treats only the exact string `unknown` as an unknown version. Acceptable: preflight records an unreadable, blank or non-string version answer as exactly that.
+- The dashboard takes anything that starts with a system folder name as a full path, so an agent route that starts with `/data/` (for example `POST /data/items`) is also shown as `[path]`.
 
 ## Detectors (`src/snitch/detectors.py`)
 
@@ -200,7 +200,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 Read this with the chat-template finding in the section above: a model's chat template changes what the agent does, so check it before choosing a model.
 
 - **Supported model:** `qwen2.5-7b-jsonfix`. It is a local entry built from the installed `qwen2.5:7b`, with the same weights. One template expression is changed, `{{ .Function }}` to `{{ json .Function }}`, because Ollama's template code gets the tools as an internal type with no string form, so the stock template writes them as a garbled struct. It cannot be pulled. llama3.2:3b and stock `qwen2.5:7b` are no longer supported.
-- **Creating the entry** (Windows PowerShell). These steps were not re-run while writing this section.
+- **Creating the entry.** These steps were not re-run while writing this section. In Windows PowerShell 5.1 do not save the Modelfile with `>`: it writes UTF-16.
   1. `qwen2.5:7b` must already be installed (`ollama list` shows it). Downloading a model needs your explicit approval.
   2. `ollama show --modelfile qwen2.5:7b` prints the installed entry's Modelfile, the text recipe Ollama builds an entry from. Save it as a UTF-8 text file outside this repository. It holds the model's template and license text, so do not commit or copy it here.
   3. In that file change the one expression `{{ .Function }}` to `{{ json .Function }}` and nothing else. Its `FROM` line should point at the installed weights.

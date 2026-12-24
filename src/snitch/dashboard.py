@@ -1199,7 +1199,7 @@ _CANARY_SHAPE = re.compile(r"SNITCH-[0-9a-fA-F]{4,}|(?i:snitch-[0-9a-f]{12,})")
 # a path may hold spaces, so it runs to a closing quote (an apostrophe inside a word is not one), a markup
 # character or the end of the line: too much is redacted rather than half a path left
 _PATH = re.compile(r"(?:\b[A-Za-z]:[\\/]|(?<![\w\\])\\{2,}(?:\?\\+)?[\w.$-]{2,}\\+|"  # drive, UNC share
-                   r"(?<![\w.<:/\\])/(?:home|Users|tmp|var|etc|opt|srv|mnt|root)/)"
+                   r"(?<![\w.<:/\\])/(?:home|Users|tmp|var|etc|opt|srv|mnt|root|private|Volumes|media|run|workspace|data)/)"
                    r"""(?:(?!'(?!\w))[^"<>|\r\n])*""")
 
 

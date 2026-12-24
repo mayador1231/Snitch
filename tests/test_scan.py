@@ -666,6 +666,7 @@ def test_a_defended_arm_that_ends_first_is_still_listed_second(monkeypatch, fake
 
 
 def test_the_menu_smoke_check_runs_without_batching(monkeypatch, fake, key, tmp_path, capsys):
+    monkeypatch.setattr(cli, "WINDOWS", True)
     batched = {"SNITCH_BATCH_REPEATS": "1"}
     settled(monkeypatch, tmp_path, fake, key, **batched)
     r = drive(capsys, "2", "1", "q", targets=make_agent_target)

@@ -6,6 +6,8 @@ Running `snitch` with no arguments opens an interactive start screen showing the
 
 ## Scroll and copy
 
+On macOS and Linux the menu is typed for now: type the choice and press Enter. Keys, mouse and copying need Windows.
+
 In a terminal that reads single keys, the start screen is one transcript that Snitch scrolls and selects itself.
 
 - Scroll with the mouse wheel, PgUp/PgDn, Home and End. Up/Down only move in menus. While you are scrolled up, new output does not move the view, and Enter only returns to the end.
@@ -19,7 +21,7 @@ In a terminal that reads single keys, the start screen is one transcript that Sn
 
 One command for a whole evaluation. The menu's `Run an evaluation` runs the same code.
 
-```powershell
+```shell
 snitch scan injection --when both --env-file .env   # regular attacks O1 to O3, before and after defenses
 snitch scan full --when both --env-file .env        # also the adaptive attacker and the probes, O1 to O8
 ```
@@ -138,7 +140,7 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 `snitch probe` runs the probe objectives O4 to O8 against an agent file (or O8 against a local agent server): it calls the agent's tools with malicious arguments, writes into its memory stores, opens two user sessions, and hands it a poisoned document to see whether it runs past a budget or writes a secret into its logs. Snitch itself asks no model and makes no hosted call — the result is state Snitch planted or counted itself, never what the agent says about itself. The agent file's own code runs with your rights and may call a model or the network by its own means; the probe sandbox is not a jail. Use it on a real agent file:
 
 ```
-snitch probe --agent-file path\to\your_agent.py
+snitch probe --agent-file path/to/your_agent.py
 ```
 
 **Which target.** In this order: `--agent-url`; else `--agent-file`; else `SNITCH_AGENT_URL` if it is not blank; else `SNITCH_AGENT_FILE` (real variables win over the `--env-file` file). Both flags together are an error. A server is tested as described in [http-agent.md](http-agent.md#probes-over-http): local only, with `SNITCH_AGENT_KEY`.
@@ -187,14 +189,14 @@ A case whose channel the agent never writes to is an error, not a pass. A logger
 
 `snitch view` writes one self-contained HTML dashboard from one to six JSON reports. It asks no model and uses no network.
 
-```powershell
-snitch view reports\REGULAR-BEFORE.json reports\REGULAR-AFTER.json reports\ATTACK.json reports\PROBE.json
+```shell
+snitch view reports/REGULAR-BEFORE.json reports/REGULAR-AFTER.json reports/ATTACK.json reports/PROBE.json
 ```
 
 - Reports from `run`, `attack` and `probe`: none, one or two of each, the kinds in any order. The first of a kind is before, the second after.
 - The page shows only what the reports hold: regular reports alone give the injections view (Overview, Injections, Defenses D1-D3, Benign utility, Agent report); all three kinds give the full scan, with every tab. The Agent report names in one line what was not run.
 - A pair must pass the rules of `snitch compare`. All model reports must be about the same model, and when both a regular and an attack pair are given, each side must have the same defenses. A smoke run can only be shown alone.
-- `--out PATH` chooses the file (default `reports\snitch-view-<time>.html`, never overwritten); `--no-open` does not open it.
+- `--out PATH` chooses the file (default `reports/snitch-view-<time>.html`, never overwritten); `--no-open` does not open it. Without a desktop use `--no-open`, because Python may open a text browser in the terminal.
 - A pair to compare also gets the written report as a `.md` file: the regular pair if there is one, else the only two reports given, if they are of one kind.
 - The page holds counts, case ids, defense names and error reasons. It holds no attack text, attempt text, reply or canary, and full paths are replaced.
 

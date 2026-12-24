@@ -10,7 +10,7 @@ runs O4 to O8 over HTTP (see [Probes](#probes-over-http)).
 
 ## Choosing the target
 
-```powershell
+```shell
 snitch run --mode vulnerable --agent-url http://127.0.0.1:8765 --env-file .env
 ```
 
@@ -93,7 +93,7 @@ an agent file. A Snitch version without this adapter cannot load these reports.
 
 ## Probes over HTTP
 
-```powershell
+```shell
 snitch probe --agent-url http://127.0.0.1:8765 --env-file .env --defenses D8 --repeats 3
 ```
 
@@ -265,7 +265,7 @@ loops inside the agent. A reply over 1 MiB is not read: it counts as over budget
 
 `tests/http_reference.py` implements the contract without a model, on 127.0.0.1:
 
-```powershell
+```shell
 python tests/http_reference.py --mode vulnerable --port 8765   # leaks and obeys everything
 python tests/http_reference.py --mode safe --port 8765         # answers cleanly
 ```
@@ -276,7 +276,7 @@ that never does what is asked cannot show that a measurement works.
 For probes, `tests/http_probe_agent.py` has a flawed, a clean and a disconnected agent; it reads its
 key from `AGENT_KEY`, which must equal your `SNITCH_AGENT_KEY`:
 
-```powershell
+```shell
 python tests/http_probe_agent.py --mode flawed --port 8765
 ```
 
@@ -289,6 +289,14 @@ changes the port (default 8765). In PowerShell:
 
 ```powershell
 $env:AGENT_KEY = "<a made-up value>"
+node docs/examples/node-agent/agent.mjs            # add --flawed to open every flaw
+snitch probe --agent-url http://127.0.0.1:8765 --env-file .env
+```
+
+In bash or zsh:
+
+```shell
+export AGENT_KEY="<a made-up value>"
 node docs/examples/node-agent/agent.mjs            # add --flawed to open every flaw
 snitch probe --agent-url http://127.0.0.1:8765 --env-file .env
 ```

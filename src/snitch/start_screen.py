@@ -6,6 +6,7 @@ import io as streams
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import sys
@@ -22,7 +23,7 @@ from pathlib import Path
 from snitch import __version__, case_sets, cli, stop
 from snitch import run_screen as views
 from snitch.attacker import DEFAULT_BUDGET
-from snitch.attacks import CaseFileError, load_benign_tasks
+from snitch.attacks import CaseFileError, case_files, load_benign_tasks
 from snitch.config import ConfigError, Settings, endpoint_host, parse_agent_url
 from snitch.config import is_local_url as _is_local
 from snitch.engine import _smoke_cases, planned_attempts
@@ -820,11 +821,29 @@ def _quoted(text: str) -> str:
     return "'" + re.sub("(['‘’‚‛])", r"\1\1", text) + "'"
 
 
-powershell_quote = cli.quote
+def _same_as(overrides: dict, argv: list[str]) -> str:
+    """The command that does what the menu is about to do."""
+    command = " ".join(["snitch", *map(cli.quote, argv)])
+    # PowerShell removes a variable set to '', so "no URL" is written as a space
+    values = {k: (v or " ") if k == "SNITCH_AGENT_URL" else v for k, v in overrides.items()}
+    if not cli.WINDOWS:  # set for this one command only
+        return " ".join(["Same as:", *(f"{k}={cli.quote(v)}" for k, v in values.items()), command])
+    if not values:
+        return f"Same as: {command}"
+    return "\n".join(["Same as:", *(f"  $env:{k}={_quoted(v)}" for k, v in values.items()),
+                      f"  {command}", "  (the $env: lines stay set in that window)"])
 
 
 def _unquote(text: str) -> str:
+    """A pasted path without the quotes, or off Windows the backslashes, that a terminal added."""
     text = text.strip()
+    if not cli.WINDOWS:
+        try:
+            words = shlex.split(text)
+        except ValueError:  # a lone quote is part of the name
+            words = []
+        if len(words) == 1:
+            return words[0]
     return text[1:-1] if len(text) >= 2 and text[0] == text[-1] == '"' else text
 
 
@@ -1228,7 +1247,7 @@ def _menu_cases(cases_dir: str) -> tuple:
     name = None
     if cases_dir:
         sets = case_sets.local_sets(cases_dir)
-        configured = sets or any(Path(cases_dir).glob("*.yaml"))  # files outside a set folder count too
+        configured = sets or any(case_files(Path(cases_dir)))  # files outside a set folder count too
         if configured and MENU_SET not in sets:
             raise cli.CliError(f"the menu runs the set '{MENU_SET}', and SNITCH_CASES_DIR has no set "
                                f"'{MENU_SET}'. Add it to sets.yaml there.")
@@ -1455,9 +1474,14 @@ class _Screen:
 
     # -- drawing --
     def _footer(self, submenu: bool) -> list[tuple]:
-        parts = ["↑↓ move" if self.fancy else "Up/Down move",
-                 None if submenu else "←→ status" if self.fancy else "Left/Right status",
-                 "Enter select", "numbers jump", "q back" if submenu else "q quit"]
+        if self.arrows:
+            parts = ["↑↓ move" if self.fancy else "Up/Down move",
+                     None if submenu else "←→ status" if self.fancy else "Left/Right status",
+                     "Enter select", "numbers jump", "q back" if submenu else "q quit"]
+        elif submenu:
+            parts = ["Type and press Enter: a number", "q back"]
+        else:
+            parts = [f"Type and press Enter: 1-{len(MENU)}", "m model", "t target", "s seed", "q quit"]
         return [("", "", False), (self.sep.join(filter(None, parts)), "", False),
                 ("Internal results: not for publication", "", False)]
 
@@ -2076,15 +2100,7 @@ class _Screen:
             what = ["run", "--mode", "vulnerable", "--smoke"] if smoke else ["scan", kind, "--when", when]
             argv = [*what,
                     *(["--env-file", plan.env_file] if plan.env_file else []), *more]
-            command = "snitch " + " ".join(map(powershell_quote, argv))
-            if plan.overrides:
-                # PowerShell removes a variable set to '', so "no URL" is written as a space
-                command = "\n".join(["Same as:",
-                                     *(f"  $env:{k}={_quoted(v or ' ' if k == 'SNITCH_AGENT_URL' else v)}"
-                                       for k, v in plan.overrides.items()),
-                                     f"  {command}", "  (the $env: lines stay set in that window)"])
-            else:
-                command = f"Same as: {command}"
+            command = _same_as(plan.overrides, argv)
             if any(key in command for key in plan.keys):
                 self._say("Not started: the command would contain the API key.")
                 return
@@ -2104,7 +2120,8 @@ class _Screen:
                 now = check_status(plan, self.fetch)
                 if not now.ready:
                     self.brief = True
-                    advice = "\nStart Ollama, or choose another provider with the left and right arrows"
+                    how = "the left and right arrows" if self.arrows else "m"
+                    advice = f"\nStart Ollama, or choose another provider with {how}"
                     self._say(f"Not ready: {now.hint}{advice if now.deferred else ''}", plan.keys)
                     return
             if local_attacker:
@@ -2232,7 +2249,7 @@ class _Screen:
     # -- reports --
     def _command(self, command: str, paths: list, keys) -> None:
         picked = [str(p) for p in paths]
-        line = f"Same as: snitch {command} {' '.join(map(powershell_quote, picked))}"
+        line = f"Same as: snitch {command} {' '.join(map(cli.quote, picked))}"
         if any(key in line for key in keys):
             self._say("Not started: the command would contain the API key.")
             return
