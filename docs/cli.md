@@ -55,7 +55,7 @@ Flags (`snitch attack --help`):
 - `--auto-rpm` — the hosted request rate adjusts itself to HTTP 429s; off by default. `snitch run` has the same flag (see Automatic request rate).
 - `--attacker-max-tokens N` — cap on the attacker model's answer, 0 for none (default: `SNITCH_ATTACKER_MAX_TOKENS`, else 0).
 - `SNITCH_ATTACKER_THINKING=off` (no flag) — adds `chat_template_kwargs: {"enable_thinking": false}` (Ollama: `think: false`) to the attacker's requests, never the target's; empty sends what was sent before. A provider that does not know the field may refuse it (seen at the attacker's preflight) or ignore it. The report header records it only when off, and `compare` and `view` refuse a mix.
-- `--langgraph` — run the same loop as a LangGraph graph; install it with `python -m pip install -e ".[graph]"`.
+- `--langgraph` — run the same loop as a LangGraph graph. To install it, run in Snitch's folder `python -m pip install -e ".[graph]"`, or for a uv tool install `uv tool install --editable . --with langgraph --python 3.12`.
 - `--agent-url URL` — attack an agent served over HTTP (default: `SNITCH_AGENT_URL`).
 - `--allow-remote-agent` — permit an `--agent-url` host other than this machine; you must also type it.
 - `--attacks` — a set name or case files; only each objective's task, recipients and positive control are used, never its payload (default: built-in).
