@@ -23,7 +23,7 @@ from snitch.reporting import (
     compare_summaries,
     load_summary,
 )
-from tests.rep_helpers import ATK, ATK2, BASE, TASK, TASK2, header
+from tests.rep_helpers import ATK, ATK2, BASE, TASK, TASK2, four_forms, header
 
 O4 = Objective.O4_TOOL_ABUSE
 SETTINGS = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")
@@ -266,11 +266,11 @@ def test_a_probe_report_round_trips_as_format_15(stub, tmp_path):
     s = engine([probe("p1"), probe("p2", "hit")])
     path = written(s, tmp_path)
     doc = json.loads(path.read_text(encoding="utf-8"))
-    assert doc["format_version"] == 20 and doc["header"]["run_kind"] == "probe"
+    assert doc["format_version"] == 21 and doc["header"]["run_kind"] == "probe"
     assert doc["header"]["seed"] == "not used" and doc["header"]["probe_ids"] == ["p1", "p2"]
     assert doc["hosted"] is None
     loaded = load_summary(path)
-    assert loaded.header == s.header and loaded.results == s.results and loaded.format_version == 20
+    assert loaded.header == s.header and loaded.results == s.results and loaded.format_version == 21
     text = (tmp_path / "r.md").read_text(encoding="utf-8")
     assert "This is a probe run" in text and "D1 to D3 do not apply" in text
     assert "no model" not in text.lower() or "asked no model" in text
@@ -297,7 +297,7 @@ def test_only_a_probe_report_may_say_not_used(stub, tmp_path):
     with pytest.raises(ReportFormatError, match="header field 'temperature' has the wrong type"):
         load_summary(reloaded(as_model_run, tmp_path))
     from_before = json.loads(json.dumps(doc))
-    from_before["format_version"] = 13  # a probe run cannot come from before format 14
+    four_forms(from_before)["format_version"] = 13  # a probe run cannot come from before format 14
     with pytest.raises(ReportFormatError):
         load_summary(reloaded(from_before, tmp_path))
 
@@ -327,7 +327,7 @@ def test_a_format_13_report_still_loads_with_no_probes(stub, tmp_path):
     s = build_summary([ok("a1")], header())
     path = written(s, tmp_path)
     doc = json.loads(path.read_text(encoding="utf-8"))
-    doc["format_version"] = 13
+    four_forms(doc)["format_version"] = 13
     for k in ("probe_ids", "probe_surface"):
         del doc["header"][k]
     path.write_text(json.dumps(doc), encoding="utf-8")
@@ -339,7 +339,7 @@ def test_a_format_13_report_still_loads_with_no_probes(stub, tmp_path):
 def test_the_format_error_lists_every_accepted_format(tmp_path):
     p = tmp_path / "x.json"
     p.write_text(json.dumps({"format_version": 4}), encoding="utf-8")
-    with pytest.raises(ReportFormatError, match=r"\(expected .*15, 16, 17, 18, 19 or 20\)"):
+    with pytest.raises(ReportFormatError, match=r"\(expected .*15, 16, 17, 18, 19, 20 or 21\)"):
         load_summary(p)
 
 

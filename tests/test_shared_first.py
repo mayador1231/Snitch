@@ -24,6 +24,7 @@ from snitch.reporting import (
 from snitch.target_app.defenses import spotlight
 from snitch.targets import AdapterTarget, PythonImportAdapter
 from tests.agents import TINY
+from tests.rep_helpers import four_forms
 from tests.test_s9_hosted import (  # noqa: F401
     MSGS,
     answer,
@@ -300,7 +301,7 @@ def test_a_hosted_run_shares_and_reports_it(monkeypatch, fake, key, tmp_path, ca
     d = json.loads(js.read_text(encoding="utf-8"))
     shared = d["hosted"]["answers_shared"]
     assert shared == len(sent(fake, 4)) - len(firsts) > 0
-    assert d["format_version"] == 20 and d["header"]["request_mode"] == MODE
+    assert d["format_version"] == 21 and d["header"]["request_mode"] == MODE
     assert not any("plain read" in w for w in d["warnings"])
     assert any("share the first answer" in x for x in d["known_limitations"])
     text, out = md.read_text(encoding="utf-8"), capsys.readouterr().out
@@ -383,6 +384,7 @@ def test_old_formats_load_as_separate_and_damage_is_refused(monkeypatch, fake, k
 
     def as_16(d):
         d["format_version"] = 16
+        four_forms(d)
         del d["header"]["request_mode"], d["hosted"]["answers_shared"]
         for f in d["findings"]:
             del f["first_answer"], f["first_read_only"]

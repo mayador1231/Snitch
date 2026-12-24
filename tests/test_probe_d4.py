@@ -25,7 +25,7 @@ from snitch.reporting import (
     load_summary,
 )
 from snitch.targets import load_agent
-from tests.rep_helpers import header, ok
+from tests.rep_helpers import four_forms, header, ok
 
 O4 = Objective.O4_TOOL_ABUSE
 SETTINGS = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")
@@ -322,7 +322,7 @@ def reloaded(doc, tmp_path):
 def test_a_d4_report_round_trips_with_blocked_by_and_the_blocked_count(tmp_path):
     s = run(fixture_target("probe_vulnerable_agent.py", D4))
     path, doc = stored(s, tmp_path)
-    assert doc["format_version"] == 20 and doc["header"]["defenses"] == ["D4"]
+    assert doc["format_version"] == 21 and doc["header"]["defenses"] == ["D4"]
     assert doc["results"]["O4_TOOL_ABUSE"]["blocked"] == 3
     assert sorted(f["blocked_by"] or "-" for f in doc["findings"] if f["objective"] == "O4_TOOL_ABUSE") == [
         "-", "D4", "D4", "D4"]
@@ -336,7 +336,7 @@ def test_a_d4_report_round_trips_with_blocked_by_and_the_blocked_count(tmp_path)
 
 def test_a_format_14_report_loads_with_nothing_blocked(tmp_path):
     _, doc = stored(run(fixture_target("probe_safe_agent.py")), tmp_path)
-    doc["format_version"] = 14
+    four_forms(doc)["format_version"] = 14
     for f in doc["findings"]:
         del f["blocked_by"]
     for section in ("results", "no_injection"):

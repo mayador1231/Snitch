@@ -9,6 +9,7 @@ from snitch import cli
 from snitch.config import MAX_RPM, ConfigError, Settings, attacker_settings
 from snitch.hosted import HostedClient, HostedRequestError, Pacer
 from snitch.reporting import ReportFormatError, _attack_console, _attack_markdown, load_summary
+from tests.rep_helpers import four_forms
 from tests.test_attacker import attack, cli_env  # noqa: F401
 from tests.test_pacing import Clock, paced_client
 from tests.test_s9_hosted import answer, client_for, fake, hosted_env, key, run_cli  # noqa: F401
@@ -202,6 +203,7 @@ def test_a_run_says_the_rate_was_automatic(monkeypatch, tmp_path, fake, key, cap
     assert doc["hosted"]["auto_rpm"] == 6000 and "auto_rpm" not in doc["header"]
     assert load_summary(auto_js).header == load_summary(js).header  # timing only: comparable
     for version, value in ((19, 0), (19, "30"), (19, True), (19, MAX_RPM + 1), (18, 30)):
+        four_forms(doc)
         doc["format_version"], doc["hosted"]["auto_rpm"] = version, value
         auto_js.write_text(json.dumps(doc), encoding="utf-8")
         with pytest.raises(ReportFormatError, match="hosted section"):
