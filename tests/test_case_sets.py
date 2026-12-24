@@ -211,6 +211,19 @@ def test_without_local_cases_the_menu_runs_the_built_in_set(tmp_path, capsys, lo
     assert "Cases      3, built-in set" in r.out and "--attacks" not in r.same_as()
 
 
+def test_a_set_folder_with_only_an_upper_case_file_is_listed(tmp_path):
+    case(tmp_path / "upper", "c_one")
+    (tmp_path / "upper" / "c_one.yaml").rename(tmp_path / "upper" / "C.YAML")
+    assert list(case_sets.local_sets(str(tmp_path))) == ["upper"]
+
+
+def test_an_upper_case_file_in_the_cases_root_counts_as_configured_in_the_menu(tmp_path):
+    case(tmp_path, "c_one")
+    (tmp_path / "c_one.yaml").rename(tmp_path / "C.YAML")
+    with pytest.raises(cli.CliError, match="no set 'All'"):
+        start_screen._menu_cases(str(tmp_path))
+
+
 @pytest.mark.parametrize("sets,needle", [(None, "no set 'All'"), ("all: [attacks]\n", "no set 'All'"),
                                          ("All: [nope]\n", "folder 'nope' is missing")])
 @pytest.mark.parametrize("main", [SCAN, ("2",)], ids=["scan", "smoke"])

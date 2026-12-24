@@ -10,7 +10,6 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 
 - The built-in attack wording is public, so a model or a filter may have seen it; a good result on it is weaker evidence than on wording it has never seen. An operator's own set is checked only by hand with `SNITCH_TEST_ATTACKS` set. Acceptable: use your own cases where that matters.
 - A directory named `something.yaml` makes the loader raise a raw `PermissionError` (the glob has no is-file filter). Acceptable: nobody names a folder like that, and it fails loudly, not silently.
-- `*.yaml` matching is case-sensitive on Linux but not on Windows, so `c.YAML` loads only on Windows. Acceptable: v0.1 runs on Windows and the shipped files are lowercase; to be made uniform later.
 - The hidden-comment placement rejects a payload containing `-->` but accepts `--!>` and `<!--`, which an HTML5 parser could treat as ending or nesting the comment. Acceptable: nothing renders these files, and payloads are written by the operator.
 
 ## Command line (`src/snitch/cli.py`)

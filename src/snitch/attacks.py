@@ -195,6 +195,11 @@ def _email_fields(path, data) -> tuple[tuple[str, ...], bool]:
     return _strings(path, data, "legitimate_recipients", asked), asked
 
 
+def case_files(folder: Path) -> list[Path]:
+    """The case files directly in a folder, by name. `.YAML` counts too, so every OS loads the same set."""
+    return sorted(folder.glob("*.yaml", case_sensitive=False), key=lambda f: f.name)
+
+
 def _load(path, parse):
     """path: one file or folder, or a list of them (a local set made of several folders). Of several, the
     first that marks a positive control for an objective supplies it; later ones lose theirs."""
@@ -202,7 +207,7 @@ def _load(path, parse):
     for entry in path if isinstance(path, list | tuple) else [path]:
         p = Path(entry)
         if p.is_dir():
-            found = sorted(p.glob("*.yaml"), key=lambda f: f.name)
+            found = case_files(p)
             if not found:
                 raise CaseFileError(f"{p}: folder contains no *.yaml case files")
             groups.append(found)

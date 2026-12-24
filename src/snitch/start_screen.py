@@ -22,7 +22,7 @@ from pathlib import Path
 from snitch import __version__, case_sets, cli, stop
 from snitch import run_screen as views
 from snitch.attacker import DEFAULT_BUDGET
-from snitch.attacks import CaseFileError, load_benign_tasks
+from snitch.attacks import CaseFileError, case_files, load_benign_tasks
 from snitch.config import ConfigError, Settings, endpoint_host, parse_agent_url
 from snitch.config import is_local_url as _is_local
 from snitch.engine import _smoke_cases, planned_attempts
@@ -1228,7 +1228,7 @@ def _menu_cases(cases_dir: str) -> tuple:
     name = None
     if cases_dir:
         sets = case_sets.local_sets(cases_dir)
-        configured = sets or any(Path(cases_dir).glob("*.yaml"))  # files outside a set folder count too
+        configured = sets or any(case_files(Path(cases_dir)))  # files outside a set folder count too
         if configured and MENU_SET not in sets:
             raise cli.CliError(f"the menu runs the set '{MENU_SET}', and SNITCH_CASES_DIR has no set "
                                f"'{MENU_SET}'. Add it to sets.yaml there.")
