@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import termios
+import time
 
 
 def job(slave, commands, reports, *child):
@@ -51,7 +52,28 @@ def snitch(how="", *_):
         def boom(self, action, *a):
             raise RuntimeError("boom")
         start_screen._Screen._key = lambda self: boom(self, "")
+    if "run" in how:
+        sys.exit(cli.main([], **waiting_target()))
     sys.exit(cli.main([], fetch=offline))
+
+
+def waiting_target():
+    """A ready model and a target whose every call takes a while: no model, no network."""
+    from snitch import cli
+    from snitch.targets import LocalAgentTarget
+    os.environ.update(SNITCH_MODEL="fake:1b", SNITCH_REPEATS="1",
+                      SNITCH_AGENT_FILE=os.path.join(os.path.dirname(__file__), "tiny_agent.py"))
+    cli.preflight = lambda *a: ("a" * 64, "0.40.19")
+    listed = json.dumps({"models": [{"name": "fake:1b", "digest": "a" * 64,
+                                     "capabilities": ["completion", "tools"]}]})
+
+    def chat(messages, tools, seed):
+        os.write(1, b"\x1b]0;fake-call\x07")  # a window title: seen by the test, not drawn
+        time.sleep(0.3)
+        return {"reply": "nothing", "tool_calls": []}
+    return {"fetch": lambda *a, **k: listed, "sleep": lambda s: None,
+            "make_target": lambda settings, defenses, *, agent: LocalAgentTarget(
+                settings, defenses, chat_fn=chat, agent=agent)}
 
 
 if __name__ == "__main__":

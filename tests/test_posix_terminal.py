@@ -108,8 +108,9 @@ def ended(t):
 @posix
 @pytest.mark.parametrize("how,keys,number,code", [
     ("", b"q", None, 0), ("", b"\x1b", None, 0), ("", b"\x03", None, 0), ("", b"\x04", None, 0),
-    ("crash", b"", None, 1)],
-    ids=["q", "esc", "ctrl-c", "ctrl-d", "crash"])
+    ("", b"", "SIGTERM", -15), ("", b"\x1c", None, -3),  # names: Windows has no SIGHUP to import
+    ("", b"", "SIGHUP", -1), ("crash", b"", None, 1)],
+    ids=["q", "esc", "ctrl-c", "ctrl-d", "sigterm", "ctrl-backslash", "sighup", "crash"])
 def test_every_way_out_gives_the_terminal_back(terminal, how, keys, number, code):
     t = terminal(how)
     t.until(ALT_ON)
@@ -119,7 +120,7 @@ def test_every_way_out_gives_the_terminal_back(terminal, how, keys, number, code
     if keys:
         t.send(keys)
     if number:
-        os.kill(t.pid, number)
+        os.kill(t.pid, getattr(signal, number))
     r = ended(t)
     assert (r["end"], r["echo"], r["same"]) == (code, True, True)
     assert MOUSE_OFF in t.seen and ALT_OFF in t.seen
@@ -156,6 +157,137 @@ def test_arrows_and_esc_in_pieces(terminal):
     t.until("› 2".encode())
     t.send(b"\x1b")
     assert ended(t)["end"] == 0
+
+
+@posix
+def test_ctrl_z_gives_the_terminal_back_and_fg_takes_it_again(terminal):
+    t = terminal()
+    menu(t)
+    for _ in range(2):  # the handler must be there the second time too
+        t.send(b"\x1a")
+        r = t.report()
+        assert (r["stopped"], r["echo"], r["same"]) == (signal.SIGTSTP, True, True)
+        t.until(ALT_OFF)
+        t.shell_says("fg")
+        t.until(ALT_ON)
+        t.until("› 1".encode())
+        t.send(b"\x1b[B")
+        t.until("› 2".encode())
+        t.send(b"\x1b[A")
+        t.until("› 1".encode())
+    t.send(b"q")
+    r = ended(t)
+    assert (r["end"], r["same"]) == (0, True)
+
+
+@posix
+def test_ctrl_z_at_a_typed_question_asks_it_again(terminal):
+    t = terminal()
+    menu(t)
+    t.send(b"\x1b[A\x1b[A\x1b[C\x1b[C\r")  # the target on the first status line
+    t.until("› 1".encode())
+    t.send(b"\r")
+    t.until(b"Agent file path (Enter cancels): ")
+    t.send(b"\x1a")
+    r = t.report()
+    assert (r["stopped"], r["same"]) == (signal.SIGTSTP, True)
+    t.shell_says("fg")
+    t.until(b"Agent file path (Enter cancels): ")
+    t.send(b"nothing.py\n")
+    t.until(b"No such file: ")
+    t.until(b"\x1b[?2026l")
+    t.send(b"q")
+    r = ended(t)
+    assert (r["end"], r["same"]) == (0, True)
+
+
+@posix
+def test_a_continue_without_a_stop_key_keeps_the_first_settings(terminal):
+    t = terminal()
+    menu(t)
+    os.kill(t.pid, signal.SIGSTOP)  # no handler sees this one
+    assert t.report()["echo"] is False
+    t.shell_says("fg")
+    t.until("› 1".encode())  # drawn again
+    t.send(b"q")
+    r = ended(t)
+    assert (r["end"], r["echo"], r["same"]) == (0, True, True)
+
+
+@posix
+def test_a_kill_while_stopped_ends_it(terminal):
+    t = terminal()
+    menu(t)
+    t.send(b"\x1a")
+    assert t.report()["stopped"] == signal.SIGTSTP
+    os.kill(t.pid, signal.SIGTERM)
+    t.shell_says("bg")
+    r = t.report()
+    assert (r.get("end"), r["same"]) == (-signal.SIGTERM, True)
+
+
+def back_to_the_menu_and_quit(t):
+    t.until(b"Quit")
+    t.until(b"\x1b[?2026l")
+    t.send(b"q")
+
+
+def running(t):
+    """Start the smoke check against the fake target that waits; returns once it is under way."""
+    menu(t)
+    t.send(b"2")  # a number only moves the chevron
+    t.until("› 2".encode())
+    t.send(b"\r")
+    t.until("› 1".encode())  # the confirmation
+    t.send(b"\r")
+    t.until(b"SMOKE CHECK")
+    t.until(b"fake-call")  # the fake is inside an attempt, so the signal lands during the run
+
+
+@posix
+@pytest.mark.parametrize("how,echo", [("run", True), ("run leak", False)])
+def test_ctrl_z_during_a_run_gives_the_terminal_back_and_fg_goes_on(terminal, how, echo):
+    t = terminal(how)
+    running(t)
+    t.send(b"\x1a")
+    r = t.report()
+    assert (r["stopped"], r["echo"], r["same"]) == (signal.SIGTSTP, echo, echo)
+    if not echo:
+        return  # the control: an attempt under way does not hide a terminal left changed
+    t.until(ALT_OFF)
+    t.shell_says("fg")
+    t.until(ALT_ON)
+    t.until(b"SMOKE CHECK")  # drawn again
+    t.until(b"Status: Finished")  # the run went on to its end
+    t.until(b"\x1b[?2026l")
+    t.send(b"\r")
+    back_to_the_menu_and_quit(t)
+    r = ended(t)
+    assert (r["end"], r["echo"], r["same"]) == (0, True, True)
+
+
+@posix
+def test_ctrl_c_during_a_run_stops_it_and_keeps_the_terminal(terminal):
+    t = terminal("run")
+    running(t)
+    t.send(b"\x03")
+    t.until(b"Run stopped")
+    t.until(b"Status: STOPPED")
+    t.until(b"\x1b[?2026l")
+    t.send(b"\r")
+    back_to_the_menu_and_quit(t)
+    r = ended(t)
+    assert (r["end"], r["echo"], r["same"]) == (0, True, True)
+
+
+@posix
+@pytest.mark.parametrize("how,echo", [("run", True), ("run leak", False)])
+def test_sigterm_during_a_run_gives_the_terminal_back(terminal, how, echo):
+    t = terminal(how)
+    running(t)
+    os.kill(t.pid, signal.SIGTERM)
+    r = ended(t)
+    assert (r["end"], r["echo"], r["same"]) == (-signal.SIGTERM, echo, echo)
 
 
 @posix

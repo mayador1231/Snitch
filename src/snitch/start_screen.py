@@ -529,6 +529,9 @@ class Board:
         self.draw()
         while True:
             try:
+                while not self.io.pending():
+                    self.screen._idle()  # draws again after Ctrl+Z and fg
+                    self.io.nap(0.015)
                 key = self.io.key()
             except (KeyboardInterrupt, EOFError):
                 return False
@@ -1477,6 +1480,8 @@ class _Screen:
         self.board, self.split = None, None  # a run screen, and how much of `fresh` stands above it
         self.brief = False  # the action's message is kept without a copy of the start screen
         self.restore = None  # undoes the terminal input mode while the mouse is on
+        self.away = self.resumed = False  # stopped by Ctrl+Z; back from it and not drawn yet
+        self.prompt = None  # the typed question that waits
         self.status = None
         self.menu = MENU
         self.size = None  # the window size the screen was last drawn for
@@ -1628,6 +1633,9 @@ class _Screen:
         """A reader found no input waiting: a press from now on is aimed at this frame, and a pointer
         resting at an edge scrolls."""
         self.stale = False
+        if self.resumed:
+            self.resumed = False
+            self._repaint()
         if self._copy_asked():
             self._repaint()
         if self.due is None or self.io.clock() < self.due:
@@ -1704,6 +1712,29 @@ class _Screen:
         at = next((n for n, x in enumerate(lines) if panel and panel[:24] in x), None)
         self._paint([*above, *lines, *self._rows_of(self._said(self.fresh[self.split:]), size[0])],
                     anchor=None if at is None else len(above) + at)
+
+    def _leave(self) -> None:
+        """Before a signal stops or ends Snitch: the terminal as it was. Runs in a signal handler, so it
+        writes past the buffers and changes nothing a paint uses."""
+        from snitch import posix_terminal
+        if self.away:
+            return
+        self.away = True
+        posix_terminal.write((MOUSE_OFF if self.restore else "") + (LEAVE_ALT if self.entered else ""))
+        posix_terminal.restore()
+
+    def _back(self) -> None:
+        """Going on after a stop. SIGCONT without one lands here too: a shell may have reset the terminal."""
+        from snitch import posix_terminal
+        if self.restore:  # first: in the background this stops Snitch again, before it draws
+            posix_terminal.single_keys()
+        if self.away and self.entered:
+            posix_terminal.write(ENTER_ALT + (MOUSE_ON if self.restore else ""))
+        self.away, self.resumed = False, True
+        if self.prompt is not None:  # a typed line waits, so nothing else is drawing
+            self.resumed = False
+            self._repaint()
+            posix_terminal.write(self.prompt)
 
     def _mouse(self, on: bool) -> None:
         if on and self.restore is None and self.entered and self.io.stdout_tty():
@@ -1787,9 +1818,11 @@ class _Screen:
             self._unmark()
             self._draw([], top=self._top(self.status), text=self.fresh)
             self._mouse(False)  # a typed line must not receive the mouse
+            self.prompt = prompt
         try:
             return self.io.ask(prompt)
         finally:
+            self.prompt = None
             self._mouse(True)
 
     @contextmanager
@@ -2504,6 +2537,10 @@ def run_screen(io: Io, *, fetch, make_target, sleep) -> int:
             previous(signum, frame)
     if handled:
         signal.signal(signal.SIGINT, on_interrupt)
+    unguard = None
+    if screen.arrows and not _is_windows():
+        from snitch import posix_terminal
+        unguard = posix_terminal.guard(screen._leave, screen._back)
     try:
         screen.show()
     except (EOFError, KeyboardInterrupt):  # Ctrl+Z Enter / Ctrl+C: leave, never loop
@@ -2513,6 +2550,8 @@ def run_screen(io: Io, *, fetch, make_target, sleep) -> int:
         try:
             screen.close()  # on every way out, errors included
         finally:
+            if unguard:
+                unguard()
             if handled:
                 signal.signal(signal.SIGINT, previous)
     if not screen.arrows:  # leaving the alternate screen prints nothing else

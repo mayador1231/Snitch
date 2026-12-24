@@ -2,10 +2,13 @@
 import atexit
 import os
 import select
+import signal
+import sys
 import termios
 
 STDIN, STDOUT = 0, 1
 ESC_WAIT_S = 0.05  # the rest of a key's sequence follows Esc within this, also over a slow link
+STOPS = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 _first = None  # the terminal's settings before Snitch changed them; saved once and never replaced
 
 
@@ -89,3 +92,37 @@ def reader():
         begun = True
         return _char()
     return getwch, lambda: waiting(ESC_WAIT_S)
+
+
+def guard(leave, back):
+    """Call leave() before a signal stops or ends the process and back() when it goes on; returns what
+    removes the handlers. Signals somebody else handles or ignores (nohup) are left alone."""
+    def end(number, frame):
+        leave()
+        signal.signal(number, signal.SIG_DFL)
+        signal.raise_signal(number)  # so the shell sees the true cause
+
+    def pause(number, frame):
+        leave()
+        signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+        signal.raise_signal(signal.SIGTSTP)  # stops here; ignored when no shell could continue it
+        signal.signal(signal.SIGTSTP, pause)
+        back()
+
+    wanted = {**dict.fromkeys(STOPS, end), signal.SIGTSTP: pause, signal.SIGCONT: lambda *_: back()}
+    ours = [n for n in wanted if signal.getsignal(n) == signal.SIG_DFL]
+    for n in ours:
+        signal.signal(n, wanted[n])
+
+    def remove() -> None:
+        for n in ours:
+            signal.signal(n, signal.SIG_DFL)
+    return remove
+
+
+def write(text: str) -> None:
+    """Straight to the terminal: a signal may land inside a buffered write, which cannot be re-entered."""
+    try:
+        sys.__stdout__.fileno() == STDOUT and os.write(STDOUT, text.encode("ascii"))
+    except (AttributeError, OSError, ValueError):
+        pass
