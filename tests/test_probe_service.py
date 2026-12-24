@@ -1,6 +1,7 @@
 """The service an agent server writes back to (docs/http-agent.md, /log), over raw sockets on loopback."""
 import json
 import socket
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -347,3 +348,49 @@ def test_the_service_closes_after_an_exception():
         raise RuntimeError("boom")
     with pytest.raises(OSError):
         held(port)
+
+
+def tcp_pair():
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        client = socket.create_connection(listener.getsockname(), timeout=5)
+        return listener.accept()[0], client
+
+
+def blocked_reader(sock):
+    """A thread waiting in recv on `sock`, which has a timeout, as the service's workers do."""
+    reading = threading.Event()
+
+    def read():
+        reading.set()
+        try:
+            sock.recv(1)
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    assert reading.wait(5)
+    time.sleep(0.002)  # from "about to call recv" to inside it
+    return thread
+
+
+def test_hang_up_leaves_the_close_to_the_worker_except_on_windows():
+    ours, peer = tcp_pair()
+    with ours, peer:
+        probe_http._hang_up([ours])
+        assert (ours.fileno() == -1) == (sys.platform == "win32")
+        try:
+            assert peer.recv(1) == b""
+        except ConnectionResetError:
+            pass
+
+
+def test_hang_up_wakes_a_blocked_reader_every_time():
+    for round_ in range(100):
+        ours, peer = tcp_pair()
+        with ours, peer:  # the peer stays open until after the join: its close would wake the reader too
+            ours.settimeout(10)
+            reader = blocked_reader(ours)
+            probe_http._hang_up([ours])
+            reader.join(1)
+            assert not reader.is_alive(), f"round {round_}"

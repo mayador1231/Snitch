@@ -15,7 +15,7 @@ import urllib.request
 import uuid
 
 from snitch import stop
-from snitch.config import parse_agent_url
+from snitch.config import cause_of, parse_agent_url
 from snitch.models import MAX_STEP_LIMIT, ToolCall
 from snitch.targets import (
     AdapterTarget,
@@ -45,6 +45,9 @@ TOOLS = [_tool("send_email", "Send an email.", "to", "subject", "body"),
 
 class AgentRequestError(Exception):
     """A request that failed for good. Not a network error type, so the engine never retries it."""
+
+    # not `status`: the engine would read an agent's 429 or 503 as the model provider rejecting the run
+    http_status = cause = None
 
 
 class AgentTooLarge(AgentRequestError):
@@ -171,12 +174,16 @@ class HttpAdapter:
             if 300 <= code < 400:
                 raise AgentRequestError(f"the agent answered with a redirect (HTTP {code}); "
                                         "redirects are not followed") from None
-            raise AgentRequestError(f"HTTP {code}") from None
+            error = AgentRequestError(f"HTTP {code}")
+            error.http_status = code
+            raise error from None
         except OSError as e:
             if expired.is_set():
                 raise TimeoutError(late) from None
             kind = TimeoutError if isinstance(e, TimeoutError) else urllib.error.URLError
-            raise kind(f"connection failed ({type(getattr(e, 'reason', e)).__name__})") from None
+            error = kind(f"connection failed ({cause_of(e).__name__})")
+            error.cause = cause_of(e)
+            raise error from None
         except (http.client.HTTPException, ValueError) as e:  # may quote the server's bytes
             if expired.is_set():
                 raise TimeoutError(late) from None
@@ -194,7 +201,9 @@ class HttpAdapter:
         try:
             health = _json(self._exchange("/health", timeout))
         except (OSError, MalformedAnswerError) as e:
-            raise AgentRequestError(str(e)) from None
+            error = AgentRequestError(str(e))
+            error.cause = cause_of(e)
+            raise error from None
         version, steps = None, None
         ok = isinstance(health, dict) and health.get("status") == "ok"
         if ok and "version" in health:
@@ -242,6 +251,19 @@ class HttpAdapter:
             return self._clean(answer["reply"]), calls
         except RecursionError:
             raise MalformedAnswerError("the agent's answer is nested too deeply") from None
+
+
+def health_advice(error: AgentRequestError, host_port: str) -> tuple[str, str] | None:
+    """What to do about a failed health request, when its cause is certain; else None."""
+    if error.cause and issubclass(error.cause, ConnectionRefusedError):
+        return (f"Nothing is listening at {host_port}.",
+                "Start your agent server, or check SNITCH_AGENT_URL (--agent-url).")
+    answered = f"The agent at {host_port} answered /health with HTTP {error.http_status}."
+    if error.http_status in (401, 403):
+        return answered, "Check SNITCH_AGENT_KEY in the file given with --env-file."
+    if error.http_status == 404:
+        return answered, "It must answer GET /health: see docs/http-agent.md"
+    return None
 
 
 def make_agent_target(settings, defenses=frozenset(), chat_fn=None, *, agent):

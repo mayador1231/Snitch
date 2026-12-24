@@ -322,7 +322,7 @@ def test_attack_stops_at_the_request_cap(cli_env, monkeypatch, capsys):
 def test_budget_is_checked_and_langgraph_needs_the_package(cli_env, monkeypatch, capsys):
     fake, _ = cli_env
     assert cli.main(["attack", "--attacker", "hosted", "--mode", "vulnerable", "--budget", "0"]) == 2
-    monkeypatch.setattr(cli, "find_spec", lambda name: None)
+    monkeypatch.setattr(cli, "find_spec", lambda name: None if name == "langgraph" else object())
     assert attack("--langgraph") == 1
     assert '.[graph]' in capsys.readouterr().err and fake.seen == []
 

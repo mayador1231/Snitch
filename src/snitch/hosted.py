@@ -19,7 +19,7 @@ from datetime import UTC
 from email.utils import parsedate_to_datetime
 
 from snitch import stop
-from snitch.config import MAX_RPM, Settings, is_local_url
+from snitch.config import MAX_RPM, Settings, cause_of, is_local_url
 from snitch.engine import BACKOFF_BASE_S, BACKOFF_CAP_S
 
 MAX_BODY = 10 * 1024 * 1024
@@ -566,8 +566,9 @@ class HostedClient:
                     e.close()
                 except OSError as e:  # timeouts and connection failures: the engine retries the attempt
                     kind = TimeoutError if isinstance(e, TimeoutError) else urllib.error.URLError
-                    why = type(getattr(e, "reason", e)).__name__
-                    raise kind(f"connection failed ({why})") from None
+                    error = kind(f"connection failed ({cause_of(e).__name__})")
+                    error.cause = cause_of(e)
+                    raise error from None
                 except (http.client.HTTPException, ValueError) as e:  # may quote the server's bytes
                     raise HostedRequestError(f"bad HTTP exchange ({type(e).__name__})") from None
                 wait = parse_retry_after(header, now=time.time())

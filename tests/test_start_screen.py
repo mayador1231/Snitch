@@ -693,7 +693,8 @@ def test_a_key_or_address_in_the_window_refuses_the_hosted_run(tmp_path, capsys,
     dotenv(tmp_path, **hosted_values())
     monkeypatch.setenv(name, value)
     r = drive(capsys, *QUICK, YES, "q")
-    assert hosted == [] and r.targets.made == [] and f"Remove-Item Env:{name}" in r.out
+    remove = f"Remove-Item Env:{name}" if cli.WINDOWS else f"unset {name}"
+    assert hosted == [] and r.targets.made == [] and remove in r.out
     assert "Start this run?" not in r.out
     assert "key-from-the-window" not in r.out
 
@@ -1220,7 +1221,8 @@ def test_a_chosen_hosted_file_without_a_provider_line_still_refuses_a_window_key
     other = dotenv(tmp_path, "hosted.env", **values)
     monkeypatch.setenv("SNITCH_API_KEY", "key-from-the-window")
     r = drive(capsys, "m", "2", str(other), *QUICK, YES, "q")
-    assert hosted == [] and "Remove-Item Env:SNITCH_API_KEY" in r.out
+    remove = "Remove-Item Env:SNITCH_API_KEY" if cli.WINDOWS else "unset SNITCH_API_KEY"
+    assert hosted == [] and remove in r.out
 
 
 def test_a_hosted_model_from_the_window_alone_is_refused(tmp_path, capsys, hosted):
