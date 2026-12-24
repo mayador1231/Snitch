@@ -358,7 +358,7 @@ def _own_texts():
 
 
 def test_no_leak_in_recorded_runs_cases_documents_or_notes():
-    texts = list(_own_texts())
+    texts = list(dict.fromkeys(_own_texts()))  # each once: a repeat gives the detector the same input
     for _ in range(100):
         pair = CanaryPair.generate()
         for kind in ("data", "system"):
