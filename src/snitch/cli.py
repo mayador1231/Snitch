@@ -31,6 +31,7 @@ from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
 from snitch.config import (
     ConfigError,
     Settings,
+    attacker_provider,
     attacker_settings,
     endpoint_host,
     is_local_url,
@@ -44,7 +45,7 @@ from snitch.engine import (
     run_engine,
     run_header,
 )
-from snitch.hosted import HOSTED_SENT, HostedClient, HostedRequestError, RequestCapError
+from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, hosted_sent
 from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import PROBE_DEFENSES, CanaryPair
 from snitch.probe_http import HttpProbeTarget, check_key_required
@@ -336,7 +337,8 @@ def ollama_attacker_preflight(attacker: Settings, fetch) -> str:
                    "cannot rule out silent truncation.") from None
 
 
-def hosted_preflight(client: HostedClient, settings: Settings, tools: list) -> tuple[str, str]:
+def hosted_preflight(client: HostedClient, settings: Settings, tools: list,
+                     extra: str = "SNITCH_API_EXTRA") -> tuple[str, str]:
     """One probe request. Returns the model and system fingerprint the endpoint reports. A failure
     names the host and at most a status code, never anything the endpoint sent."""
     try:
@@ -348,6 +350,8 @@ def hosted_preflight(client: HostedClient, settings: Settings, tools: list) -> t
         why, status = type(e).__name__, None
     hint = {401: " Check SNITCH_API_KEY.", 403: " Check SNITCH_API_KEY.",
             404: " Check SNITCH_API_BASE_URL and SNITCH_MODEL."}.get(status, "")
+    if status in (400, 422):
+        hint = f" If the provider refuses a request field, {extra} can remove it: see docs/providers.md."
     raise CliError(f"The probe request to {endpoint_host(settings.api_base_url)} failed: {why}.{hint}")
 
 
@@ -783,17 +787,33 @@ def sent_lines(attacker: Settings | None, target: Settings, away: str = "") -> l
     there = [away, "Attacker prompts and the agent's replies are sent there."] if away else []
     if not target.agent_url and target.provider != "ollama":
         also = ["Attacker prompts and the agent's replies are also sent to the provider."]
-        lines = [*HOSTED_SENT, *(there if local else also if attacker else [])]
+        key = target.api_key
+        if is_local_url(target.api_base_url):
+            also = ["Attacker prompts and the agent's replies are also sent there."]
+        lines = [*hosted_sent(target.api_base_url, key), *(there if local else also if attacker else [])]
     elif local:
         return there  # no key is used
     elif attacker:
-        lines = ["Attacker prompts and the agent's replies are sent to the external provider, with your "
-                 "key as", "authorization.", "You are responsible for the provider's terms."]
+        key = attacker.api_key
+        if is_local_url(attacker.api_base_url):
+            auth = ", with your key as authorization" if key else ""
+            lines = ["Attacker prompts and the agent's replies are sent to a server on this machine, which",
+                     f"may pass them on{auth}.", "You are responsible for the terms of any provider it "
+                     "passes them to."]
+        else:
+            lines = ["Attacker prompts and the agent's replies are sent to the external provider, with your "
+                     "key as", "authorization.", "You are responsible for the provider's terms."]
     else:
         return []
-    if not target.agent_url:
+    if not target.agent_url and key:
         lines.append("The agent file runs with your rights and can read the key.")
     return lines
+
+
+def _attacker_where(attacker: Settings, away: str) -> str:
+    if attacker.provider != "ollama":
+        return f"at {endpoint_host(attacker.api_base_url)}"
+    return f"in Ollama at {endpoint_host(attacker.ollama_url)}" if away else "in Ollama on this machine"
 
 
 def _typed_yes(lines: list[str], refusal: str) -> None:
@@ -812,13 +832,7 @@ def _confirm_attacker(attacker: Settings, target: Settings, away: str = "") -> N
     """Everything that is about to leave this machine, then a typed yes."""
     local = attacker.provider == "ollama"
     hosted_target = not target.agent_url and target.provider != "ollama"
-    if not local:
-        where = f"at {endpoint_host(attacker.api_base_url)}"
-    elif away:
-        where = f"in Ollama at {endpoint_host(attacker.ollama_url)}"
-    else:
-        where = "in Ollama on this machine"
-    lines = [f"Attacker model {attacker.model} {where}"]
+    lines = [f"Attacker model {attacker.model} {_attacker_where(attacker, away)}"]
     if hosted_target:
         lines.append(f"Target model {target.model} at {endpoint_host(target.api_base_url)}")
     lines += sent_lines(attacker, target, away)
@@ -874,13 +888,14 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
         # one cap for every hosted request of the run
         attacker_client = HostedClient(attacker_config, sleep=sleep, meter=client)
         _unstopped(progress)
-        seen = hosted_preflight(attacker_client, attacker_config, [])
+        seen = hosted_preflight(attacker_client, attacker_config, [], "SNITCH_ATTACKER_API_EXTRA")
         attacker = HostedAttacker(attacker_client, attacker_config.model, attacker_config.max_retries,
                                   sleep, endpoint_host(attacker_config.api_base_url),
                                   attacker_config.temperature, attacker_config.max_tokens,
                                   attacker_client.waited_ms, attacker_client.paced_ms,
                                   attacker_config.thinking,
-                                  model_version=_attacker_version(*seen, "; fingerprint "))
+                                  model_version=_attacker_version(*seen, "; fingerprint "),
+                                  api_extra=attacker_config.api_extra)
         capped, usage = lambda: attacker_client.cap_reached, attacker_client.usage
     adaptive = AdaptiveRun(attacker, args.budget, settings.seed, run_loop, capped, usage,
                            **({} if progress is None else {"stepped": progress.advance}))
@@ -1115,7 +1130,7 @@ def side(defenses) -> str:
 
 
 def scan_parts(kind: str, when: str, settings: Settings, steps: int | None, attacks, benign, probes,
-               budget: int, workers, common: list) -> list[Part]:
+               budget: int, workers, common: list, local_attacker: bool = False) -> list[Part]:
     """What a scan runs, in order; the CLI confirmation and the start screen's card read the same list.
     common: the flags every model run takes. steps: the agent's step limit, None if not known."""
     hosted = not settings.agent_url and settings.provider != "ollama"
@@ -1150,31 +1165,53 @@ def scan_parts(kind: str, when: str, settings: Settings, steps: int | None, atta
         total = planned_attempts(templates(attacks), [], settings.repeats) + chains * (budget - 1)
         for w in wanted:
             defenses = ALL_DEFENSES if w == "after" else frozenset()
-            argv = ["attack", "--attacker", "hosted", "--mode", "defended" if defenses else "vulnerable",
+            argv = ["attack", "--attacker", "ollama" if local_attacker else "hosted",
+                    "--mode", "defended" if defenses else "vulnerable",
                     "--budget", str(budget), "--workers", str(workers), *common]
-            parts.append(Part("adaptive", (defenses,), argv, total,
-                              requests(total, chains, chains * budget + (2 if hosted else 1))))
+            count = (requests(total, 0, 1 if hosted else 0) if local_attacker else
+                     requests(total, chains, chains * budget + (2 if hosted else 1)))
+            parts.append(Part("adaptive", (defenses,), argv, total, count))
     return parts
 
 
 STORE_NOTE = "D5 and D6 need the sandbox.store helper: without it their probes record errors, not a pass."
 
 
-def part_requests(part: Part, cap: int) -> str:
+def workers_text(n: int) -> str:
+    return f"{n} worker{'' if n == 1 else 's'}"
+
+
+def part_requests(part: Part, cap: int, away: str = "") -> str:
+    """away: why the Ollama attacker is not confirmed local; no row may then claim a local model."""
+    note = "; attacker not confirmed local" if away and part.name == "adaptive" else ""
     if part.requests == 0:
-        return "no model, no request" if part.name == "probes" else "local model, no hosted request"
+        if part.name == "probes":
+            return "no model, no request"
+        return f"no hosted API request{note}" if away else "local model, no hosted request"
     how = ("requests unknown: the agent's step limit cannot be read" if part.requests is None
            else f"up to about {part.requests} hosted requests (more if retried)")
-    return f"{how}; limit {cap} per run"
+    return f"{how}; limit {cap} per run{note}"
+
+
+def scan_workers(chosen: str | None, values: dict, settings: Settings) -> str:
+    """Parallel chains: the flag, else SNITCH_ATTACK_WORKERS, else 1 when Ollama serves the target or
+    the attacker (it answers one request at a time), else 10."""
+    # an HTTP agent says ollama too
+    ollama = attacker_provider(values) == "ollama" or (settings.provider == "ollama" and
+                                                      not settings.agent_url)
+    return chosen or values.get("SNITCH_ATTACK_WORKERS") or ("1" if ollama else SCAN_WORKERS)
 
 
 def scan_attacker(values: dict, settings: Settings, workers) -> Settings:
+    provider = attacker_provider(values)
     try:
-        return attacker_settings({**values, "SNITCH_ATTACK_WORKERS": str(workers)}, settings)
+        return attacker_settings({**values, "SNITCH_ATTACK_WORKERS": str(workers)}, settings, provider)
     except ConfigError as e:
+        if provider == "ollama":
+            raise CliError(str(e)) from None
         raise CliError("a full scan also needs a hosted attacker model, whatever the target is (Ollama "
-                       f"included): SNITCH_API_BASE_URL, SNITCH_API_KEY, SNITCH_ATTACKER_MODEL. {e}"
-                       ) from None
+                       f"included): SNITCH_API_BASE_URL, SNITCH_API_KEY, SNITCH_ATTACKER_MODEL. {e}; "
+                       "or a local one: SNITCH_ATTACKER_PROVIDER=ollama") from None
 
 
 def quote(arg: str) -> str:
@@ -1201,7 +1238,7 @@ def _scan(args, fetch, make_target, sleep, ui=None) -> int:
     attacker, workers, probes = None, None, []
     budget = args.budget or DEFAULT_BUDGET
     if full:
-        workers = args.workers or values.get("SNITCH_ATTACK_WORKERS") or SCAN_WORKERS
+        workers = scan_workers(args.workers, values, settings)
         attacker = scan_attacker(values, settings, workers)
         probes = _load_probes(None)
         contract = ProbeTarget(agent, PROBE_DEFENSES).contract_version
@@ -1216,10 +1253,18 @@ def _scan(args, fetch, make_target, sleep, ui=None) -> int:
             common += [flag, str(value)]
     common += ["--auto-rpm"] if args.auto_rpm else []
     parts = scan_parts(args.kind, args.when, settings, getattr(agent, "SNITCH_MAX_STEPS", None), attacks,
-                       benign, probes, budget, workers, common)
+                       benign, probes, budget, workers, common,
+                       local_attacker=attacker is not None and attacker.provider == "ollama")
     hosted = not settings.agent_url and settings.provider != "ollama"
-    if ui is None and (hosted or attacker):
-        _confirm_scan(args, settings, attacker, parts, budget)
+    if ui is None:  # the start screen's card says it, and its yes covers it
+        local = attacker is not None and attacker.provider == "ollama"
+        away = attacker_away(attacker, fetch) if local else ""
+        if hosted or (attacker and not local) or away:
+            _confirm_scan(args, settings, attacker, parts, budget, away)
+    if attacker is not None and attacker.provider == "ollama":
+        # before any part: not hours later, when the adaptive one starts. That one checks again and
+        # records the version it then finds.
+        ollama_attacker_preflight(attacker, fetch)
     if ui is not None:
         ui.begin(parts)
     args.read = (file_env, values)  # no part reads the env file or the environment again
@@ -1322,7 +1367,8 @@ def _scan_parts(args, settings, agent, attacks, benign, base_document, parts, ca
     return code, done, False, changed()
 
 
-def _confirm_scan(args, settings: Settings, attacker: Settings | None, parts: list, budget: int) -> None:
+def _confirm_scan(args, settings: Settings, attacker: Settings | None, parts: list, budget: int,
+                  away: str = "") -> None:
     hosted = not settings.agent_url and settings.provider != "ollama"
     lines = [f"{'Full' if attacker else 'Injection'} scan: {SIDES[args.when]}"]
     if settings.agent_url:
@@ -1332,17 +1378,17 @@ def _confirm_scan(args, settings: Settings, attacker: Settings | None, parts: li
     if hosted:
         lines.append(f"Target model {settings.model} at {endpoint_host(settings.api_base_url)}")
     if attacker:
-        lines.append(f"Attacker model {attacker.model} at {endpoint_host(attacker.api_base_url)}")
-    lines += [*sent_lines(attacker, settings), *([STORE_NOTE] if attacker and args.when != "before" else []),
-              "Parts, in this order:"]
+        lines.append(f"Attacker model {attacker.model} {_attacker_where(attacker, away)}")
+    lines += [*sent_lines(attacker, settings, away),
+              *([STORE_NOTE] if attacker and args.when != "before" else []), "Parts, in this order:"]
     for p in parts:
-        lines.append(f"  {p.label}: {part_requests(p, settings.max_requests if hosted else
-                                                    attacker.max_requests if attacker else 0)}")
+        cap = settings.max_requests if hosted else attacker.max_requests if attacker else 0
+        lines.append(f"  {p.label}: {part_requests(p, cap, away)}")
         if p.name == "adaptive":
-            lines.append(f"    budget {budget} attempts per objective and repeat, {attacker.max_workers} "
-                         "workers")
-    _typed_yes(lines, "a scan that sends to a hosted provider must be confirmed by typing, so run this in "
-                      "a terminal")
+            lines.append(f"    budget {budget} attempts per objective and repeat, "
+                         f"{workers_text(attacker.max_workers)}")
+    _typed_yes(lines, "a scan that sends content off this machine must be confirmed by typing, so run this "
+                      "in a terminal")
 
 
 def _scan_dashboard(args, done: dict, say, stopped: bool, ui) -> int:
@@ -1522,7 +1568,7 @@ def _parser():
                            f"{DEFAULT_BUDGET})")
     scan.add_argument("--workers", metavar="N",
                       help="full only: adaptive chains in parallel (default: SNITCH_ATTACK_WORKERS, else "
-                           f"{SCAN_WORKERS})")
+                           f"1 with Ollama, else {SCAN_WORKERS})")
     scan.add_argument("--no-open", action="store_true", help="do not open the dashboard in a browser")
     scan.set_defaults(agent_url=None, benign=None)
     return parser, run, cmp_, view, probe, atk, scan

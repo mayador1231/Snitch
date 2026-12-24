@@ -1607,3 +1607,63 @@ def test_a_file_that_breaks_while_the_submenu_is_open_starts_nothing(tmp_path, c
 def test_a_step_limit_that_cannot_be_read_is_said():
     part = cli.Part("injections", ((),), [], 10, None)
     assert "requests unknown: the agent's step limit cannot be read" in cli.part_requests(part, 500)
+
+
+def test_the_adaptive_duration_needs_the_same_attacker(tmp_path):
+    from tests.attack_sample import synthetic
+    (tmp_path / "reports").mkdir()
+    path, _ = synthetic(tmp_path / "reports")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["header"].update(attacker="ollama", attacker_model="att:7b")
+    data["timing"]["run_wall_ms"] = 125_000
+    path.write_text(json.dumps(data), encoding="utf-8")
+    model, repeats = data["header"]["model"], data["header"]["repeats"]
+    took = start_screen.estimate("attack", model, repeats, attacker=("ollama", "att:7b"))
+    assert took == "about 2m05s (rough)"
+    for other in (("hosted", "att:7b"), ("ollama", "other:1b")):
+        assert start_screen.estimate("attack", model, repeats, attacker=other) == (
+            "tens of minutes to hours (a guess)")
+
+
+def local_server_values():
+    return {**hosted_values(SNITCH_API_BASE_URL="http://127.0.0.1:1234/v1"), "SNITCH_API_KEY": ""}
+
+
+def test_a_local_server_without_a_key_is_configured(tmp_path, monkeypatch):
+    monkeypatch.delenv("SNITCH_MODEL")
+    dotenv(tmp_path, **local_server_values())
+    s = status()
+    assert s.items[:2] == ["Provider: Hosted CONFIGURED", "Model: hosted-model CONFIGURED"] and s.ready
+
+
+def test_a_local_server_run_asks_and_hides_nothing_without_a_key(tmp_path, capsys, monkeypatch, hosted):
+    monkeypatch.delenv("SNITCH_MODEL")
+    dotenv(tmp_path, **local_server_values())
+    r = drive(capsys, *QUICK, YES, "q")
+    assert [s.api_key for s in hosted] == [""] and len(r.targets.made) == 1
+    for needle in ("Host       127.0.0.1:1234", "(runs with your rights)", "a server on this machine"):
+        assert needle in r.out, needle
+    assert "external provider" not in r.out and "read the key" not in r.out and "(hidden)" not in r.out
+
+
+def test_hiding_an_absent_key_changes_nothing():
+    assert start_screen._hide("abc", ("",)) == "abc" and start_screen._hide("abc", ("b",)) == "a(hidden)c"
+
+
+@pytest.mark.parametrize("url,key,said,not_said", [
+    ("http://127.0.0.1:1234/v1", "", ["this machine, which may pass it on", "any provider it passes"],
+     ["with your key", "the provider's terms"]),
+    ("http://127.0.0.1:1234/v1", "k" * 16, ["may pass it on", "with your key as authorization"], []),
+    ("https://api.example/v1", "k" * 16,
+     ["with your key as authorization", "You are responsible for the provider's terms."], ["this machine"])])
+def test_the_notice_of_a_chosen_hosted_file(tmp_path, capsys, monkeypatch, url, key, said, not_said):
+    monkeypatch.delenv("SNITCH_MODEL")
+    values = {**hosted_values(SNITCH_API_BASE_URL=url, SNITCH_AGENT_FILE=str(TINY)), "SNITCH_API_KEY": key}
+    monkeypatch.delenv("SNITCH_AGENT_FILE")
+    other = dotenv(tmp_path, "hosted.env", **values)
+    out = drive(capsys, "m", "3", str(other), "q", fetch=two_models()).out
+    notice = " ".join(out[out.index("Sent to "):].split("\n")[:4])
+    for needle in said:
+        assert needle in notice, needle
+    for needle in not_said:
+        assert needle not in notice, needle

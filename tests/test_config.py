@@ -1,8 +1,18 @@
 import dataclasses
+import json
 
 import pytest
 
-from snitch.config import ConfigError, Settings, attacker_settings
+from snitch.cli import read_env_file
+from snitch.config import (
+    ConfigError,
+    Settings,
+    attacker_provider,
+    attacker_settings,
+    endpoint_host,
+    is_local_url,
+    parse_agent_url,
+)
 
 
 def test_defaults():
@@ -270,3 +280,135 @@ def test_an_ollama_attacker_takes_an_ollama_targets_model_and_reads_no_hosted_se
     assert (s.model, s.provider, s.max_workers, s.max_tokens, s.thinking) == ("m", "ollama", 3, 9, "off")
     with pytest.raises(ConfigError, match="SNITCH_API_BASE_URL"):
         attacker_settings(env, Settings.from_env(env))
+
+
+def test_the_attacker_provider_is_openai_compatible_unless_it_says_ollama():
+    assert attacker_provider({}) == attacker_provider({"SNITCH_ATTACKER_PROVIDER": ""}) == "openai-compatible"
+    assert attacker_provider({"SNITCH_ATTACKER_PROVIDER": "ollama"}) == "ollama"
+    with pytest.raises(ConfigError, match="SNITCH_ATTACKER_PROVIDER") as e:
+        attacker_provider({"SNITCH_ATTACKER_PROVIDER": "zq-bad"})
+    assert "zq-bad" not in str(e.value)
+
+
+# ---- a bracketed authority must be nothing but [address][:port] ----
+LOOKALIKES = ["[::1].attacker.example", "attacker.example[::1]", "[localhost].attacker.example",
+              "attacker.example[::1]:8080", "[::1]attacker.example:8080"]
+
+
+@pytest.mark.parametrize("netloc", LOOKALIKES)
+def test_a_lookalike_of_a_local_address_is_local_nowhere(netloc):
+    url = f"http://{netloc}/v1"
+    assert not is_local_url(url)
+    assert endpoint_host(url) == "unknown"
+    with pytest.raises(ConfigError, match="agent URL"):
+        parse_agent_url(url)  # so --allow-remote-agent cannot be skipped
+    with pytest.raises(ConfigError, match="SNITCH_API_BASE_URL must be a valid URL"):
+        Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_PROVIDER": "openai-compatible",
+                           "SNITCH_API_BASE_URL": f"https://{netloc}/v1", "SNITCH_API_KEY": "k" * 16})
+
+
+@pytest.mark.parametrize("netloc", ["[::1]:8080", "localhost:1234", "127.0.0.1", "[::1]", "localhost:"])
+def test_plain_local_addresses_stay_local(netloc):
+    url = f"http://{netloc}"
+    assert is_local_url(url) and endpoint_host(url) != "unknown" and parse_agent_url(url).local
+
+
+# ---- SNITCH_API_EXTRA ----
+def hosted(**more):
+    return {"SNITCH_MODEL": "m", "SNITCH_PROVIDER": "openai-compatible",
+            "SNITCH_API_BASE_URL": "https://api.example/v1", "SNITCH_API_KEY": "k9-" * 4, **more}
+
+
+VARIABLES = ["SNITCH_API_EXTRA", "SNITCH_ATTACKER_API_EXTRA"]
+
+
+def read_extra(variable, value, **more):
+    env = hosted(**{variable: value}, **more)
+    settings = Settings.from_env(env)
+    return (settings if variable == "SNITCH_API_EXTRA" else attacker_settings(env, settings)).api_extra
+
+
+@pytest.mark.parametrize("variable", VARIABLES)
+def test_api_extra_is_stored_canonically_and_empty_means_none(variable):
+    assert read_extra(variable, '{ "seed": null, "b": {"z": 1, "a": "é"} }') == \
+        '{"b":{"a":"\\u00e9","z":1},"seed":null}'
+    for value in ("", "   ", "{}"):
+        assert read_extra(variable, value) == ""
+
+
+def test_the_attacker_never_inherits_the_targets_extra_nor_the_other_way():
+    env = hosted(SNITCH_API_EXTRA='{"a":1}')
+    target = Settings.from_env(env)
+    assert target.api_extra == '{"a":1}' and attacker_settings(env, target).api_extra == ""
+    env = hosted(SNITCH_ATTACKER_API_EXTRA='{"b":2}')
+    target = Settings.from_env(env)
+    assert target.api_extra == "" and attacker_settings(env, target).api_extra == '{"b":2}'
+
+
+BAD = ["[1]", '"text"', "1", "null", "not json", '{"a":1,"a":2}', '{"x":{"a":1,"a":2}}', '{"a":NaN}',
+       '{"a":Infinity}', '{"a":-Infinity}', '{"a":1e999}', '{"a":"' + "x" * 2000 + '"}',
+       '{"a":' + "[" * 1500 + "]" * 400 + "}"]
+BAD += [json.dumps({name: value}) for name in ("model", "messages", "tools", "stream", "n", "tool_choice",
+                                               "functions", "function_call") for value in (None, "SECRET")]
+BAD += ['{"temperature":1}', '{"seed":5}', '{"max_tokens":9}', '{"\\u006dodel":"SECRET"}']
+
+
+@pytest.mark.parametrize("variable", VARIABLES)
+@pytest.mark.parametrize("value", BAD)
+def test_a_bad_api_extra_is_refused_without_printing_it(variable, value):
+    with pytest.raises(ConfigError) as e:
+        read_extra(variable, value)
+    assert str(e.value).startswith(variable + " ")
+    assert "SECRET" not in str(e.value) and "xxxx" not in str(e.value)
+
+
+def test_api_extra_length_limit_is_exact():
+    assert read_extra("SNITCH_API_EXTRA", '{"a":"' + "x" * 1992 + '"}')
+
+
+KEY = 'Zq"\\9-secret/key'  # characters JSON escapes
+SPELLED = "".join(f"\\u{ord(c):04x}" for c in KEY)
+
+
+@pytest.mark.parametrize("variable", VARIABLES)
+@pytest.mark.parametrize("value", [json.dumps({"a": KEY}), json.dumps({KEY: 1}),
+                                   json.dumps({"a": [{"b": f"x {KEY} y"}]}), '{"a":"' + SPELLED + '"}',
+                                   '{"' + SPELLED + '":null}'])
+def test_the_key_is_refused_in_any_spelling(variable, value):
+    with pytest.raises(ConfigError, match="contains the API key") as e:
+        read_extra(variable, value, SNITCH_API_KEY=KEY)
+    assert KEY not in str(e.value) and "secret" not in str(e.value)
+
+
+def test_a_digit_key_written_as_a_number_is_refused():
+    with pytest.raises(ConfigError, match="contains the API key"):
+        read_extra("SNITCH_API_EXTRA", '{"a":1234567890123}', **{"SNITCH_API_" + "KEY": "1234567890123"})
+
+
+def test_api_extra_is_ignored_where_nothing_hosted_is_used():
+    bad = {"SNITCH_API_EXTRA": "not json", "SNITCH_ATTACKER_API_EXTRA": "not json"}
+    for more in ({}, {"SNITCH_AGENT_URL": "http://127.0.0.1:9"}):
+        env = {"SNITCH_MODEL": "m", "SNITCH_ATTACKER_MODEL": "a", **bad, **more}
+        settings = Settings.from_env(env)
+        assert settings.api_extra == ""
+        assert attacker_settings(env, settings, "ollama").api_extra == ""
+
+
+def test_api_extra_reads_from_an_env_file_as_written(tmp_path):
+    path = tmp_path / "e.env"
+    for line in ('{"provider": {"order": ["a#b"]}, "seed": null}', "'{\"seed\": null}'"):
+        path.write_text(f"SNITCH_API_EXTRA={line}\n", encoding="utf-8")
+        assert Settings.from_env(hosted(**read_env_file(path))).api_extra.endswith('"seed":null}')
+
+
+@pytest.mark.parametrize("value", ['{"Model":"other"}', '{"MESSAGES":null}', '{"Tool_Choice":"none"}',
+                                   '{"me\\u017f\\u017fage\\u017f":[]}', '{"Temperature":0}',
+                                   '{"SEED":null}', '{"Max_Tokens":null}'])
+def test_protected_names_are_refused_in_any_case(value):
+    # a Go server (Ollama /v1) matches field names without case
+    with pytest.raises(ConfigError, match="^SNITCH_API_EXTRA can"):
+        read_extra("SNITCH_API_EXTRA", value)
+
+
+def test_exactly_spelled_removals_and_other_mixed_case_names_stay_allowed():
+    assert read_extra("SNITCH_API_EXTRA", '{"seed":null,"Reasoning_Effort":"none"}')

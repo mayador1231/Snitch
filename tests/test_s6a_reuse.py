@@ -121,7 +121,8 @@ def assert_fresh(capsys, src, *needles):
     return line
 
 
-CHANGED = {
+CHANGED = {"api_extra": '{"a":1}', "attacker_api_extra": '{"a":1}',
+           
     "snitch_version": "0.1.9", "run_kind": "smoke", "adapter_kind": "other", "agent_id": "Other",
     "agent_fingerprint": "f" * 64, "agent_fingerprint_method": "other", "agent_max_steps": 2,
     "model": "other", "model_version": "sha256:other", "ollama_version": "0.0.1", "temperature": 0.5,
@@ -152,7 +153,7 @@ def test_one_different_header_field_means_a_fresh_run(tmp_path, capsys, name):
     src = source()
 
     def change(d):
-        assert d["header"][name] != CHANGED[name]
+        assert d["header"].get(name, "") != CHANGED[name]
         d["header"][name] = CHANGED[name]
         if name == "provider":
             d["hosted"] = HOSTED

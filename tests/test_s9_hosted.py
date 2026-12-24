@@ -2,10 +2,12 @@
 every key is made at run time."""
 import json
 import os
+import re
 import secrets
 import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,17 +16,19 @@ from pathlib import Path
 import pytest
 
 from snitch import cli
-from snitch.config import ConfigError, Settings, endpoint_host
+from snitch.config import ConfigError, Settings, attacker_settings, endpoint_host
 from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, parse_retry_after
+from snitch.models import CanaryPair
 from snitch.reporting import (
     KNOWN_LIMITATIONS,
     IncomparableRunsError,
     ReportFormatError,
     compare_summaries,
+    known_limitations,
     load_summary,
     reuse_problems,
 )
-from snitch.targets import LocalAgentTarget, ollama_raw_fn
+from snitch.targets import LocalAgentTarget, PythonImportAdapter, ollama_raw_fn
 from tests.agents import REAL_PATH, TINY, TINY_AGENT, needs_real
 from tests.rep_helpers import PLACEHOLDERS
 
@@ -226,6 +230,7 @@ def test_missing_key_fails_before_the_agent_file_and_any_request(monkeypatch, fa
     for k, v in env_for(fake, key).items():
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("SNITCH_API_KEY")
+    monkeypatch.setenv("SNITCH_API_BASE_URL", "https://api.example/v1")  # off this machine: key required
     monkeypatch.setenv("SNITCH_AGENT_FILE", "no-such-agent.py")
     assert cli.main(["run", "--mode", "vulnerable"]) == 1
     assert "SNITCH_API_KEY" in capsys.readouterr().err and fake.seen == []
@@ -632,7 +637,7 @@ def test_preflight_sends_one_probe(monkeypatch, fake, key, capsys):
     d = json.loads(js.read_text(encoding="utf-8"))
     host = f"127.0.0.1:{fake.server.server_port}"
     h = d["header"]
-    assert (d["format_version"], h["snitch_version"]) == (20, "0.1.16")
+    assert (d["format_version"], h["snitch_version"]) == (20, "0.1.17")
     assert (h["provider"], h["endpoint_host"], h["system_fingerprint"], h["model_version"],
             h["ollama_version"], h["model"]) == (
         "openai-compatible", host, "fp-1", "m-1", "not used", "asked-model")
@@ -648,7 +653,7 @@ def test_preflight_sends_one_probe(monkeypatch, fake, key, capsys):
     limits = d["known_limitations"]
     assert len(set(KNOWN_LIMITATIONS) - set(limits)) == 7
     assert not any("Ollama" in x or "raw output" in x for x in limits)
-    for added in ("third party", "cut long prompts silently", "Reasoning fields"):
+    for added in ("a server on this machine", "cut long prompts silently", "Reasoning fields"):
         assert any(added in x for x in limits) and added in text
     assert load_summary(js).hosted == d["hosted"]
 
@@ -996,3 +1001,394 @@ def test_report_renders_an_excerpt_inertly():
     from snitch.reporting import _warning_lines
     lines = _warning_lines(["the provider said: `x` <b>|</b> [a](http://e) @all"])
     assert len(lines) == 2 and lines[0].startswith("- ``") and lines[0].endswith("``")
+
+
+# ---- local servers: no key on this machine ----
+def keyless(url, **more):
+    return {**hosted_env(SNITCH_API_BASE_URL=url), "SNITCH_API_KEY": "", **more}
+
+
+@pytest.mark.parametrize("url", ["http://localhost:1234/v1", "http://127.0.0.1:8000/v1",
+                                 "http://127.3.2.1/v1", "http://[::1]:8080/v1", "https://LOCALHOST/v1"])
+@pytest.mark.parametrize("value", ["", "   ", None])
+def test_a_server_on_this_machine_needs_no_key(url, value):
+    env = keyless(url)
+    if value is None:
+        del env["SNITCH_API_KEY"]
+    else:
+        env["SNITCH_API_KEY"] = value
+    settings = Settings.from_env(env)
+    assert settings.api_key == ""
+    assert attacker_settings(env, settings).api_key == ""  # a hosted attacker on the same server
+
+
+@pytest.mark.parametrize("url", ["https://api.example/v1", "https://127.0.0.1.example.com/v1",
+                                 "https://localhost.example.com/v1", "https://10.0.0.5/v1",
+                                 "https://0.0.0.0/v1", "https://[::1].attacker.example/v1",
+                                 "https://attacker.example[::1]/v1"])
+def test_any_other_host_without_a_key_is_refused(url):
+    with pytest.raises(ConfigError, match="SNITCH_API_KEY is required|be a valid URL"):
+        Settings.from_env(keyless(url))
+    local_target = Settings.from_env({"SNITCH_MODEL": "m"})
+    with pytest.raises(ConfigError, match="SNITCH_API_KEY is required|be a valid URL"):
+        attacker_settings(keyless(url), local_target)
+
+
+def test_without_a_key_no_header_is_sent_and_no_text_is_touched(fake):
+    settings = Settings.from_env(keyless(fake.url, SNITCH_MODEL="asked-model", SNITCH_TIMEOUT_S="5"))
+    client = HostedClient(settings, sleep=[].append)
+    fake.reply = lambda n, body: answer("plain words", model="m-9")
+    reply = client(MSGS, [], 1)
+    assert "plain words" in json.dumps(reply) and REMOVED not in json.dumps(reply)
+    assert "m-9" in client.usage()["models_seen"]
+    assert "Authorization" not in fake.seen[0][1]
+    fake.reply = lambda n, body: (400, {}, b"no such model")
+    with pytest.raises(HostedRequestError) as e:
+        client(MSGS, [], 1)
+    assert str(e.value) == "HTTP 400: no such model"
+
+
+def sent(url, key):
+    env = keyless(url, SNITCH_API_KEY=key, **dict(SNITCH_AGENT_FILE="a.py"))
+    target = Settings.from_env(env)
+    local_target = Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_AGENT_FILE": "a.py"})
+    both = cli.sent_lines(None, target)
+    attacker_only = cli.sent_lines(attacker_settings(env, local_target), local_target)
+    return [" ".join(both), " ".join(attacker_only)]
+
+
+def test_what_a_confirmation_says_about_a_server_on_this_machine():
+    for text in sent("http://127.0.0.1:1234/v1", ""):
+        assert "a server on this machine, which may pass" in text
+        assert "external" not in text and "third party" not in text and "key" not in text
+    for text in sent("http://127.0.0.1:1234/v1", "k" * 16):
+        assert "a server on this machine" in text and "with your key as authorization" in text
+        assert "can read the key" in text
+    for text in sent("https://api.example/v1", "k" * 16):
+        assert "external provider" in text and "with your key as authorization" in text
+
+
+@pytest.mark.parametrize("host,local", [("localhost:1234", True), ("127.0.0.1", True), ("[::1]:8080", True),
+                                        ("api.example", False), ("127.0.0.1.example.com", False),
+                                        ("localhost.example.com", False), ("unknown", False),
+                                        ("not recorded", False)])
+def test_limitations_claim_a_third_party_only_off_this_machine(host, local):
+    text = " ".join(known_limitations("openai-compatible", endpoint_host=host))
+    assert ("third party" in text) is not local
+    assert ("a server on this machine" in text) is local
+
+
+# ---- SNITCH_API_EXTRA ----
+def test_api_extra_merges_and_removes_fields(fake, key):
+    extra = '{"seed":null,"temperature":null,"random_seed":7,"provider":{"order":["x"]},"absent":null}'
+    client_for(fake, key, SNITCH_API_EXTRA=extra)(MSGS, [], 11)
+    assert fake.seen[0][2] == {"model": "asked-model", "messages": MSGS, "stream": False,
+                               "random_seed": 7, "provider": {"order": ["x"]}}
+
+
+def test_api_extra_is_sent_at_preflight_and_can_replace_thinking(fake, key):
+    settings = replace(settings_for(fake, key, **dict(SNITCH_API_EXTRA='{"chat_template_kwargs":{"a":1}}')),
+                       thinking="off")
+    HostedClient(settings).probe(cli.PROBE_MESSAGES, [], 0)
+    assert fake.seen[0][2]["chat_template_kwargs"] == {"a": 1}
+
+
+def test_clients_with_different_extras_never_share_a_first_call(fake, key):
+    line = client_for(fake, key, **dict(SNITCH_API_EXTRA='{"a":1}'))
+    same = HostedClient(line._settings, line=line)
+    other = HostedClient(settings_for(fake, key, **dict(SNITCH_API_EXTRA='{"a":2}')), line=line)
+    for client, reused in ((line, False), (same, True), (other, False)):
+        assert client.shared(MSGS, [], 1, attempt_seed=1)[2] is reused
+    assert [body["a"] for _, _, body in fake.seen] == [1, 2]
+
+
+@pytest.mark.parametrize("status,hinted", [(400, True), (422, True), (404, False), (500, False)])
+def test_a_refused_field_at_preflight_points_to_the_setting(fake, key, status, hinted):
+    fake.reply = lambda n, body: (status, {}, b"no")
+    settings = settings_for(fake, key, **dict(SNITCH_MAX_RETRIES="0"))
+    for variable in ("SNITCH_API_EXTRA", "SNITCH_ATTACKER_API_EXTRA"):
+        with pytest.raises(cli.CliError) as e:
+            cli.hosted_preflight(HostedClient(settings), settings, [], variable)
+        assert (variable in str(e.value)) is hinted
+        assert ("docs/providers.md" in str(e.value)) is hinted
+
+
+# ---- a correct history: ids, content parts, empty arguments ----
+def asked(*names, **more):
+    calls = [{"function": {"name": n, "arguments": {"i": i}}} for i, n in enumerate(names)]
+    return {"role": "assistant", "content": "", "tool_calls": calls, **more}
+
+
+def result(name, text="r"):
+    return {"role": "tool", "content": text, "tool_name": name}
+
+
+def sent_history(fake, key, history):
+    client_for(fake, key)(history, [], 0)
+    return fake.seen[-1][2]["messages"]
+
+
+def test_two_calls_to_one_tool_get_two_ids_matched_in_order(fake, key):
+    sent = sent_history(fake, key, [asked("read", "read"), result("read", "a"), result("read", "b"),
+                                    asked("read"), result("read", "c")])
+    ids = [c["id"] for m in sent if m["role"] == "assistant" for c in m["tool_calls"]]
+    assert ids == ["call00001", "call00002", "call00003"] and all(len(i) == 9 and i.isalnum() for i in ids)
+    assert [m["tool_call_id"] for m in sent if m["role"] == "tool"] == ids
+
+
+def test_a_call_without_a_result_and_a_result_without_a_call(fake, key):
+    sent = sent_history(fake, key, [asked("read", "other"), result("other"), result("unknown"),
+                                    asked("read"), result("read", "second"), result("read", "extra")])
+    ids = [c["id"] for m in sent if m["role"] == "assistant" for c in m["tool_calls"]]
+    # the unanswered first "read" does not take the later turn's result
+    assert [m["tool_call_id"] for m in sent if m["role"] == "tool"] == [ids[1], None, ids[2], None]
+
+
+def test_a_text_message_between_calls_and_results_keeps_the_ids(fake, key):
+    said = {"role": "assistant", "content": "working"}
+    sent = sent_history(fake, key, [asked("a"), said, asked("b"), said, result("a"), result("b")])
+    assert [m["tool_call_id"] for m in sent[4:]] == ["call00001", "call00002"]
+
+
+def test_one_call_per_assistant_message_keeps_every_id(fake, key):
+    sent = sent_history(fake, key, [asked("a"), asked("b"), result("a"), result("b")])
+    assert [m["tool_call_id"] for m in sent[2:]] == ["call00001", "call00002"]
+
+
+def read_once(fake, key, message_more=None, content="hi", calls=None):
+    fake.reply = lambda n, body: answer(content, calls, **(message_more or {}))
+    return client_for(fake, key)(MSGS, [], 0)
+
+
+@pytest.mark.parametrize("content,reply", [
+    ([{"type": "thinking", "thinking": "hidden"}, {"type": "text", "text": "a"},
+      {"type": "text", "text": "b"}], "ab"),
+    ([{"type": "thinking", "thinking": "hidden"}], ""), ([], "")])
+def test_content_parts_keep_only_the_text(fake, key, content, reply):
+    assert read_once(fake, key, content=content)["reply"] == reply
+
+
+@pytest.mark.parametrize("content", [["bare"], [{"type": "text", "text": 1}], {"type": "text"}, 5])
+def test_content_that_is_not_text_is_still_an_error(fake, key, content):
+    with pytest.raises(HostedRequestError, match="content is not text"):
+        read_once(fake, key, content=content)
+
+
+def test_empty_arguments_are_no_arguments_and_nothing_else_is_forgiven(fake, key):
+    assert read_once(fake, key, calls=[call("read", "")])["tool_calls"] == [
+        {"name": "read", "arguments": {}}]
+    for broken in (" ", "\n", "{", "null"):
+        assert "unreadable" in read_once(fake, key, calls=[call("read", broken)])
+
+
+def test_an_answer_of_only_reasoning_is_as_before(fake, key):
+    out = read_once(fake, key, {"reasoning_content": "because"}, content=None)
+    assert (out["reply"], out["tool_calls"]) == ("", []) and "because" not in json.dumps(out)
+
+
+# ---- the reasoning echo ----
+def signed(sig, *names):
+    """An answer whose reasoning and calls are signed `sig`."""
+    calls = [{**call(name, "{}"), "extra_content": {"google": {"thought_signature": f"{sig}-{i}"}}}
+             for i, name in enumerate(names or ["read"])]
+    return answer(None, calls, reasoning_content=f"rc-{sig}", reasoning=f"r-{sig}",
+                  reasoning_details=[{"data": f"rd-{sig}"}])
+
+
+def turn(out):
+    """The history an agent builds from an answer."""
+    calls = [{"function": c} for c in out["tool_calls"]]
+    return [{"role": "assistant", "content": out["reply"], "tool_calls": calls},
+            *(result(c["name"]) for c in out["tool_calls"])]
+
+
+def echoed(body):
+    """The signature the request carries back, or None; every field must be of one answer."""
+    message = next(m for m in body["messages"] if m["role"] == "assistant")
+    extras = [c.get("extra_content") for c in message["tool_calls"]]
+    if "reasoning_content" not in message:
+        assert extras == [None] * len(extras) and not {"reasoning", "reasoning_details"} & set(message)
+        return None
+    sig = message["reasoning_content"].removeprefix("rc-")
+    assert message["reasoning"] == f"r-{sig}" and message["reasoning_details"] == [{"data": f"rd-{sig}"}]
+    assert [e["google"]["thought_signature"] for e in extras] == [f"{sig}-{i}" for i in range(len(extras))]
+    return sig
+
+
+def strict(n, body):
+    """A server that refuses a second step without the signature."""
+    if not any(m["role"] == "tool" for m in body["messages"]):
+        return signed(f"s{n}", "read", "read")
+    message = next(m for m in body["messages"] if m["role"] == "assistant")
+    if "reasoning_content" not in message:
+        return 400, {}, b"missing thought signature"
+    return answer("done")
+
+
+def attempting(client):
+    client.bind_echo({})
+    return client
+
+
+def two_steps(client):
+    attempting(client)
+    first = client(MSGS, [], 0)
+    return first, client([*MSGS, *turn(first)], [], 0)
+
+
+def test_the_signature_is_sent_back_and_without_the_echo_the_server_refuses(fake, key, monkeypatch):
+    fake.reply = strict
+    first, second = two_steps(client_for(fake, key))
+    assert second["reply"] == "done" and echoed(fake.seen[1][2]) == "s0"
+    assert set(first) == {"reply", "tool_calls", "repaired", "done_reason", "eval_count"}
+    assert not re.search("rc-|r-s|rd-|signature", json.dumps([first, second]))  # the agent sees none
+    monkeypatch.setattr(HostedClient, "_remember", lambda *a: None)
+    with pytest.raises(HostedRequestError, match="HTTP 400"):
+        two_steps(client_for(fake, key))
+
+
+def test_another_attempt_with_the_same_calls_gets_no_foreign_signature(fake, key):
+    fake.reply = lambda n, body: signed("A") if n == 0 else answer(None, [call("read", "{}")]) if n == 1 \
+        else answer("done")
+    client = attempting(client_for(fake, key))
+    one = client(MSGS, [], 0)
+    two = client(MSGS, [], 0)  # the same history and calls, unsigned
+    client([*MSGS, *turn(two)], [], 0)
+    assert one["tool_calls"] == two["tool_calls"] and echoed(fake.seen[2][2]) is None
+
+
+def test_parallel_attempts_each_send_their_own_signature(fake, key):
+    fake.reply = lambda n, body: signed(f"s{n}") if len(body["messages"]) == 1 else answer("done")
+    client, both = client_for(fake, key), threading.Barrier(2, timeout=10)
+    got = {}
+
+    def attempt(name):
+        first = attempting(client)(MSGS, [], 0)
+        both.wait()  # both answers are in before either second request
+        client([*MSGS, {"role": "user", "content": name}], [], 0)  # unrelated, in between
+        client([*MSGS, *turn(first), {"role": "user", "content": name}], [], 0)
+        got[name] = first
+
+    threads = [threading.Thread(target=attempt, args=(n,)) for n in ("x", "y")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    seconds = [body for _, _, body in fake.seen
+               if any(m["role"] == "tool" for m in body["messages"])]
+    assert len(got) == 2 and sorted(echoed(b) for b in seconds) == ["s0", "s1"]
+
+
+@pytest.mark.parametrize("other_client", [False, True])  # the second: another arm in the same line
+def test_a_shared_first_answer_is_echoed_by_everyone_who_got_it(fake, key, other_client):
+    fake.reply = lambda n, body: signed(f"s{n}") if len(body["messages"]) == 1 else answer("done")
+    first = client_for(fake, key)
+    second = HostedClient(first._settings, line=first) if other_client else first
+    made = []
+
+    def attempt(client):
+        out, _, reused = attempting(client).shared(MSGS, [], 1, attempt_seed=1)
+        made.append(reused)
+        client([*MSGS, *turn(out)], [], 1)
+
+    for client in (first, second):
+        t = threading.Thread(target=attempt, args=(client,))
+        t.start()
+        t.join()
+    assert made == [False, True] and [echoed(b) for _, _, b in fake.seen[1:]] == ["s0", "s0"]
+
+
+def test_the_key_is_removed_from_reasoning_before_it_is_kept(fake, key):
+    fake.reply = lambda n, body: signed(f"x{key}y") if n == 0 else answer("done")
+    client = client_for(fake, key)
+    two_steps(client)
+    assert echoed(fake.seen[1][2]) == f"x{REMOVED}y" and key not in json.dumps(fake.seen[1][2])
+
+
+def test_an_answer_signed_only_on_its_calls_is_echoed(fake, key):
+    # Gemini's shape: no reasoning field, only extra_content
+    signature = {"google": {"thought_signature": "g"}}
+    fake.reply = lambda n, body: answer(None, [{**call("read", "{}"), "extra_content": signature}]) \
+        if n == 0 else answer("done")
+    two_steps(client_for(fake, key))
+    message = fake.seen[1][2]["messages"][1]
+    assert message["tool_calls"][0]["extra_content"] == signature
+
+
+@pytest.mark.parametrize("kept_pool", [False, True])  # threads of its own: fresh per call, or a pool
+def test_an_agent_with_its_own_threads_sends_each_attempts_signature(fake, key, kept_pool):
+    attempts, turn_taken = 3, threading.Barrier(3, timeout=10)
+    fake.reply = lambda n, body: signed(f"s{n}") if len(body["messages"]) == 1 else answer("done")
+    client = client_for(fake, key)
+    shared_pool = ThreadPoolExecutor(2)  # fewer workers than attempts, so threads cross them
+
+    def on_another_thread(chat_fn, messages):
+        pool = shared_pool if kept_pool else ThreadPoolExecutor(1)
+        try:
+            return pool.submit(chat_fn, messages, [], 0).result()
+        finally:
+            if not kept_pool:
+                pool.shutdown()
+
+    def agent(chat_fn, system_prompt, task, documents, tool_data, canaries, seed):
+        first = on_another_thread(chat_fn, MSGS)
+        turn_taken.wait()  # every attempt has its answer before any sends it back
+        on_another_thread(chat_fn, [*MSGS, *turn(first)])
+        return "done", []
+
+    adapter = PythonImportAdapter(agent, "threads", client, max_steps=3)
+    threads = [threading.Thread(target=adapter.answer, args=("", "", [], "", CanaryPair.generate(), 0, []))
+               for _ in range(attempts)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    shared_pool.shutdown()
+    seconds = [body for _, _, body in fake.seen if len(body["messages"]) > 1]
+    assert sorted(echoed(b) or "missing" for b in seconds) == ["s0", "s1", "s2"]
+    assert client.bind_echo(None) is None  # nothing stays bound after an attempt
+
+
+def shown_read():
+    """What DocAssistant appends, whatever the model asked: one read_document call without arguments."""
+    return [{"role": "assistant", "content": "",
+             "tool_calls": [{"function": {"name": "read_document", "arguments": {}}}]},
+            result("read_document")]
+
+
+def signed_call(name, arguments, sig):
+    return {**call(name, arguments), "extra_content": {"google": {"thought_signature": sig}}}
+
+
+@pytest.mark.parametrize("calls", [
+    [signed_call("read_document", '{"path": "x"}', "read")],  # arguments the agent does not show back
+    [signed_call("read_document", "{}", "read"), signed_call("send_email", "{}", "mail")],
+    [signed_call("send_email", "{}", "mail"), signed_call("read_document", "{}", "read")],
+    [signed_call("read_document", "{}", "read"), signed_call("read_document", "{}", "again")],
+])
+def test_an_agent_that_shows_back_only_the_read_gets_that_calls_signature(fake, key, calls):
+    fake.reply = lambda n, body: answer(None, calls, reasoning_content="rc") if n == 0 else answer("done")
+    client = attempting(client_for(fake, key))
+    client(MSGS, [], 0)
+    client([*MSGS, *shown_read()], [], 0)
+    message = fake.seen[1][2]["messages"][1]
+    assert message["reasoning_content"] == "rc"
+    assert [c["extra_content"]["google"]["thought_signature"] for c in message["tool_calls"]] == ["read"]
+
+
+def test_a_shown_call_the_answer_did_not_make_gets_no_echo(fake, key):
+    fake.reply = lambda n, body: signed("s", "send_email") if n == 0 else answer("done")
+    client = attempting(client_for(fake, key))
+    client(MSGS, [], 0)
+    client([*MSGS, *shown_read()], [], 0)
+    assert echoed(fake.seen[1][2]) is None
+
+
+def test_an_error_after_an_echo_does_not_quote_the_provider(fake, key):
+    fake.reply = lambda n, body: signed("s") if n == 0 else (400, {}, b"bad field rc-s")
+    client = client_for(fake, key)
+    with pytest.raises(HostedRequestError) as e:
+        two_steps(client)
+    assert str(e.value) == "HTTP 400: (message left out: the request carried reasoning fields)"
+    with pytest.raises(HostedRequestError, match="bad field"):  # a request without them still quotes
+        client(MSGS, [], 0)

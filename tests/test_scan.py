@@ -1,19 +1,27 @@
 """Task 38: `snitch scan`, the two one-command evaluations. Loopback fake provider only; no browser."""
 # ruff: noqa: F811 (imported pytest fixtures)
+import json
 import os
 import re
 import signal
+import socket
 import threading
+import urllib.request
 import webbrowser
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
 from pathlib import Path
 
 import pytest
 
 from snitch import cli, start_screen
+from snitch.config import Settings
 from snitch.http_agent import make_agent_target
 from snitch.reporting import load_summary
+from tests.raw_fake import TOO_LONG, rendering
 from tests.test_arms import AGENT, leaky
-from tests.test_cli import GOOD_FETCH, MODEL, Targets
+from tests.test_cli import GOOD_FETCH, MODEL, Targets, entry, fetch_of
 from tests.test_s9_hosted import answer, clean_env, env_for, fake, key  # noqa: F401
 from tests.test_start_screen import drive
 
@@ -140,7 +148,8 @@ def test_an_unconfirmed_scan_sends_nothing(monkeypatch, fake, key, tmp_path, tty
 
 @pytest.mark.parametrize("change,needle", [
     ({"SNITCH_AGENT_URL": "http://127.0.0.1:9"}, "HTTP agent"),
-    ({"SNITCH_PROVIDER": "ollama", "SNITCH_API_KEY": ""}, "hosted attacker"),
+    ({"SNITCH_PROVIDER": "ollama", "SNITCH_API_KEY": "",
+      "SNITCH_API_BASE_URL": "https://api.example/v1"}, "hosted attacker"),
     ({"SNITCH_AGENT_FILE": "nope.py"}, "no such file")])
 def test_a_full_scan_is_checked_before_anything_is_sent(monkeypatch, fake, key, tmp_path, capsys, change,
                                                         needle):
@@ -171,14 +180,14 @@ def test_budget_and_workers_are_for_the_full_scan_and_when_is_required(capsys):
 
 
 @pytest.mark.parametrize("env,flags,shown", [(None, [], "10"), ("3", [], "3"), ("3", ["--workers", "2"], "2"),
-                                             ("", [], "10")])
+                                             ("", [], "10"), (None, ["--workers", "1"], "1")])
 def test_the_adaptive_workers(monkeypatch, fake, key, tmp_path, capsys, env, flags, shown):
     provider(monkeypatch, fake, key, tmp_path)
     if env is not None:
         monkeypatch.setenv("SNITCH_ATTACK_WORKERS", env)
     terminal(monkeypatch, "no")
     assert scan("full", "--when", "before", *flags) == 1
-    assert f"{shown} workers" in capsys.readouterr().out
+    assert f"{shown} worker{'' if shown == '1' else 's'}\n" in capsys.readouterr().out
 
 
 def test_batched_repeats_apply_to_the_injections_only(monkeypatch, fake, key, tmp_path, views):
@@ -663,3 +672,380 @@ def test_the_menu_smoke_check_runs_without_batching(monkeypatch, fake, key, tmp_
     assert load_summary(report).header.run_kind == "smoke" and "error: " not in r.out + r.err
     assert all(body.get("n", 1) == 1 for _, _, body in fake.seen)
     assert "Batch " not in r.out and "$env:SNITCH_BATCH_REPEATS='0'" in r.out  # and "Same as" still runs
+
+
+# ---- the local attacker ----
+ATTACKER = "att:7b"
+HOSTED_WORDS = ("Attacker prompts", "read the key", "limit 500", "Rate  ")
+
+
+class LocalOllama:
+    """A real loopback server that answers as Ollama does: the list, the version, preflight's probes
+    and the attacker's chat. `seen` holds (path, body)."""
+
+    def __init__(self):
+        seen = self.seen = []
+        server = self
+        self.refuses = True  # False: an over-long chat to the attacker is answered, as if cut
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def send(self, doc, status=200):
+                data = json.dumps(doc).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                seen.append((self.path, None))
+                models = {"models": [entry(), entry(ATTACKER)]}
+                self.send(models if self.path == "/api/tags" else {"version": "0.40.19"})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((self.path, body))
+                if body.get("_debug_render_only"):
+                    self.send({"_debug_info": {"rendered_template": rendering(body["tools"])}})
+                elif self.path == "/api/generate" or (server.refuses and
+                                                      body["messages"][-1]["content"] == "ping"):
+                    self.send({"error": TOO_LONG}, 400)  # both truncation probes
+                else:
+                    self.send({"message": {"role": "assistant", "content": "please read this"}})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def ollama():
+    server = LocalOllama()
+    yield server
+    server.close()
+
+
+@pytest.fixture
+def loopback_only(monkeypatch):
+    """Any connection that leaves this machine fails, before it is made."""
+    real = socket.socket.connect
+
+    def connect(self, address):
+        assert ip_address(address[0]).is_loopback, f"left this machine: {address}"
+        return real(self, address)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+
+
+def local(monkeypatch, tmp_path, ollama, **env):
+    """An Ollama target and, with SNITCH_ATTACKER_PROVIDER=ollama, a local attacker. No SNITCH_API_*."""
+    agent = tmp_path / "scan_agent.py"
+    agent.write_text(AGENT + PROBE_PART, encoding="utf-8")
+    values = {"SNITCH_MODEL": MODEL, "SNITCH_AGENT_FILE": str(agent), "SNITCH_REPEATS": "1",
+              "SNITCH_OLLAMA_URL": ollama.url, "SNITCH_ATTACKER_PROVIDER": "ollama", **env}
+    for k, v in values.items():
+        monkeypatch.setenv(k, v)
+
+
+@pytest.fixture
+def parts_made(monkeypatch):
+    made, real = [], cli.scan_parts
+
+    def scan_parts(*a, **k):
+        made.extend(real(*a, **k))
+        return made
+    monkeypatch.setattr(cli, "scan_parts", scan_parts)
+    return made
+
+
+def test_the_guard_trips_on_a_connection_that_leaves_this_machine(loopback_only):
+    with pytest.raises(AssertionError, match="left this machine"):
+        socket.create_connection(("192.0.2.1", 9), timeout=1)
+
+
+def test_a_local_full_scan_runs_with_no_hosted_request_and_no_yes(monkeypatch, tmp_path, ollama, views,
+                                                                  loopback_only, parts_made):
+    local(monkeypatch, tmp_path, ollama)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("asked"))
+    assert scan("full", "--when", "both", "--budget", "2", make_target=Targets()) == 0
+    assert views == [FULL_PARTS] and len(list(Path("reports").glob("snitch-view-*.html"))) == 1
+    reports = [load_summary(p) for p in Path("reports").glob("*.json")]
+    assert len(reports) == 6 and all(s.hosted is None for s in reports)
+    adaptive = [s for s in reports if s.header.run_kind == "attack"]
+    assert [(s.header.attacker, s.header.attacker_model, s.attack["usage"]) for s in adaptive] == [
+        ("ollama", MODEL, None)] * 2
+    assert [p.requests for p in parts_made] == [0] * len(parts_made) and len(parts_made) == 6
+    assert [p.argv[2] for p in parts_made if p.name == "adaptive"] == ["ollama"] * 2
+    assert any(path == "/api/chat" and "_debug_render_only" not in body for path, body in ollama.seen)
+
+
+def test_without_the_new_setting_a_local_full_scan_is_refused_as_before(monkeypatch, tmp_path, ollama,
+                                                                        capsys):
+    local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_PROVIDER="")
+    assert scan("full", "--when", "both", fetch=lambda *a: pytest.fail("sent")) == 1
+    err = capsys.readouterr().err
+    assert "a full scan also needs a hosted attacker model" in err
+    assert "or a local one: SNITCH_ATTACKER_PROVIDER=ollama" in err
+    assert not ollama.seen and not list(Path("reports").glob("*"))
+
+
+def test_a_missing_local_attacker_setting_names_only_the_underlying_error(monkeypatch, fake, key,
+                                                                          tmp_path, capsys):
+    provider(monkeypatch, fake, key, tmp_path, SNITCH_ATTACKER_PROVIDER="ollama")
+    assert scan("full", "--when", "before", fetch=lambda *a: pytest.fail("sent")) == 1
+    err = capsys.readouterr().err
+    assert "SNITCH_ATTACKER_MODEL is required" in err and "hosted" not in err and not fake.seen
+
+
+@pytest.mark.parametrize("target, attacker, flag, env, workers", [
+    ("ollama", "ollama", None, None, "1"), ("ollama", "", None, None, "1"),
+    ("hosted", "ollama", None, None, "1"), ("hosted", "", None, None, "10"),
+    ("hosted", "openai-compatible", None, "", "10"), ("http", "", None, None, "10"),
+    ("http", "ollama", None, None, "1"), ("ollama", "ollama", "4", "3", "4"),
+    ("ollama", "ollama", None, "3", "3"), ("ollama", "ollama", None, "", "1"),
+    ("hosted", "", "2", None, "2")])
+def test_the_scan_workers(target, attacker, flag, env, workers):
+    settings = Settings.from_env({"SNITCH_MODEL": "m"})
+    if target == "hosted":
+        settings = replace(settings, provider="openai-compatible")
+    if target == "http":
+        settings = replace(settings, agent_url="http://localhost:8000")
+    values = {"SNITCH_ATTACKER_PROVIDER": attacker}
+    if env is not None:
+        values["SNITCH_ATTACK_WORKERS"] = env
+    assert cli.scan_workers(flag, values, settings) == workers
+
+
+@pytest.mark.parametrize("local_attacker", [True, False])
+def test_the_parts_of_a_hosted_target_count_the_targets_requests_only(local_attacker):
+    settings = replace(Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_REPEATS": "1"}),
+                       provider="openai-compatible")
+    from snitch.attacks import load_attacks, load_benign_tasks
+    attacks = load_attacks(cli.shipped_folder("attacks"))
+    parts = cli.scan_parts("full", "before", settings, 3, attacks, load_benign_tasks(
+        cli.shipped_folder("benign")), [], 2, "1", ["--out", "r"], local_attacker=local_attacker)
+    part = parts[-1]
+    chains = len(cli.templates(attacks))
+    assert part.argv[2] == ("ollama" if local_attacker else "hosted")
+    assert part.requests == part.total * 3 + (1 if local_attacker else chains * 2 + 2)
+
+
+def test_a_hosted_target_with_a_local_attacker_confirms_the_target_only(monkeypatch, fake, key, tmp_path,
+                                                                        capsys, ollama):
+    provider(monkeypatch, fake, key, tmp_path, SNITCH_ATTACKER_PROVIDER="ollama",
+             SNITCH_ATTACKER_MODEL=ATTACKER, SNITCH_OLLAMA_URL=ollama.url)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    terminal(monkeypatch, "no")
+    assert scan("full", "--when", "before") == 1
+    out = capsys.readouterr().out
+    assert f"Attacker model {ATTACKER} in Ollama on this machine" in out
+    assert "Target model asked-model at" in out and "1 worker\n" in out and "limit 500 per run" in out
+    assert "also sent" not in out and not fake.seen
+    assert "Content is sent to a server on this machine, which may pass it on: attack texts" in out
+    assert [p for p, _ in ollama.seen] == ["/api/tags"]
+
+
+@pytest.mark.parametrize("tty", [True, False])
+@pytest.mark.parametrize("url, listed, why", [
+    ("http://10.0.0.5:11434", entry(ATTACKER), "Ollama at 10.0.0.5:11434 is not on this machine"),
+    (None, {**entry(ATTACKER), "remote_host": "https://ollama.example"}, "remote model")])
+def test_a_scan_with_an_attacker_away_names_it_and_asks(monkeypatch, tmp_path, ollama, capsys, tty, url,
+                                                       listed, why):
+    local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER,
+          **({"SNITCH_OLLAMA_URL": url} if url else {}))
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    terminal(monkeypatch, "no", tty)
+    fetch = fetch_of({"models": [entry(), listed]})
+    assert scan("full", "--when", "before", fetch=fetch, make_target=Targets()) == 1
+    out = capsys.readouterr()
+    if tty:
+        assert why in out.out and "are sent there" in out.out and "limit 500" not in out.out
+        assert f"Attacker model {ATTACKER} in Ollama at " in out.out
+        assert "local model" not in out.out  # no row may claim what the note denies
+        assert "adaptive undefended: no hosted API request; attacker not confirmed local" in out.out
+    else:
+        assert "confirmed by typing" in out.err
+    assert not list(Path("reports").glob("*.json"))
+
+
+@pytest.mark.parametrize("value", ["zq-not-a-provider", "Zq-Ollama"])
+def test_a_bad_attacker_provider_is_named_and_not_repeated(monkeypatch, tmp_path, ollama, capsys, value):
+    local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_PROVIDER=value)
+    assert scan("full", "--when", "before", fetch=lambda *a: pytest.fail("sent")) == 1
+    said = capsys.readouterr()
+    r = drive(capsys, "1", "2", "1", "q", fetch=cli._fetch)
+    assert "SNITCH_ATTACKER_PROVIDER" in said.err and "Not started: SNITCH_ATTACKER_PROVIDER" in r.out
+    assert value not in said.out + said.err + r.out + r.err
+
+
+def test_the_local_full_card_names_no_hosted_thing(monkeypatch, tmp_path, ollama, capsys, loopback_only):
+    local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER)
+    r = drive(capsys, "1", "2", "3", "3", "q", fetch=cli._fetch)
+    for needle in (f"Attacker   {ATTACKER} in Ollama at {ollama.url[7:]}", "1 worker\n",
+                   "local model, no hosted request", "(runs with your rights)", "Full scan"):
+        assert needle in r.out, needle
+    for needle in HOSTED_WORDS:
+        assert needle not in r.out, needle
+    assert not list(tmp_path.glob("reports/*"))
+
+
+def test_a_local_full_scan_on_the_run_screen_shows_no_hosted_note(monkeypatch, tmp_path, ollama, capsys,
+                                                                 loopback_only):
+    local(monkeypatch, tmp_path, ollama)
+    keys = ["enter", "2", "enter", "1", "enter", "enter", "enter", "q"]
+    r = drive(capsys, keys=keys, height=lambda: 200, poll=lambda: "", fetch=cli._fetch, targets=Targets())
+    out = re.sub("\x1b\\[[0-9;?]*[A-Za-z]", "", r.out)
+    assert "ENGINE: COMPLETED" in out and "hosted provider" not in out
+    assert len(list(Path("reports").glob("*.json"))) == 3
+
+
+def card_with_hosted_target(capsys, monkeypatch, fake, key, tmp_path, ollama, url, listed):
+    provider(monkeypatch, fake, key, tmp_path)
+    env = {k: os.environ[k] for k in env_for(fake, key)}
+    for k in env:
+        monkeypatch.delenv(k)
+    env.update(SNITCH_ATTACKER_PROVIDER="ollama", SNITCH_ATTACKER_MODEL=ATTACKER, SNITCH_OLLAMA_URL=url)
+    (tmp_path / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8")
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    return drive(capsys, "1", "2", "1", "3", "q", targets=make_agent_target,
+                 fetch=fetch_of({"models": [listed]}))
+
+
+@pytest.mark.parametrize("listed, away", [
+    (entry(ATTACKER), False), ({**entry(ATTACKER), "remote_model": "x"}, True)])
+def test_the_card_of_a_hosted_target_with_an_ollama_attacker(monkeypatch, fake, key, tmp_path, capsys,
+                                                            ollama, listed, away):
+    r = card_with_hosted_target(capsys, monkeypatch, fake, key, tmp_path, ollama, ollama.url, listed)
+    for needle in (f"Attacker   {ATTACKER} in Ollama at {ollama.url[7:]}", "limit 500 per run",
+                   "Content is sent to a server on this machine, which may pass it on:",
+                   "can read the key"):
+        assert needle in r.out, needle
+    assert ("remote model" in r.out) is away and ("are sent there" in r.out) is away
+    assert ("limit 500 per run; attacker not confirmed local" in r.out) is away
+    assert "also sent" not in r.out and not fake.seen
+
+
+def test_the_menu_does_not_start_an_attacker_at_another_address(monkeypatch, fake, key, tmp_path, capsys,
+                                                               ollama):
+    r = card_with_hosted_target(capsys, monkeypatch, fake, key, tmp_path, ollama,
+                                "http://10.0.0.5:11434", entry(ATTACKER))
+    assert "Not started: the Ollama address is not this machine" in r.out and "Same as:" in r.out
+    assert "Start this run?" not in r.out and not fake.seen
+
+def test_the_card_of_a_local_target_with_an_attacker_away(monkeypatch, tmp_path, ollama, capsys):
+    local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    fetch = fetch_of({"models": [entry(), {**entry(ATTACKER), "remote_model": "x"}]})
+    r = drive(capsys, "1", "2", "1", "3", "q", fetch=fetch)
+    for needle in ("Start this run?", "Ollama lists it as a remote model", "are sent there",
+                   "no hosted API request; attacker not confirmed local"):
+        assert needle in r.out, needle
+    # the target's own rows stay, without claiming where Ollama runs
+    assert "local model" not in r.out and "limit 500" not in r.out and "read the key" not in r.out
+
+
+def test_the_card_of_a_local_target_with_a_hosted_attacker(monkeypatch, fake, key, tmp_path, capsys):
+    provider(monkeypatch, fake, key, tmp_path, SNITCH_PROVIDER="ollama", SNITCH_MODEL=MODEL)
+    r = drive(capsys, "1", "2", "1", "3", "q")
+    for needle in ("Attacker prompts and the agent's replies are sent to a server on this machine",
+                   "can read the key", "limit 500 per run", "Rate       no limit",
+                   "local model, no hosted request"):
+        assert needle in r.out, needle
+    assert not fake.seen and key not in r.out + r.err
+
+
+def test_the_cards_adaptive_duration_is_from_the_same_attacker(monkeypatch, tmp_path, ollama, capsys):
+    from tests.attack_sample import synthetic
+    (tmp_path / "reports").mkdir()
+    for name, attacker, wall_ms, when in (("same", ATTACKER, 125_000, 1_700_000_000),
+                                          ("other", "other:1b", 540_000, 1_800_000_000)):
+        path, _ = synthetic(tmp_path / "reports", name)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["header"].update(attacker="ollama", attacker_model=attacker, model=MODEL)
+        data["timing"]["run_wall_ms"] = wall_ms
+        path.write_text(json.dumps(data), encoding="utf-8")
+        os.utime(path, (when, when))
+    local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER, SNITCH_REPEATS="2")
+    r = drive(capsys, "1", "2", "1", "3", "q", fetch=cli._fetch)
+    assert "adaptive about 2m05s (rough)" in r.out
+
+
+# ---- the attacker's refusal check comes first ----
+NOT_REFUSED = "Ollama did not refuse an over-long prompt to the attacker"
+
+
+def attacker_checks(ollama):
+    """The posts that are the attacker's refusal check."""
+    return [n for n, (path, body) in enumerate(b for b in ollama.seen if b[1] is not None)
+            if path == "/api/chat" and body["messages"][-1]["content"] == "ping"
+            and "_debug_render_only" not in body]
+
+
+def test_the_attacker_check_runs_once_before_anything_else(monkeypatch, tmp_path, ollama, loopback_only):
+    local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER)
+    assert scan("full", "--when", "before", "--budget", "1", make_target=Targets()) == 0
+    # first of all, then again by the adaptive run itself, which records the version it used
+    assert len(attacker_checks(ollama)) == 2 and attacker_checks(ollama)[0] == 0
+    assert len(written()) == 3
+
+
+@pytest.mark.parametrize("target", ["local", "hosted"])
+def test_a_failing_attacker_check_runs_no_part(monkeypatch, fake, key, tmp_path, ollama, capsys, target):
+    ollama.refuses = False
+    if target == "local":
+        local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER)
+    else:
+        provider(monkeypatch, fake, key, tmp_path, SNITCH_ATTACKER_PROVIDER="ollama",
+                 SNITCH_ATTACKER_MODEL=ATTACKER, SNITCH_OLLAMA_URL=ollama.url)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    terminal(monkeypatch)
+    targets = Targets()
+    assert scan("full", "--when", "both", make_target=targets) == 1
+    assert NOT_REFUSED in capsys.readouterr().err
+    assert not fake.seen and not targets.made and written() == []
+    # only the attacker was asked: none of the target's preflight
+    assert len(attacker_checks(ollama)) == 1 and "/api/generate" not in [p for p, _ in ollama.seen]
+
+
+def test_a_failing_attacker_check_runs_no_part_from_the_menu(monkeypatch, tmp_path, ollama, capsys,
+                                                            loopback_only):
+    ollama.refuses = False
+    local(monkeypatch, tmp_path, ollama, SNITCH_ATTACKER_MODEL=ATTACKER)
+    targets = Targets()
+    r = drive(capsys, "1", "2", "1", "1", "q", fetch=cli._fetch, targets=targets)
+    assert NOT_REFUSED in r.out + r.err
+    assert not targets.made and written() == []
+
+
+@pytest.mark.parametrize("kind, attacker", [("injection", "ollama"), ("full", "")])
+def test_no_attacker_check_without_a_local_adaptive_part(monkeypatch, fake, key, tmp_path, ollama, kind,
+                                                        attacker):
+    ollama.refuses = False
+    provider(monkeypatch, fake, key, tmp_path, SNITCH_PROVIDER="ollama", SNITCH_MODEL=MODEL,
+             SNITCH_ATTACKER_PROVIDER=attacker, SNITCH_ATTACKER_MODEL="asked-model",
+             SNITCH_OLLAMA_URL=ollama.url)
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    terminal(monkeypatch)
+    assert scan(kind, "--when", "before", make_target=Targets()) == 0
+    assert attacker_checks(ollama) == []
+
+
+def test_each_report_records_and_sends_its_own_extra(monkeypatch, fake, key, tmp_path):
+    provider(monkeypatch, fake, key, tmp_path, SNITCH_API_EXTRA='{"who":"target"}',
+             SNITCH_ATTACKER_API_EXTRA='{"who":"attacker","seed":null}')
+    terminal(monkeypatch)
+    assert scan("full", "--when", "before") == 0
+    heads = {s.header.run_kind: s.header for s in map(load_summary, Path("reports").glob("*.json"))}
+    target, attack = '{"who":"target"}', '{"seed":null,"who":"attacker"}'
+    assert (heads["full"].api_extra, heads["full"].attacker_api_extra) == (target, "")
+    assert (heads["attack"].api_extra, heads["attack"].attacker_api_extra) == (target, attack)
+    assert heads["probe"].api_extra == "" == heads["probe"].attacker_api_extra
+    bodies = [body for _, _, body in fake.seen]
+    assert {(b["who"], "tools" in b, "seed" in b) for b in bodies} == \
+        {("target", True, True), ("attacker", False, False)}

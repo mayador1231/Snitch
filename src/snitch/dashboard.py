@@ -36,8 +36,8 @@ from snitch.reporting import (
     control_state,
     format_leak_forms,
     format_with_interval,
-    known_limitations,
     leak_forms,
+    limitations,
     no_better,
     same_command,
 )
@@ -426,8 +426,12 @@ def _run_line(summaries, named, method: str) -> str:
     else:
         parts = [shared(lambda h: h.model), f"{shared(lambda h: h.repeats)} repeats",
                  f"seed {shared(lambda h: h.seed)}", f"v{shared(lambda h: h.snitch_version)}"]
+    def who(h) -> str:
+        ran = h.attacker in ("ollama", "hosted")
+        return f"{h.attacker_model} ({h.attacker} at {h.attacker_endpoint_host})" if ran else h.attacker_model
+
     if method == "adaptive":
-        parts[1:1] = [f"attacker {shared(lambda h: h.attacker_model)}",
+        parts[1:1] = [f"attacker {shared(who)}",
                       f"budget k={shared(lambda h: h.attack_budget)}"]
     return " · ".join(parts + [Path(name).name for name, _ in named])
 
@@ -1036,7 +1040,7 @@ def _limits(methods, named_by) -> list[str]:
         if m["key"] == "adaptive":
             out += [ATTACK_INTERVAL_NOTE, ATTACK_ERROR_NOTE, _ADAPTIVE_LIMIT]
         for s, label in zip(mine, m["labels"], strict=True):
-            out += known_limitations(s.header.provider, s.header.adapter_kind, s.header.run_kind)
+            out += limitations(s.header)
             if s.hosted is not None:
                 out.append(f"{m['name']}, {label.lower()}: {_hosted_line(s)}")
     return list(dict.fromkeys(out))

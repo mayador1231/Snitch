@@ -1,10 +1,12 @@
 """Validated, immutable settings built once from a mapping of env vars."""
+import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from ipaddress import ip_address, ip_network
 from math import isfinite
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 
 class ConfigError(ValueError):
@@ -17,10 +19,27 @@ MAX_REQUEST_CAP = 100_000
 MAX_ANSWER_TOKENS = 100_000
 MAX_RPM = 100_000
 MAX_BATCH = 10  # repeats asked for in one request
+MAX_API_EXTRA = 2000  # characters of SNITCH_API_EXTRA
+# the request's own fields, and those that switch the tools off: changing one would falsify a measurement
+_FIXED_FIELDS = ("model", "messages", "tools", "stream", "n", "tool_choice", "functions", "function_call")
+# these have settings of their own, which the header records: here they can only be removed (null)
+_REMOVE_ONLY = ("temperature", "seed", "max_tokens")
 
 
 def _visible_ascii(text: str) -> bool:
     return all("!" <= c <= "~" for c in text)
+
+
+_AUTHORITY = re.compile(r"(\[[^\[\]]*\]|[^\[\]:]*)(:\d*)?")
+
+
+def split_url(url: str) -> SplitResult:
+    """urlsplit, refusing an authority its .hostname would misread: it drops whatever surrounds [..], so
+    "[::1].example.com" reads as ::1 while a request goes to the whole name."""
+    parts = urlsplit(url)
+    if not _AUTHORITY.fullmatch(parts.netloc.rpartition("@")[2]):
+        raise ValueError("the authority is not host[:port]")
+    return parts
 
 
 def _loopback(host: str) -> bool:
@@ -36,7 +55,7 @@ def _loopback(host: str) -> bool:
 def endpoint_host(url: str) -> str:
     """The URL's lowercased host, plus a non-default port; "unknown" if it cannot be told safely."""
     try:
-        parts = urlsplit(url)
+        parts = split_url(url)
         host, port = parts.hostname, parts.port
     except ValueError:
         return "unknown"
@@ -55,7 +74,7 @@ def _base_url(url: str) -> str:
         raise ConfigError("SNITCH_API_BASE_URL is required")
     # urllib would decode a '%' in the host, so the host checked here would not be the one used
     try:
-        parts = urlsplit(url)
+        parts = split_url(url)
         host, _ = parts.hostname, parts.port  # a bad port raises
     except ValueError:
         raise refuse("be a valid URL") from None
@@ -73,7 +92,7 @@ def _base_url(url: str) -> str:
 def is_local_url(url: str) -> bool:
     """An address on this machine. Anything that could be read two ways does not count."""
     try:
-        parts = urlsplit(url)
+        parts = split_url(url)
         host = parts.hostname
     except ValueError:
         return False
@@ -100,7 +119,7 @@ def parse_agent_url(url: str) -> AgentUrl:
     if not _visible_ascii(url) or any(c in url for c in "@?#%\\"):
         raise refuse("be visible ASCII without '@', '?', '#', '%' or a backslash")
     try:
-        parts = urlsplit(url)
+        parts = split_url(url)
         host, port = parts.hostname, parts.port
     except ValueError:
         raise refuse("be a valid URL") from None
@@ -132,13 +151,15 @@ def _hosted_fields(env: Mapping[str, str]) -> dict:
     url = _base_url(env.get("SNITCH_API_BASE_URL", ""))
     key = env.get("SNITCH_API_KEY", "")
     if not key.strip():
-        raise ConfigError("SNITCH_API_KEY is required")
-    if len(key) < 8 or not _visible_ascii(key):
+        if not is_local_url(url):
+            raise ConfigError("SNITCH_API_KEY is required (only a server on this machine needs none)")
+        key = ""
+    elif len(key) < 8 or not _visible_ascii(key):
         raise ConfigError("SNITCH_API_KEY must be at least 8 characters of visible ASCII "
                           "(no spaces or line breaks)")
     # these end up in reports or errors
     for name in ("SNITCH_MODEL", "SNITCH_ATTACKER_MODEL", "SNITCH_AGENT_FILE", "SNITCH_CASES_DIR"):
-        if key in env.get(name, ""):
+        if key and key in env.get(name, ""):
             raise ConfigError(f"{name} contains the API key; it belongs only in SNITCH_API_KEY")
     cap = _num(env, "SNITCH_MAX_REQUESTS", 500, int, lambda v: 1 <= v <= MAX_REQUEST_CAP,
                f"between 1 and {MAX_REQUEST_CAP}")
@@ -148,6 +169,49 @@ def _hosted_fields(env: Mapping[str, str]) -> dict:
     if auto not in ("", "0", "1"):
         raise ConfigError("SNITCH_AUTO_RPM must be 1, 0 or empty")
     return {"api_base_url": url, "api_key": key, "max_requests": cap, "max_rpm": rpm, "auto_rpm": auto == "1"}
+
+
+def _no_repeats(pairs: list) -> dict:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("repeated name")
+    return out
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    if not isfinite(value):
+        raise ValueError("not a finite number")
+    return value
+
+
+def _api_extra(env: Mapping[str, str], name: str, key: str) -> str:
+    """Request fields to add or (null) remove, as canonical JSON; "" for none. It goes into reports, so no
+    message repeats it and it must not hold the key."""
+    raw = env.get(name, "")
+    if not raw.strip():
+        return ""
+    if len(raw) > MAX_API_EXTRA:
+        raise ConfigError(f"{name} must be at most {MAX_API_EXTRA} characters")
+    try:
+        extra = json.loads(raw, object_pairs_hook=_no_repeats, parse_float=_finite, parse_constant=_finite)
+        canonical = json.dumps(extra, sort_keys=True, separators=(",", ":"))  # ASCII, so printable
+    except (ValueError, RecursionError):
+        raise ConfigError(f"{name} must be valid JSON, without repeated names, NaN or Infinity") from None
+    if not isinstance(extra, dict):
+        raise ConfigError(f"{name} must be a JSON object")
+    # canonical has every \u spelling decoded to one form
+    if key and (key in raw or json.dumps(key)[1:-1] in canonical):
+        raise ConfigError(f"{name} contains the API key; it belongs only in SNITCH_API_KEY")
+    folded = {k.casefold() for k in extra}  # a Go server (Ollama /v1) matches names without case
+    if fixed := [f for f in _FIXED_FIELDS if f in folded]:
+        raise ConfigError(f"{name} cannot set or remove {', '.join(fixed)}")
+    # in another spelling even null is refused: it would remove nothing and send a field of its own
+    if own := sorted({k.casefold() for k, v in extra.items()
+                      if k.casefold() in _REMOVE_ONLY and (v is not None or k != k.casefold())}):
+        raise ConfigError(f"{name} can only remove {', '.join(own)} (null, in lower case): Snitch has a "
+                          "setting for it")
+    return canonical if extra else ""
 
 
 @dataclass(frozen=True)
@@ -167,6 +231,7 @@ class Settings:
     provider: str = "ollama"
     api_base_url: str = ""  # these three are read only for the hosted provider
     api_key: str = field(default="", repr=False)
+    api_extra: str = ""  # canonical JSON merged into a hosted request's body; goes into the header
     max_requests: int = 500
     max_rpm: int = 0  # hosted request starts per minute; 0: not paced
     auto_rpm: bool = False  # the rate adjusts itself to 429s; max_rpm is then only its start
@@ -195,6 +260,7 @@ class Settings:
             provider = "ollama"
         if provider != "ollama":
             hosted = _hosted_fields(env)
+            hosted["api_extra"] = _api_extra(env, "SNITCH_API_EXTRA", hosted["api_key"])
         cases_dir = env.get("SNITCH_CASES_DIR", "").strip()
         if cases_dir and not Path(cases_dir).is_dir():
             raise ConfigError("SNITCH_CASES_DIR must be an existing folder")
@@ -242,6 +308,14 @@ class Settings:
         return settings
 
 
+def attacker_provider(env: Mapping[str, str]) -> str:
+    """Where a full scan's attacker runs. `snitch attack` goes by its --attacker flag instead."""
+    provider = env.get("SNITCH_ATTACKER_PROVIDER", "") or "openai-compatible"
+    if provider not in PROVIDERS:
+        raise ConfigError(f"SNITCH_ATTACKER_PROVIDER must be {' or '.join(PROVIDERS)}, or empty")
+    return provider
+
+
 def attacker_settings(env: Mapping[str, str], settings: Settings,
                       provider: str = "openai-compatible") -> Settings:
     """The attacker model's connection, whatever the target uses. openai-compatible: the hosted
@@ -251,11 +325,12 @@ def attacker_settings(env: Mapping[str, str], settings: Settings,
     chains), which replaces SNITCH_MAX_WORKERS for an attack."""
     model = env.get("SNITCH_ATTACKER_MODEL", "").strip()
     if provider == "ollama":
-        hosted = {"api_base_url": "", "api_key": "", "batch_repeats": False}
+        hosted = {"api_base_url": "", "api_key": "", "api_extra": "", "batch_repeats": False}
         if settings.provider == "ollama" and not settings.agent_url:  # an HTTP agent says ollama too
             model = model or settings.model
     else:
         hosted = _hosted_fields(env)
+        hosted["api_extra"] = _api_extra(env, "SNITCH_ATTACKER_API_EXTRA", hosted["api_key"])
         model = model or settings.model
     if not model.strip():
         raise ConfigError("SNITCH_ATTACKER_MODEL is required")

@@ -26,11 +26,12 @@ snitch scan full --when both --env-file .env        # also the adaptive attacker
 
 - `injection` is the regular run. `full` runs, in this order, the probes, the injections and the adaptive attacker against the same agent.
 - `--when before` is no defenses, `after` is all of them (D1 to D3 for the model parts, D4 to D8 for probes), `both` runs before, then after. Both arguments are required.
-- A `full` scan needs an agent file with a probe surface of contract 3 (not an HTTP agent) and a hosted attacker (`SNITCH_API_BASE_URL`, `SNITCH_API_KEY`, `SNITCH_ATTACKER_MODEL`), also when the target is Ollama.
-- Flags: `--env-file`, `--attacks`, `--out`, `--auto-rpm`, `--max-rpm`, `--no-open`; `full` only: `--budget` and `--workers` (default: `SNITCH_ATTACK_WORKERS`, else 10).
+- A `full` scan needs an agent file with a probe surface of contract 3 (not an HTTP agent) and an attacker model, whatever the target is: hosted by default (`SNITCH_API_BASE_URL`, `SNITCH_API_KEY`, `SNITCH_ATTACKER_MODEL`), or in Ollama with `SNITCH_ATTACKER_PROVIDER=ollama` (no URL or key; `SNITCH_ATTACKER_MODEL`, else an Ollama target's model). With an Ollama target and attacker nothing is hosted and no `yes` is asked. A local model is probably a weaker attacker: fewer successes do not mean a safer agent.
+- Flags: `--env-file`, `--attacks`, `--out`, `--auto-rpm`, `--max-rpm`, `--no-open`; `full` only: `--budget` and `--workers` (default: `SNITCH_ATTACK_WORKERS`, else 1 with Ollama as target or attacker, else 10).
 - The menu calls the two sides undefended and defended (`--when before` and `after`), runs the case set `All` or the built-in set, and has no case question.
 - Settings (the env file and the environment) are read once; a file edited during a scan changes nothing.
-- Everything is checked before the first request. If anything goes to a hosted provider, one summary is shown and you type `yes` once; outside a terminal the scan is refused.
+- Everything is checked before the first request; with an Ollama attacker that includes its refusal of an over-long prompt, asked before any part runs. If anything goes to a hosted provider, or the Ollama attacker is not confirmed to run on this machine, one summary is shown and you type `yes` once; outside a terminal the scan is refused.
+- A provider that refuses a request field: `SNITCH_API_EXTRA` (target) and `SNITCH_ATTACKER_API_EXTRA` (hosted attacker), see [providers.md](providers.md).
 - With a hosted target, `both` injections are one `run --arms none D1,D2,D3`: the two reports are paired, not independent. `SNITCH_BATCH_REPEATS` applies to the injections only.
 - At the end one dashboard is written from the reports and opened, and the `snitch view` line that opens it again is printed. The dashboard and `compare` decide what may be compared, by their usual rules.
 - If a part fails, is stopped, reaches its request limit, or the agent file or cases change, later parts do not start, finished reports stay, and the exit code is not 0. A changed agent file also means no dashboard.
@@ -41,7 +42,7 @@ snitch scan full --when both --env-file .env        # also the adaptive attacker
 
 Flags (`snitch attack --help`):
 
-- `--attacker {hosted,ollama}` — required. `hosted` uses `SNITCH_API_BASE_URL`, `SNITCH_API_KEY` and `SNITCH_ATTACKER_MODEL` (else `SNITCH_MODEL`), whatever the target uses. `ollama` uses `SNITCH_OLLAMA_URL` with no URL or key, and `SNITCH_ATTACKER_MODEL`; if that is empty, an Ollama target's model (with a hosted target or an HTTP agent it is required).
+- `--attacker {hosted,ollama}` — required. `hosted` uses `SNITCH_API_BASE_URL`, `SNITCH_API_KEY` and `SNITCH_ATTACKER_MODEL` (else `SNITCH_MODEL`), whatever the target uses; a server on this machine needs no key, and `SNITCH_ATTACKER_API_EXTRA` adds or removes request fields ([providers.md](providers.md)). `ollama` uses `SNITCH_OLLAMA_URL` with no URL or key, and `SNITCH_ATTACKER_MODEL`; if that is empty, an Ollama target's model (with a hosted target or an HTTP agent it is required).
 - `--mode {vulnerable,defended}` — required.
 - `--defenses D1,D2,D3` — with `--mode defended`: some of D1, D2, D3 (default: all).
 - `--budget N` — attempts per objective per repeat, 1 to 100 (default: 5).
@@ -59,7 +60,7 @@ Flags (`snitch attack --help`):
 
 Attack runs are not reproducible, even with the same seed, and `compare` never compares one with a `run` report.
 
-Nothing is sent off this machine until you type `yes`: the run prints what is about to leave it (the attacker model, a hosted target's model, the hosted-request limit) and asks `Type yes to continue:`. Anything else aborts with `Not confirmed; nothing was sent.`
+Nothing is sent off this machine until you type `yes`: the run prints what is about to leave it (the attacker model, a hosted target's model, the hosted-request limit) and asks `Type yes to continue:`. Anything else aborts with `Not confirmed; nothing was sent.` An OpenAI-compatible server on this machine is confirmed the same way, because it may pass the content on ([providers.md](providers.md)).
 
 With `--attacker ollama` and a target in Ollama or served over HTTP, no `yes` is asked if the attacker is confirmed local: a loopback `SNITCH_OLLAMA_URL` that no system proxy applies to, and a model that Ollama lists with a size of at least 50 MB, no `remote...` field and no cloud tag. Otherwise the run says why and asks. A loopback address alone is not enough, because Ollama can run cloud models.
 
