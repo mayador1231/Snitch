@@ -33,8 +33,7 @@ jobs:
           - {os: ubuntu-24.04, shard: 1/3}
           - {os: ubuntu-24.04, shard: 2/3}
           - {os: ubuntu-24.04, shard: 3/3}
-          - {os: macos-latest, shard: 1/2}
-          - {os: macos-latest, shard: 2/2}
+          - {os: macos-latest, shard: 1/1}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,6 +59,17 @@ jobs:
       - if: startsWith(matrix.shard, '1/')
         shell: bash
         run: snitch view smoke/*.json --no-open --out smoke/view.html
+      # The macOS install check (see the install job), here so macOS needs one runner.
+      # `shell: bash` runs with -eo pipefail, so the first failing line fails the step.
+      - if: matrix.os == 'macos-latest'
+        shell: bash
+        env:
+          UV_PYTHON_PREFERENCE: only-managed
+        run: |
+          python -m pip install uv==0.14.0
+          uv tool install --editable . --python 3.12
+          test -n "$(ls "$(uv python dir)")"
+          "$(uv tool dir --bin)/snitch" probe --agent-file tests/probe_v3_vulnerable_agent.py --out smoke
 
   # The README's own install line on a machine whose Python uv may not use.
   install:
@@ -69,7 +79,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04, macos-latest]
+        os: [windows-latest, ubuntu-24.04]
     env:
       UV_PYTHON_PREFERENCE: only-managed
     defaults:
