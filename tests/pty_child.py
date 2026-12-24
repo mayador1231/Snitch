@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import termios
+import threading
 import time
 
 
@@ -52,6 +53,8 @@ def snitch(how="", *_):
     if "noclose" in how:  # a way out that skips close(): atexit is the last net
         posix_terminal.single_keys()
         sys.exit(0)
+    if "aside" in how:
+        take_signals_aside()
     if "slow-esc" in how:  # longer by the same factor, so no wait stays no wait
         posix_terminal.ESC_WAIT_S *= 20
     if "crash" in how:
@@ -61,6 +64,17 @@ def snitch(how="", *_):
     if "run" in how:
         sys.exit(cli.main([], **waiting_target()))
     sys.exit(cli.main([], fetch=offline))
+
+
+def take_signals_aside():
+    """A second thread that takes the signal a file names: see raise_aside in the tests."""
+    def wait():
+        while not os.path.exists("raise"):
+            time.sleep(0.02)
+        with open("raise") as f:
+            signal.pthread_kill(threading.get_ident(), getattr(signal, f.read()))
+        threading.Event().wait()
+    threading.Thread(target=wait, daemon=True).start()
 
 
 def waiting_target():

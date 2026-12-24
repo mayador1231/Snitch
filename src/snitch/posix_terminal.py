@@ -72,6 +72,18 @@ def flush() -> None:
         pass
 
 
+def ask(prompt: str) -> str:
+    """input() for a question of the arrow-key screen. A signal that lands before input() is reading
+    only sets a flag, and Python runs the handler when the read returns, at the next Enter. So the line
+    is waited for here, where handlers run between the looks. In the background input() is entered at
+    once: its read is what stops Snitch until fg."""
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    while foreground() and not waiting(0.1):
+        pass
+    return input()
+
+
 def _char() -> str:
     """One character. Read past sys.stdin, whose buffer would hide what waits from select()."""
     try:

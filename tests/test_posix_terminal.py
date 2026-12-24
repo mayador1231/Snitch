@@ -184,11 +184,7 @@ def test_ctrl_z_gives_the_terminal_back_and_fg_takes_it_again(terminal):
 @posix
 def test_ctrl_z_at_a_typed_question_asks_it_again(terminal):
     t = terminal()
-    menu(t)
-    t.send(b"\x1b[A\x1b[A\x1b[C\x1b[C\r")  # the target on the first status line
-    t.until("› 1".encode())
-    t.send(b"\r")
-    t.until(b"Agent file path (Enter cancels): ")
+    ask_for_a_file(t)
     t.send(b"\x1a")
     r = t.report()
     assert (r["stopped"], r["same"]) == (signal.SIGTSTP, True)
@@ -205,11 +201,7 @@ def test_ctrl_z_at_a_typed_question_asks_it_again(terminal):
 @posix
 def test_bg_at_a_typed_question_leaves_the_shell_its_screen(terminal):
     t = terminal()
-    menu(t)
-    t.send(b"\x1b[A\x1b[A\x1b[C\x1b[C\r")
-    t.until("› 1".encode())
-    t.send(b"\r")
-    t.until(b"Agent file path (Enter cancels): ")
+    ask_for_a_file(t)
     t.send(b"\x1a")
     assert t.report()["stopped"] == signal.SIGTSTP
     t.until(ALT_OFF)
@@ -253,6 +245,74 @@ def test_a_kill_while_stopped_ends_it(terminal):
     t.shell_says("bg")
     r = t.report()
     assert (r.get("end"), r["same"]) == (-signal.SIGTERM, True)
+
+
+def ask_for_a_file(t):
+    """Stops at a typed question: Target (on the first status line), then another agent file."""
+    menu(t)
+    t.send(b"\x1b[A\x1b[A\x1b[C\x1b[C\r")
+    t.until("› 1".encode())
+    t.send(b"\r")
+    t.until(b"Agent file path (Enter cancels): ")
+
+
+def raise_aside(folder, name):
+    """Have the child take the signal in another thread. Its handler is noted and the read of the
+    question goes on: what a signal between the prompt and that read() does, but every time."""
+    (folder / "raise.new").write_text(name)
+    (folder / "raise.new").rename(folder / "raise")
+
+
+@posix
+def test_a_stop_that_does_not_interrupt_the_question_is_not_held_back(terminal, tmp_path):
+    t = terminal("aside")
+    ask_for_a_file(t)
+    raise_aside(tmp_path, "SIGTSTP")
+    r = t.report()
+    assert (r["stopped"], r["echo"], r["same"]) == (signal.SIGTSTP, True, True)
+    t.until(ALT_OFF)
+    t.shell_says("fg")
+    frame = t.until(b"Agent file path (Enter cancels): ")
+    while select.select([t.master], [], [], 1)[0]:  # what else it draws before anything is typed
+        t.seen += os.read(t.master, 65536)
+    shown = (frame + t.seen).split(b"\x1b[?2026h")[-1]  # from the last full frame on
+    assert shown.count(b"Agent file path") == 1
+    t.send(b"nothing.py\n")
+    t.until(b"\x1b[?2026l")
+    t.send(b"q")
+    r = ended(t)
+    assert (r["end"], r["same"]) == (0, True)
+
+
+@posix
+def test_a_kill_that_does_not_interrupt_the_question_is_not_held_back(terminal, tmp_path):
+    t = terminal("aside")
+    ask_for_a_file(t)
+    raise_aside(tmp_path, "SIGTERM")
+    r = ended(t)
+    assert (r["end"], r["echo"], r["same"]) == (-signal.SIGTERM, True, True)
+
+
+@posix
+def test_two_pasted_lines_answer_one_question(terminal):
+    t = terminal()
+    ask_for_a_file(t)
+    t.send(b"nothing.py\nmore.py\n")
+    assert b"Agent file path" not in t.until(b"No such file: ")
+    t.until(b"nothing.py")
+    t.until(b"\x1b[?2026l")
+    t.send(b"\x03")  # the second line is read as menu keys, as before: leave from wherever that is
+    r = ended(t)
+    assert (r["end"], r["same"]) == (0, True)
+
+
+@posix
+def test_ctrl_d_at_a_typed_question_leaves(terminal):
+    t = terminal()
+    ask_for_a_file(t)
+    t.send(b"\x04")
+    r = ended(t)
+    assert (r["end"], r["echo"], r["same"]) == (0, True, True)
 
 
 def back_to_the_menu_and_quit(t):

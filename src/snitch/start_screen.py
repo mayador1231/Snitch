@@ -244,6 +244,14 @@ def _flush_keys() -> None:
         posix_terminal.flush()
 
 
+def _asker() -> Callable[[str], str]:
+    """What asks for a typed line."""
+    if _is_windows():
+        return input
+    from snitch import posix_terminal
+    return posix_terminal.ask if posix_terminal.usable() else input
+
+
 def _key_reader() -> Callable[[], str] | None:
     """What reads single keys here; None: the menu is typed."""
     if _is_windows():
@@ -300,7 +308,7 @@ def _to_clipboard(text: str) -> bool:
 @dataclass
 class Io:
     """Everything outside the process that tests replace."""
-    ask: Callable[[str], str] = input
+    ask: Callable[[str], str] = field(default_factory=_asker)
     stdin_tty: Callable[[], bool] = lambda: sys.stdin.isatty()
     stdout_tty: Callable[[], bool] = lambda: sys.stdout.isatty()
     clock: Callable[[], float] = time.monotonic
