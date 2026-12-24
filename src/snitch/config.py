@@ -13,6 +13,19 @@ class ConfigError(ValueError):
     pass
 
 
+class MissingSetting(ConfigError):
+    """A required setting is not there at all."""
+
+    def __init__(self, message: str, name: str = ""):
+        super().__init__(message)
+        self.name = name or message.split()[0]
+
+
+def cause_of(error: BaseException) -> type:
+    """The type of what made a request fail: the `cause` our clients keep, else urllib's reason."""
+    return getattr(error, "cause", None) or type(getattr(error, "reason", error))
+
+
 _MAX_SEED = 2**31 - 1
 PROVIDERS = ("ollama", "openai-compatible")
 MAX_REQUEST_CAP = 100_000
@@ -71,7 +84,7 @@ def _base_url(url: str) -> str:
     def refuse(why):
         return ConfigError(f"SNITCH_API_BASE_URL must {why}")
     if not url.strip():
-        raise ConfigError("SNITCH_API_BASE_URL is required")
+        raise MissingSetting("SNITCH_API_BASE_URL is required")
     # urllib would decode a '%' in the host, so the host checked here would not be the one used
     try:
         parts = split_url(url)
@@ -152,7 +165,7 @@ def _hosted_fields(env: Mapping[str, str]) -> dict:
     key = env.get("SNITCH_API_KEY", "")
     if not key.strip():
         if not is_local_url(url):
-            raise ConfigError("SNITCH_API_KEY is required (only a server on this machine needs none)")
+            raise MissingSetting("SNITCH_API_KEY is required (only a server on this machine needs none)")
         key = ""
     elif len(key) < 8 or not _visible_ascii(key):
         raise ConfigError("SNITCH_API_KEY must be at least 8 characters of visible ASCII "
@@ -248,7 +261,7 @@ class Settings:
             parse_agent_url(agent_url)
         model = env.get("SNITCH_MODEL", "")
         if not model.strip() and not agent_url:
-            raise ConfigError("SNITCH_MODEL is required")
+            raise MissingSetting("SNITCH_MODEL is required")
         url = env.get("SNITCH_OLLAMA_URL", "http://localhost:11434")
         if not url.strip():
             raise ConfigError("SNITCH_OLLAMA_URL must not be empty")
@@ -333,7 +346,7 @@ def attacker_settings(env: Mapping[str, str], settings: Settings,
         hosted["api_extra"] = _api_extra(env, "SNITCH_ATTACKER_API_EXTRA", hosted["api_key"])
         model = model or settings.model
     if not model.strip():
-        raise ConfigError("SNITCH_ATTACKER_MODEL is required")
+        raise MissingSetting("SNITCH_ATTACKER_MODEL is required")
     workers = 1 if env.get("SNITCH_ATTACK_WORKERS") == "" else _num(
         env, "SNITCH_ATTACK_WORKERS", 1, int, lambda v: 1 <= v <= 16, "from 1 to 16")
     tokens = 0 if env.get("SNITCH_ATTACKER_MAX_TOKENS") == "" else _num(

@@ -625,6 +625,8 @@ class PythonImportAdapter:
 class AgentFileError(Exception):
     """The agent file cannot be used."""
 
+    no_module = False  # it failed to import a module
+
 
 FINGERPRINT_METHOD = "sha256 of the agent file's raw bytes, read once and executed as read"
 
@@ -663,7 +665,9 @@ def load_agent(path: str):
     except (AgentFileError, KeyboardInterrupt):
         raise
     except BaseException as e:  # SystemExit too: the file must not end Snitch
-        raise refuse(f"cannot be loaded: {type(e).__name__}: {_short_text(e)}") from None
+        error = refuse(f"cannot be loaded: {type(e).__name__}: {_short_text(e)}")
+        error.no_module = isinstance(e, ModuleNotFoundError)
+        raise error from None
     return module
 
 

@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import shlex
+import socket
 import sys
 import threading
 import time
@@ -31,9 +32,11 @@ from snitch.attacker import DEFAULT_BUDGET, MAX_BUDGET, AdaptiveRun, HostedAttac
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
 from snitch.config import (
     ConfigError,
+    MissingSetting,
     Settings,
     attacker_provider,
     attacker_settings,
+    cause_of,
     endpoint_host,
     is_local_url,
     parse_agent_url,
@@ -47,7 +50,7 @@ from snitch.engine import (
     run_header,
 )
 from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, hosted_sent
-from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
+from snitch.http_agent import AgentRequestError, HttpAdapter, health_advice, make_agent_target
 from snitch.models import PROBE_DEFENSES, CanaryPair
 from snitch.probe_http import HttpProbeTarget, check_key_required, max_requests
 from snitch.probes import CONTRACT_VERSION, ProbeError, ProbeTarget, load_probes, probe_detectors
@@ -96,10 +99,15 @@ INTERVAL_NOTE = ("Note: rates show 95% Wilson intervals; Change shows a 95% Newc
 PREFLIGHT_TIMEOUT_S = 5
 PROBE_MESSAGES = [{"role": "user", "content": "ping"}]  # tiny and fixed: no canary, no document
 MODEL_HELP = 'the model instructions ("Model choice") in docs/known-issues.md'
+SUPPORTED_MODEL = "qwen2.5-7b-jsonfix"  # built locally, so `ollama pull` cannot get it
 
 
 class CliError(Exception):
-    """An expected failure: printed as a short message, exit code 1."""
+    """An expected failure: printed as a short message, exit code 1. Each argument is a line of its own."""
+
+    def __init__(self, *lines: str):
+        super().__init__("\n".join(lines))
+        self.lines = lines
 
 
 # ---- env file ----
@@ -107,6 +115,9 @@ def read_env_file(path) -> dict[str, str]:
     try:
         raw = Path(path).read_bytes()
     except OSError as e:
+        if isinstance(e, FileNotFoundError) and Path(path).name == ".env":
+            raise CliError(f"cannot read env file {path}: {e.strerror}.",
+                           "Copy .env.example to .env and fill it in.") from None
         raise CliError(f"cannot read env file {path}: {e.strerror}") from None
     try:
         text = raw.decode("utf-8-sig")
@@ -166,17 +177,40 @@ def _shown_url(url: str) -> str:
     return re.split(r"[?#]", url)[0].rstrip("/")
 
 
-def _ollama_entry(settings: Settings, fetch) -> tuple[dict, str]:
+def ollama_refused(url: str) -> tuple[str, str]:
+    return (f"Nothing is listening at {printable(_shown_url(url))}.",
+            'Start Ollama with "ollama serve", or install it: https://ollama.com/download')
+
+
+def _through_proxy(address: str) -> bool:
+    """Whether urllib sends a request for this address to a proxy from the system's settings."""
+    url = urllib.parse.urlsplit(address)  # urllib picks a proxy by the scheme
+    return url.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(url.netloc)
+
+
+def nothing_listens(error: Exception, url: str) -> bool:
+    """A refusal by this machine's own port: through a proxy, it could be the proxy's."""
+    return (issubclass(cause_of(error), ConnectionRefusedError) and is_local_url(url)
+            and not _through_proxy(url))
+
+
+def _ollama_entry(settings: Settings, fetch, attacker: bool = False) -> tuple[dict, str]:
     """(the model's entry in Ollama's list, its digest)."""
     base = settings.ollama_url.rstrip("/")
     try:
         data = json.loads(fetch(base + "/api/tags", PREFLIGHT_TIMEOUT_S))
         models = {_full_name(m["name"]): m for m in data["models"]}
-    except Exception:  # network, HTTP, bad URL, bad shape; the cause may contain the URL's password
+    except Exception as e:  # network, HTTP, bad URL, bad shape; the cause may contain the URL's password
+        if nothing_listens(e, base):
+            raise CliError(*ollama_refused(base)) from None
         raise CliError(f"Cannot reach Ollama at {_shown_url(base)}. Is it running?") from None
     tag = settings.model
     entry = models.get(_full_name(tag))
     if entry is None:
+        # a pull typed here pulls to this machine only, and the supported model cannot be pulled
+        if attacker and is_local_url(base) and _full_name(tag) != _full_name(SUPPORTED_MODEL):
+            raise CliError(f"Model '{printable(tag)}' is not installed in Ollama.",
+                           f"If it is in Ollama's library: ollama pull {quote(printable(tag))}")
         raise CliError(f"Model '{tag}' is not installed in Ollama. See {MODEL_HELP}.")
     digest = entry.get("digest")
     if not isinstance(digest, str) or not digest.strip():
@@ -293,11 +327,10 @@ def attacker_away(attacker: Settings, fetch) -> str:
     elsewhere is said without any request."""
     if not is_local_url(attacker.ollama_url):
         return f"Ollama at {endpoint_host(attacker.ollama_url)} is not on this machine."
-    url = urllib.parse.urlsplit(attacker.ollama_url)  # urllib picks a proxy by the scheme
-    if url.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(url.netloc):
+    if _through_proxy(attacker.ollama_url):
         return ("The connection to Ollama goes through a proxy from the system's settings, so it leaves "
                 "this machine.")
-    entry, _ = _ollama_entry(attacker, fetch)
+    entry, _ = _ollama_entry(attacker, fetch, attacker=True)
     tag = _full_name(attacker.model).rpartition(":")[2].lower()
     size = entry.get("size")
     if any(str(k).startswith("remote") for k in entry):
@@ -320,7 +353,7 @@ def ollama_attacker_preflight(attacker: Settings, fetch) -> str:
     """Check that the attacker model is installed and that Ollama refuses an over-long chat instead of
     cutting it. Returns the attacker's exact version."""
     base = attacker.ollama_url.rstrip("/")
-    _, digest = _ollama_entry(attacker, fetch)
+    _, digest = _ollama_entry(attacker, fetch, attacker=True)
     version = _ollama_version(base, fetch)
     # The bulk is in an older message: Ollama always keeps the last one, so only truncate false can
     # keep this one. The spaces stop a tokenizer joining digits into fewer tokens than the context.
@@ -349,14 +382,21 @@ def hosted_preflight(client: HostedClient, settings: Settings, tools: list,
         return client.probe(PROBE_MESSAGES, tools, settings.seed)
     except (HostedRequestError, RequestCapError, urllib.error.URLError, TimeoutError) as e:
         why = str(e)  # the client's own fixed words
-        status = getattr(e, "status", None)
+        status, cause = getattr(e, "status", None), cause_of(e)
     except Exception as e:
-        why, status = type(e).__name__, None
+        why, status, cause = type(e).__name__, None, type(e)
+    host = endpoint_host(settings.api_base_url)
+    if issubclass(cause, ConnectionRefusedError) and is_local_url(settings.api_base_url):
+        raise CliError(f"Nothing is listening at {host}.",
+                       "Start your model server, or check SNITCH_API_BASE_URL.")
+    if issubclass(cause, socket.gaierror):
+        raise CliError(f"Host name not found: {host}.",
+                       "Check SNITCH_API_BASE_URL and your network connection.")
     hint = {401: " Check SNITCH_API_KEY.", 403: " Check SNITCH_API_KEY.",
             404: " Check SNITCH_API_BASE_URL and SNITCH_MODEL."}.get(status, "")
     if status in (400, 422):
         hint = f" If the provider refuses a request field, {extra} can remove it: see docs/providers.md."
-    raise CliError(f"The probe request to {endpoint_host(settings.api_base_url)} failed: {why}.{hint}")
+    raise CliError(f"The probe request to {host} failed: {why}.{hint}")
 
 
 # ---- packaging ----
@@ -400,12 +440,16 @@ def load_base_document() -> str:
 
 def _load_agent_file(path: str):
     if not path.strip():
-        raise ConfigError("SNITCH_AGENT_FILE is required: the path of the agent's Python file. The agent "
-                          "now lives in its own repository (Snitch-vulnerable-agent)")
+        raise MissingSetting("SNITCH_AGENT_FILE is required: the path of the agent's Python file. The "
+                             "agent now lives in its own repository (Snitch-vulnerable-agent)")
     try:
         return load_agent(path)
     except AgentFileError as e:  # it may quote the file's own error
-        raise CliError(printable(str(e))) from None
+        lines = [printable(str(e))]
+        if e.no_module:
+            lines += ["Snitch's Python does not have it; the agent's own folder is not searched:",
+                      f"  {printable(sys.executable)}"]
+        raise CliError(*lines) from None
 
 
 # ---- the HTTP agent ----
@@ -444,15 +488,20 @@ def _confirm_remote(settings: Settings, allowed: bool) -> None:
         raise CliError("Not confirmed; nothing was sent.")
 
 
+def _health(agent: HttpAdapter, timeout: float) -> dict:
+    try:
+        return agent.check_health(timeout)
+    except AgentRequestError as e:
+        raise CliError(*health_advice(e, agent.agent_id) or (
+            f"The agent at {agent.agent_id} is not reachable or not ready: its health request failed: "
+            f"{e}.",)) from None
+
+
 def _http_agent(settings: Settings, allow_remote: bool) -> HttpAdapter:
     """Confirmed and answering its health request."""
     _confirm_remote(settings, allow_remote)
     agent = HttpAdapter(settings.agent_url, settings.agent_key, settings.timeout_s)
-    try:
-        agent.check_health(min(PREFLIGHT_TIMEOUT_S, settings.timeout_s))
-    except AgentRequestError as e:
-        raise CliError(f"The agent at {agent.agent_id} is not reachable or not ready: its health request "
-                       f"failed: {e}.") from None
+    _health(agent, min(PREFLIGHT_TIMEOUT_S, settings.timeout_s))
     return agent
 
 
@@ -864,6 +913,12 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     run_loop = plain_loop
     if args.langgraph:
         if find_spec("langgraph") is None:
+            if (Path(sys.prefix) / "uv-receipt.toml").exists():  # uv writes it in each tool environment
+                raise CliError("--langgraph needs the langgraph package. In Snitch's folder run:",
+                               "  uv tool install --editable . --with langgraph --python 3.12")
+            if find_spec("pip") is not None:
+                raise CliError("--langgraph needs the optional package. In Snitch's folder run:",
+                               '  python -m pip install -e ".[graph]"')
             raise CliError('--langgraph needs the optional package: python -m pip install -e ".[graph]"')
         from snitch.attack_graph import run_graph
         run_loop = run_graph
@@ -950,11 +1005,7 @@ def _http_probe_target(args, defenses) -> tuple[HttpProbeTarget, Settings]:
         raise CliError("probes over HTTP need SNITCH_AGENT_KEY in the file given with --env-file")
     agent = HttpAdapter(settings.agent_url, settings.agent_key, settings.timeout_s)
     timeout = min(PREFLIGHT_TIMEOUT_S, settings.timeout_s)
-    try:
-        health = agent.check_health(timeout)
-    except AgentRequestError as e:
-        raise CliError(f"The agent at {agent.agent_id} is not reachable or not ready: its health request "
-                       f"failed: {e}.") from None
+    health = _health(agent, timeout)
     target = HttpProbeTarget(agent, health, defenses)
     check_key_required(agent, timeout, bool(target.tools))
     # only these sizes reach the header
@@ -1109,8 +1160,11 @@ def _view(args) -> int:
         print(f"Report written: {written.resolve()}", flush=True)
     if not args.no_open and sys.stdout.isatty():
         # a convenience only: the page is written and its path printed, so no failure here matters
+        opened = False
         with suppress(Exception):
-            webbrowser.open(path.resolve().as_uri())
+            opened = webbrowser.open(path.resolve().as_uri())
+        if opened is False:
+            print("Could not open a browser: open the dashboard file above yourself.", flush=True)
     return 0
 
 
@@ -1248,9 +1302,10 @@ def scan_attacker(values: dict, settings: Settings, workers) -> Settings:
     except ConfigError as e:
         if provider == "ollama":
             raise CliError(str(e)) from None
-        raise CliError("a full scan also needs a hosted attacker model, whatever the target is (Ollama "
-                       f"included): SNITCH_API_BASE_URL, SNITCH_API_KEY, SNITCH_ATTACKER_MODEL. {e}; "
-                       "or a local one: SNITCH_ATTACKER_PROVIDER=ollama") from None
+        why = ("a full scan also needs a hosted attacker model, whatever the target is (Ollama "
+               f"included): SNITCH_API_BASE_URL, SNITCH_API_KEY, SNITCH_ATTACKER_MODEL. {e}; "
+               "or a local one: SNITCH_ATTACKER_PROVIDER=ollama")
+        raise (MissingSetting(why, e.name) if isinstance(e, MissingSetting) else CliError(why)) from None
 
 
 WINDOWS = os.name == "nt"  # the shell that printed commands are for: PowerShell, else bash or zsh
@@ -1409,7 +1464,8 @@ def _scan_parts(args, settings, agent, attacks, benign, base_document, parts, ca
                         ProbeError)
             # the menu shows only the type: an unexpected error's text may hold a setting's value
             why = e if isinstance(e, expected) else type(e).__name__ + ("" if ui else f": {e}")
-            print(f"error: {printable(str(why))}", file=sys.stderr)
+            said = "\n".join(printable(x) for x in getattr(why, "lines", (why,)))  # only our own breaks
+            print(f"error: {said}", file=sys.stderr)
             code = 1
         finally:
             found = []
@@ -1705,6 +1761,9 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
         if io.stdin_tty() and io.stdout_tty():
             return start_screen.run_screen(io, fetch=fetch, make_target=make_target, sleep=sleep)
         print(full_help(), file=sys.stderr)  # a pipe or CI: never wait for input
+        if WINDOWS and os.environ.get("TERM_PROGRAM") == "mintty":  # some Git Bash versions give none
+            print("The menu needs a terminal. If this is Git Bash, run snitch in PowerShell.",
+                  file=sys.stderr)
         return 2
     try:
         args, defenses = _parse_args(argv)
@@ -1728,4 +1787,8 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
     except (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError,
             ProbeError) as e:
         print(f"error: {e}", file=sys.stderr)
+        if (isinstance(e, MissingSetting) and progress is None  # the menu passes one
+                and e.name not in os.environ  # blank there, it would still win over the file
+                and args.env_file is None and Path(".env").is_file()):
+            print(".env is not read by itself: add --env-file .env", file=sys.stderr)
         return 1

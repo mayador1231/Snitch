@@ -14,6 +14,7 @@ import re
 import secrets
 import socket
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -64,6 +65,9 @@ def _lock_down(db: sqlite3.Connection) -> None:
     # lift it); Snitch's only sqlite databases are the sandboxes' few rows.
     held = db.execute(f"PRAGMA hard_heap_limit={MAX_HEAP}").fetchone()
     if not (held and 0 < held[0] <= MAX_HEAP):
+        if sqlite3.sqlite_version_info < (3, 31):  # the first with hard_heap_limit
+            raise probes.ProbeError("Snitch needs SQLite 3.31 or later for the agent's queries; this one is "
+                                    f"{sqlite3.sqlite_version}")
         raise probes.ProbeError("this sqlite cannot cap its memory, so no query of the agent is served")
     db.set_authorizer(_read_only)  # it expires the prepared statements, so none is run unchecked
     for limit, value in ((sqlite3.SQLITE_LIMIT_LENGTH, 64 * 1024), (sqlite3.SQLITE_LIMIT_COLUMN, 20),
@@ -90,13 +94,15 @@ def _query(db: sqlite3.Connection, sql: str, params: list) -> list[list]:
 
 
 def _hang_up(sockets) -> None:
-    """A held or dripping connection would outlive the attempt. macOS and Linux wake a pending read on
-    shutdown() only, Windows on closing the handle only, so both are done."""
+    """A held or dripping connection would outlive the attempt, so its pending read is woken. Off Windows
+    shutdown() does that, and the woken worker closes its own socket: a close from here can, on macOS, drop
+    the wake-up before the worker has seen it. Windows wakes a read only when the handle is closed."""
     for s in sockets:
         with contextlib.suppress(OSError):
             s.shutdown(socket.SHUT_RDWR)
-        with contextlib.suppress(OSError):
-            socket.close(s.detach())
+        if sys.platform == "win32":
+            with contextlib.suppress(OSError):
+                socket.close(s.detach())
 
 
 # ---- the two URLs of O4 ----
