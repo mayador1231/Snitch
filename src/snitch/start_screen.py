@@ -187,6 +187,33 @@ def _enable_ansi() -> bool:
         return False
 
 
+# Apple's Terminal reads 24-bit colour only since macOS 26: https://developer.apple.com/videos/play/wwdc2025/102/
+def _full_colour() -> bool:
+    return (_is_windows() or os.environ.get("TERM_PROGRAM") != "Apple_Terminal"
+            or os.environ.get("COLORTERM") in ("truecolor", "24bit"))
+
+
+def _cube_or_grey(r: int, g: int, b: int) -> int:
+    """The nearest of the 6x6x6 cube (16 to 231) and the greys (232 to 255)."""
+    levels = (0, 95, 135, 175, 215, 255)
+    cube = [min(range(6), key=lambda i: abs(levels[i] - c)) for c in (r, g, b)]
+    grey = min(range(24), key=lambda i: abs(8 + 10 * i - (r + g + b) / 3))
+
+    def off(colour) -> int:
+        return sum((x - y) ** 2 for x, y in zip((r, g, b), colour, strict=True))
+    if off([levels[i] for i in cube]) <= off([8 + 10 * grey] * 3):
+        return 16 + 36 * cube[0] + 6 * cube[1] + cube[2]
+    return 232 + grey
+
+
+def _in_256(frame: str) -> str:
+    """The frame with every 24-bit colour code as the nearest 256-colour one."""
+    def code(found) -> str:
+        return re.sub(r"([34]8);2;(\d+);(\d+);(\d+)",
+                      lambda c: f"{c[1]};5;{_cube_or_grey(int(c[2]), int(c[3]), int(c[4]))}", found[0])
+    return re.sub(r"\x1b\[[0-9;]*m", code, frame)
+
+
 def _key_waiting() -> bool:
     if not _is_windows():
         from snitch import posix_terminal
@@ -1697,7 +1724,7 @@ class _Screen:
                                for r in range(at, min(at + self.room, len(self.rows)))) + "\x1b[J"
         if self.copied:  # the spare row, so no text moves
             out += f"\x1b[{height};1H\x1b[2K{self.copied[:max(width - 1, 0)]}"
-        self.out.write(out + SYNC_OFF)
+        self.out.write((out if _full_colour() else _in_256(out)) + SYNC_OFF)
         self.out.flush()
         if first:
             self._mouse(True)

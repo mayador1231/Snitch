@@ -773,3 +773,44 @@ def test_plain_ascii_is_measured_without_a_lookup(monkeypatch):
     monkeypatch.setattr(unicodedata, "category", looked_up)
     monkeypatch.setattr(unicodedata, "east_asian_width", looked_up)
     assert run_screen.cells("plain text 123") == 14
+
+
+# ---- Apple's Terminal: 256 colours ----
+def painted(monkeypatch, windows, **env):
+    """What the terminal receives for one frame of the run screen."""
+    for name in ("TERM_PROGRAM", "COLORTERM"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(start_screen, "_is_windows", lambda: windows)
+    screen = start_screen._Screen(make_io(keys=[])[0], GOOD_FETCH, None, lambda s: None)
+    screen.out = io.StringIO()
+    lines = run_screen.render(view(), 120, 60, color=True, fancy=True)
+    screen.show_run((120, 60), lines)
+    return screen.out.getvalue()
+
+
+APPLE = {"TERM_PROGRAM": "Apple_Terminal"}
+
+
+def test_apples_terminal_gets_every_colour_in_256(monkeypatch):
+    full, out = painted(monkeypatch, False), painted(monkeypatch, False, **APPLE)
+    assert ";2;" in full and ";2;" not in out
+    assert "\x1b[38;5;252m\x1b[48;5;233m" in out  # the screen's own text and background
+    assert PLAIN.sub("", out) == PLAIN.sub("", full)
+    assert len(re.findall("[34]8;5;", out)) == len(re.findall("[34]8;2;", full))
+
+
+@pytest.mark.parametrize("windows,env", [
+    (False, {"TERM_PROGRAM": "iTerm.app"}), (False, {**APPLE, "COLORTERM": "truecolor"}),
+    (False, {**APPLE, "COLORTERM": "24bit"}), (True, APPLE)],
+    ids=["another", "truecolor", "24bit", "windows"])
+def test_other_terminals_keep_24_bit_colour(monkeypatch, windows, env):
+    assert painted(monkeypatch, windows, **env) == painted(monkeypatch, False)
+
+
+@pytest.mark.parametrize("rgb,number", [("0;0;0", 16), ("255;255;255", 231), ("215;0;0", 160),
+                                        ("128;128;128", 244), ("0;95;135", 24)])
+def test_the_nearest_of_the_256_colours(rgb, number):
+    frame = f"\x1b[38;2;{rgb};48;2;{rgb}mx;2;{rgb}"  # the text after the code is not a colour
+    assert start_screen._in_256(frame) == f"\x1b[38;5;{number};48;5;{number}mx;2;{rgb}"

@@ -17,6 +17,8 @@ In a terminal that reads single keys, the start screen is one transcript that Sn
 - With nothing highlighted, Ctrl+C stops a run or quits as usual. A highlight takes only one press.
 - Shift and drag is still the terminal's own selection.
 
+In Apple's Terminal app the run screen uses 256 colours, unless `COLORTERM` says `truecolor` or `24bit`.
+
 ## snitch scan
 
 One command for a whole evaluation. The menu's `Run an evaluation` runs the same code.
