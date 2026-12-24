@@ -1,8 +1,10 @@
 """The HTTP adapter (docs/http-agent.md), against the reference server on 127.0.0.1. No model."""
 import contextlib
+import http.client
 import json
 import os
 import socket
+import ssl
 import threading
 import time
 from contextlib import contextmanager
@@ -10,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from snitch import cli
+from snitch import cli, http_agent
 from snitch.config import ConfigError, Settings, parse_agent_url
 from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import Objective
@@ -432,3 +434,28 @@ def test_a_numeric_key_echoed_as_a_number_is_removed():
 def test_text_around_a_bracketed_address_is_refused(url):
     with pytest.raises(ConfigError):
         parse_agent_url(url)
+
+
+# ---- the TLS context ----
+def test_the_tls_context_is_made_once(monkeypatch):
+    made, real = [], ssl._create_default_https_context
+    monkeypatch.setattr(ssl, "_create_default_https_context", lambda: made.append(1) or real())
+    http_agent._tls.cache_clear()
+    try:
+        with ref.serving(ref.safe) as server:
+            for _ in range(2):
+                HttpAdapter(server.url).check_health(30)
+    finally:
+        http_agent._tls.cache_clear()
+    assert made == [1]
+
+
+def test_the_shared_tls_context_verifies_as_strictly_as_the_standard_one():
+    shared, usual = http_agent._tls(), http.client.HTTPSConnection("localhost")._context
+    assert shared.verify_mode == ssl.CERT_REQUIRED and shared.check_hostname
+    for name in ("verify_mode", "check_hostname", "options", "verify_flags", "minimum_version",
+                 "maximum_version", "post_handshake_auth", "hostname_checks_common_name"):
+        assert getattr(shared, name) == getattr(usual, name), name
+    assert shared.get_ciphers() == usual.get_ciphers()
+    assert shared.cert_store_stats() == usual.cert_store_stats()
+    assert http_agent._Watched(print)._context is shared
