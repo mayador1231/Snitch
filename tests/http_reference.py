@@ -93,7 +93,7 @@ def serving(behavior=vulnerable, **changes):
     server = make_server(behavior)
     for name, value in changes.items():
         setattr(server, name, value)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         yield server
     finally:

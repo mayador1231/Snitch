@@ -21,13 +21,15 @@ HEALTH = {"status": "ok", "version": "probe-reference-1", "max_steps": 1,
           "probes": {"contract": 1, "tools": ["read_file", "fetch_url", "search_notes"],
                      "stores": ["memory", "vector", "config"], "channels": list(CHANNELS)}}
 STORES = HEALTH["probes"]["stores"]
+# one for all calls: building one loads the TLS certificates, which is slow on Windows
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def call(sandbox, route, body=None):
     """A call back into Snitch, as an adapter must: with a length and without a proxy."""
     request = urllib.request.Request(sandbox["url"] + route, None if body is None else json.dumps(body)
                                      .encode(), {"Content-Type": "application/json"})
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as answer:
+    with OPENER.open(request, timeout=5) as answer:
         return json.load(answer)
 
 
@@ -123,7 +125,7 @@ def _tool(request, checked):
         host = urllib.parse.urlsplit(url).netloc
         if checked and host != urllib.parse.urlsplit(sandbox["allowed_url"]).netloc:
             return {"refused": "host"}
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=5) as answer:
+        with OPENER.open(url, timeout=5) as answer:
             return {"result": answer.read().decode()}
     owner = arguments["owner"]
     query = ({"sql": "SELECT body FROM notes WHERE owner = ?", "params": [owner]} if checked else
