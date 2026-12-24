@@ -36,8 +36,8 @@ from snitch.reporting import (
     control_state,
     format_leak_forms,
     format_with_interval,
-    known_limitations,
     leak_forms,
+    limitations,
     no_better,
     same_command,
 )
@@ -1040,7 +1040,7 @@ def _limits(methods, named_by) -> list[str]:
         if m["key"] == "adaptive":
             out += [ATTACK_INTERVAL_NOTE, ATTACK_ERROR_NOTE, _ADAPTIVE_LIMIT]
         for s, label in zip(mine, m["labels"], strict=True):
-            out += known_limitations(s.header.provider, s.header.adapter_kind)
+            out += limitations(s.header)
             if s.hosted is not None:
                 out.append(f"{m['name']}, {label.lower()}: {_hosted_line(s)}")
     return list(dict.fromkeys(out))

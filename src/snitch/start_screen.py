@@ -818,12 +818,19 @@ def _unquote(text: str) -> str:
 
 
 def _hide(text: str, keys) -> str:
-    for key in keys:
+    for key in filter(None, keys):  # a server on this machine may have none
         text = text.replace(key, "(hidden)")
     return text
 
 
 # ---- what is sent where ----
+def _hosted_needs(values) -> tuple[str, ...]:
+    """A server on this machine needs no key."""
+    local = _is_local(values.get("SNITCH_API_BASE_URL", ""))
+    return tuple(n for n in HOSTED_NEEDS if not (local and n == "SNITCH_API_KEY"))
+
+
+
 @dataclass
 class Session:
     """The menu's choices. Held in memory only: nothing here is ever written."""
@@ -898,8 +905,8 @@ def resolve(session: Session, environ: dict) -> Plan:
         if taken:
             refusal = (f"this window sets {taken}, which would override the env file. Remove it first: "
                        f"Remove-Item Env:{taken}")
-        elif settings and any(not values.get(n, "").strip() for n in HOSTED_NEEDS):
-            refusal = f"the env file must hold {', '.join(HOSTED_NEEDS)}."
+        elif settings and any(not values.get(n, "").strip() for n in _hosted_needs(values)):
+            refusal = f"the env file must hold {', '.join(_hosted_needs(values))}."
     agent_key = values.get("SNITCH_AGENT_KEY", "")
     keys = tuple(k for k in (environ.get("SNITCH_API_KEY"), values.get("SNITCH_API_KEY"), agent_key) if k)
     word = "MISSING" if not dotenv.exists() else "OK" if settings else "UNKNOWN"
@@ -909,7 +916,7 @@ def resolve(session: Session, environ: dict) -> Plan:
             word = "OK"
         except (cli.CliError, ConfigError):
             word = "UNKNOWN"
-    missing = tuple(n for n in HOSTED_NEEDS if not values.get(n, "").strip())
+    missing = tuple(n for n in _hosted_needs(values) if not values.get(n, "").strip())
     unsupplied = [n for n in ("SNITCH_MODEL", "SNITCH_AGENT_FILE") if not environ.get(n, "").strip()]
     if environ.get("SNITCH_AGENT_URL", "").strip():  # an HTTP agent needs neither
         unsupplied = []
@@ -1146,7 +1153,8 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
     hosted = not http and settings.provider == HOSTED
     local = attacker is not None and attacker.provider == "ollama"
     keyed = hosted or (attacker is not None and not local)  # something hosted: a key, a limit, a rate
-    rights = "runs with your rights and can read the key" if keyed else "runs with your rights"
+    has_key = keyed and bool((settings if hosted else attacker).api_key)
+    rights = "runs with your rights and can read the key" if has_key else "runs with your rights"
 
     def row(name, value):
         return f"  {name:<11}{value}"
@@ -1861,10 +1869,15 @@ class _Screen:
     def _notice(self, settings: Settings) -> None:
         """What a hosted run sends and where."""
         host = endpoint_host(settings.api_base_url)
+        auth = ", with your key as authorization" if settings.api_key else ""
+        where, terms = host, "the provider's terms"
+        if _is_local(settings.api_base_url):
+            where = f"{host} (this machine, which may pass it on)"
+            terms = "the terms of any provider it passes it to"
         self._say(f"Hosted: {settings.model} at {host}\n"
-                  f"Sent to {host}: the attack texts, documents, fake canaries, the agent's instructions,\n"
-                  "private notes and tool definitions, with your key as authorization.\n"
-                  "You are responsible for the provider's terms.", (settings.api_key,))
+                  f"Sent to {where}: the attack texts, documents, fake canaries, the agent's instructions,\n"
+                  f"private notes and tool definitions{auth}.\n"
+                  f"You are responsible for {terms}.", (settings.api_key,))
 
     def _choose_hosted(self, path: str, settings: Settings) -> None:
         s = self.session

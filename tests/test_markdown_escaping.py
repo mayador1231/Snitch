@@ -208,7 +208,9 @@ BLANKS = ["", " ", "   ", "\n", "\r\n\u2028"] + [x for x in NASTY if not shown(x
 @pytest.mark.parametrize("blank", BLANKS, ids=ascii)
 def test_blank_text_is_shown_as_a_visible_literal(tmp_path, blank):
     rest, section = split(render(tmp_path, build({name: blank for name in ENTRIES})))
-    harmless_rest, harmless_section = split(render(tmp_path, build({})))
+    # an empty api_extra is "not set": no row, in the harmless report too
+    unset = {} if blank else dict.fromkeys(("header:api_extra", "header:attacker_api_extra"), "")
+    harmless_rest, harmless_section = split(render(tmp_path, build(unset)))
     wanted = [[c.replace(SPAN, "(blank)") for c in line] for line in read(harmless_rest)[0]]
     assert read(rest) == (wanted, [])
     skeleton, contents = read(section)
@@ -256,7 +258,8 @@ def test_harmless_values_stay_exact_and_readable(tmp_path):
                                                     # attack reports only, and thinking only when off
                                                     if f.name not in ("attacker_max_tokens",
                                                                       "attacker_thinking",
-                                                                      "attacker_model_version")]
+                                                                      "attacker_model_version",
+                                                                      "api_extra", "attacker_api_extra")]
     assert all(r.count("|") == 3 for r in header_rows)
     assert (f"\n| request_mode | `separate` |\n\n## Known limitations\n\n- {KNOWN_LIMITATIONS[0]}\n"
             ) in t

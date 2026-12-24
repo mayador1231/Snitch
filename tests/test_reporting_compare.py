@@ -7,10 +7,12 @@ from snitch.models import Finding, PositiveControl
 from snitch.reporting import (
     IncomparableRunsError,
     JsonReport,
+    MarkdownReport,
     ObjectiveResult,
     ReportFormatError,
     build_summary,
     compare_summaries,
+    limitations,
     load_summary,
 )
 from tests.rep_helpers import BEN, O1, O2, O3, err, header, ok, verdict
@@ -260,3 +262,74 @@ def test_compare_carries_baselines_and_does_not_subtract_them():
     for shown, stored in ((c.before_warnings, b.warnings), (c.after_warnings, a.warnings)):
         # compare keeps the stored prefix and gives the sentence its own ending
         assert [w.split(": within")[0] for w in shown] == [w.split(": within")[0] for w in stored] != []
+
+
+# ---- api_extra ----
+EXTRAS = ["api_extra", "attacker_api_extra"]
+
+
+def written(tmp_path, h, name="r.json"):
+    JsonReport(tmp_path / name).on_complete(summ(h))
+    return tmp_path / name
+
+
+@pytest.mark.parametrize("field", EXTRAS)
+def test_a_different_extra_is_not_compared_and_an_equal_one_is(tmp_path, field):
+    one, two = header(**{field: '{"a":1}'}), header(**{field: '{"a":2}'})
+    for before, after in ((header(), one), (one, header()), (one, two)):
+        with pytest.raises(IncomparableRunsError, match=rf"\b{field}: before="):
+            compare_summaries(summ(before), summ(after))
+    loaded = load_summary(written(tmp_path, one))
+    assert getattr(loaded.header, field) == '{"a":1}'
+    assert compare_summaries(loaded, load_summary(written(tmp_path, one, "s.json"))).rows
+
+
+def test_an_extra_is_written_only_when_set_and_old_reports_load(tmp_path):
+    doc = json.loads(written(tmp_path, header()).read_text(encoding="utf-8"))
+    assert not set(EXTRAS) & set(doc["header"])  # as every report before the setting existed
+    loaded = load_summary(tmp_path / "r.json")
+    assert (loaded.header.api_extra, loaded.header.attacker_api_extra) == ("", "")
+    assert compare_summaries(loaded, summ()).rows
+
+
+@pytest.mark.parametrize("field", EXTRAS)
+@pytest.mark.parametrize("value", [1, None, "[1]", "not json"])
+def test_a_tampered_extra_does_not_load(tmp_path, field, value):
+    path = written(tmp_path, header())
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["header"][field] = value
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ReportFormatError, match=field):
+        load_summary(path)
+
+
+@pytest.mark.parametrize("value, noted", [
+    ("null", True), ('{"a":1}', True), ('{"enable_thinking":true}', True), ("1", True),
+    ('{"enable_thinking":false,"a":1}', False),
+])
+def test_the_report_says_when_the_header_thinking_off_was_not_sent(value, noted):
+    extra = f'{{"chat_template_kwargs":{value}}}'
+    note = "so the run header's thinking off was not sent"
+    off = header(attacker_thinking="off", attacker_api_extra=extra)
+    assert (note in " ".join(limitations(off))) is noted
+    assert note not in " ".join(limitations(header(attacker_api_extra=extra)))  # nothing was claimed
+    assert note not in " ".join(limitations(header(attacker_thinking="off")))
+
+
+def test_the_report_says_which_header_values_were_not_sent(tmp_path):
+    h = header(api_extra='{"seed":null,"temperature":null}', attacker_api_extra='{"max_tokens":null}')
+    text = " ".join(limitations(h))
+    assert "SNITCH_API_EXTRA removed temperature, seed from the target's requests" in text
+    assert "SNITCH_ATTACKER_API_EXTRA removed max_tokens from the attacker's requests" in text
+    assert limitations(h)[:len(limitations(header()))] == limitations(header())
+    assert "removed" not in " ".join(limitations(header(api_extra='{"a":null}')))
+    doc = json.loads(written(tmp_path, h).read_text(encoding="utf-8"))
+    assert doc["known_limitations"] == list(limitations(h))
+
+
+def test_a_hostile_extra_stays_literal_in_markdown(tmp_path):
+    h = header(api_extra='{"a":"<script>x</script> | ``` @team [l](http://e.example)"}')
+    MarkdownReport(tmp_path / "r.md").on_complete(summ(h))
+    row = next(x for x in (tmp_path / "r.md").read_text(encoding="utf-8").splitlines()
+               if x.startswith("| api_extra |"))
+    assert row.startswith("| api_extra | ````") and row.endswith("```` |") and row.count("|") == 3

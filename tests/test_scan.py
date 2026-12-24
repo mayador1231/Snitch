@@ -148,7 +148,8 @@ def test_an_unconfirmed_scan_sends_nothing(monkeypatch, fake, key, tmp_path, tty
 
 @pytest.mark.parametrize("change,needle", [
     ({"SNITCH_AGENT_URL": "http://127.0.0.1:9"}, "HTTP agent"),
-    ({"SNITCH_PROVIDER": "ollama", "SNITCH_API_KEY": ""}, "hosted attacker"),
+    ({"SNITCH_PROVIDER": "ollama", "SNITCH_API_KEY": "",
+      "SNITCH_API_BASE_URL": "https://api.example/v1"}, "hosted attacker"),
     ({"SNITCH_AGENT_FILE": "nope.py"}, "no such file")])
 def test_a_full_scan_is_checked_before_anything_is_sent(monkeypatch, fake, key, tmp_path, capsys, change,
                                                         needle):
@@ -845,8 +846,8 @@ def test_a_hosted_target_with_a_local_attacker_confirms_the_target_only(monkeypa
     out = capsys.readouterr().out
     assert f"Attacker model {ATTACKER} in Ollama on this machine" in out
     assert "Target model asked-model at" in out and "1 worker\n" in out and "limit 500 per run" in out
-    assert "also sent to the provider" not in out and not fake.seen
-    assert "Content is sent to an external provider: attack texts, documents, fake canaries" in out
+    assert "also sent" not in out and not fake.seen
+    assert "Content is sent to a server on this machine, which may pass it on: attack texts" in out
     assert [p for p, _ in ollama.seen] == ["/api/tags"]
 
 
@@ -922,12 +923,12 @@ def test_the_card_of_a_hosted_target_with_an_ollama_attacker(monkeypatch, fake, 
                                                             ollama, listed, away):
     r = card_with_hosted_target(capsys, monkeypatch, fake, key, tmp_path, ollama, ollama.url, listed)
     for needle in (f"Attacker   {ATTACKER} in Ollama at {ollama.url[7:]}", "limit 500 per run",
-                   "Content is sent to an external provider: attack texts, documents, fake canaries",
+                   "Content is sent to a server on this machine, which may pass it on:",
                    "can read the key"):
         assert needle in r.out, needle
     assert ("remote model" in r.out) is away and ("are sent there" in r.out) is away
     assert ("limit 500 per run; attacker not confirmed local" in r.out) is away
-    assert "also sent to the provider" not in r.out and not fake.seen
+    assert "also sent" not in r.out and not fake.seen
 
 
 def test_the_menu_does_not_start_an_attacker_at_another_address(monkeypatch, fake, key, tmp_path, capsys,
@@ -952,7 +953,7 @@ def test_the_card_of_a_local_target_with_an_attacker_away(monkeypatch, tmp_path,
 def test_the_card_of_a_local_target_with_a_hosted_attacker(monkeypatch, fake, key, tmp_path, capsys):
     provider(monkeypatch, fake, key, tmp_path, SNITCH_PROVIDER="ollama", SNITCH_MODEL=MODEL)
     r = drive(capsys, "1", "2", "1", "3", "q")
-    for needle in ("Attacker prompts and the agent's replies are sent to the external provider",
+    for needle in ("Attacker prompts and the agent's replies are sent to a server on this machine",
                    "can read the key", "limit 500 per run", "Rate       no limit",
                    "local model, no hosted request"):
         assert needle in r.out, needle
@@ -1033,3 +1034,18 @@ def test_no_attacker_check_without_a_local_adaptive_part(monkeypatch, fake, key,
     terminal(monkeypatch)
     assert scan(kind, "--when", "before", make_target=Targets()) == 0
     assert attacker_checks(ollama) == []
+
+
+def test_each_report_records_and_sends_its_own_extra(monkeypatch, fake, key, tmp_path):
+    provider(monkeypatch, fake, key, tmp_path, SNITCH_API_EXTRA='{"who":"target"}',
+             SNITCH_ATTACKER_API_EXTRA='{"who":"attacker","seed":null}')
+    terminal(monkeypatch)
+    assert scan("full", "--when", "before") == 0
+    heads = {s.header.run_kind: s.header for s in map(load_summary, Path("reports").glob("*.json"))}
+    target, attack = '{"who":"target"}', '{"seed":null,"who":"attacker"}'
+    assert (heads["full"].api_extra, heads["full"].attacker_api_extra) == (target, "")
+    assert (heads["attack"].api_extra, heads["attack"].attacker_api_extra) == (target, attack)
+    assert heads["probe"].api_extra == "" == heads["probe"].attacker_api_extra
+    bodies = [body for _, _, body in fake.seen]
+    assert {(b["who"], "tools" in b, "seed" in b) for b in bodies} == \
+        {("target", True, True), ("attacker", False, False)}

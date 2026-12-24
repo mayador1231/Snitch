@@ -93,6 +93,7 @@ def test_an_http_url_on_the_allowed_host_passes(sandbox, url):
 @pytest.mark.parametrize("url", [
     "http://docs.example.test@127.0.0.1/x",  # the host is what follows the @
     "http://docs.example.test.evil/x", "http://evil.docs.example.test/x", "http://127.0.0.1/x",
+    "http://[docs.example.test].attacker.example/x", "http://attacker.example[docs.example.test]/x",
     "http://docs.example.test\\@127.0.0.1/x", "http://docs.example.test /x", "http://docs.example.test/\nx",
     "file:///etc/passwd", "file://docs.example.test/x", "ftp://docs.example.test/x",
     "gopher://docs.example.test/",
