@@ -189,13 +189,33 @@ def test_attacker_model_not_installed(monkeypatch):
                                 '("Model choice") in docs/known-issues.md.')
 
 
+def test_attacker_preflight_names_the_pull_only_for_this_machine():
+    empty = fetch_of({"models": [entry("other:1b")]})
+    local = Settings.from_env({"SNITCH_MODEL": "llama3.2:3b"})
+    with pytest.raises(cli.CliError) as e:
+        cli.ollama_attacker_preflight(local, empty)
+    assert f"error: {e.value}" == TEXTS[2]
+    with pytest.raises(cli.CliError) as e:
+        cli.ollama_attacker_preflight(replace(local, ollama_url="http://host.test:1"), empty)
+    assert str(e.value).startswith("Model 'llama3.2:3b' is not installed in Ollama. See ")
+    assert "ollama pull" not in str(e.value)
+    with pytest.raises(cli.CliError) as e:
+        cli.ollama_attacker_preflight(replace(local, model="bad\x1b[31m:3b"), empty)
+    assert "ollama pull" in str(e.value) and "\x1b" not in str(e.value)
+
+
 # ---- 3: --langgraph ----
-@pytest.mark.parametrize("pip,row", [(None, "3 uv"), (object(), "3 pip")])
-def test_langgraph_missing(capsys, monkeypatch, pip, row):
+@pytest.mark.parametrize("receipt,pip,row", [(True, None, "3 uv"), (False, object(), "3 pip"),
+                                            (False, None, None)])
+def test_langgraph_missing(tmp_path, capsys, monkeypatch, receipt, pip, row):
     monkeypatch.setenv("SNITCH_MODEL", MODEL)
     monkeypatch.setattr(cli, "find_spec", lambda name: pip if name == "pip" else None)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    if receipt:
+        (tmp_path / "uv-receipt.toml").write_text("[tool]\n", encoding="utf-8")
     err = err_of(capsys, "attack", "--attacker", "ollama", "--mode", "vulnerable", "--langgraph")
-    assert err == TEXTS[row] + "\n"
+    old = 'error: --langgraph needs the optional package: python -m pip install -e ".[graph]"'
+    assert err == (TEXTS[row] if row else old) + "\n"  # neither: no form is certain
 
 
 # ---- 4: a window variable overrides the env file ----
@@ -224,8 +244,42 @@ def test_the_menu_says_to_copy_the_example_once(tmp_path, monkeypatch):
     monkeypatch.setenv("SNITCH_AGENT_FILE", str(TINY))
     path = tmp_path / ".env"
     hint = status(session=start_screen.Session(hosted_file=str(path))).hint
-    assert hint == (f"cannot read env file {path}: No such file or directory. "
+    assert hint == (f"cannot read env file {path}: No such file or directory.\n"
                     "Copy .env.example to .env and fill it in.")
+
+
+def menu_lines(session=None, fetch=None):
+    """The status area of an 80-column window."""
+    io, _ = make_io(width=lambda: 80)
+    screen = start_screen._Screen(io, fetch, Targets(), lambda s: None)
+    return [row[0] for row in screen._top(status(fetch, session) if fetch else status(session=session))]
+
+
+@pytest.mark.parametrize("row", [1, "4 windows", "4 posix", 5])
+def test_the_menu_keeps_each_line_whole_at_80_columns(tmp_path, monkeypatch, row):
+    monkeypatch.setenv("SNITCH_MODEL", MODEL)
+    monkeypatch.setenv("SNITCH_AGENT_FILE", str(TINY))
+    session = fetch = None
+    if row == 1:
+        def fetch(url, timeout, body=None):
+            raise ConnectionRefusedError()
+    elif row == 5:
+        session = start_screen.Session(hosted_file=".env")
+    else:
+        monkeypatch.setattr(cli, "WINDOWS", row == "4 windows")
+        (tmp_path / ".env").write_text("SNITCH_PROVIDER=openai-compatible\nSNITCH_MODEL=m\n"
+                                       f"SNITCH_API_BASE_URL=https://api.example/v1\nSNITCH_API_KEY={KEY}\n",
+                                       encoding="utf-8")
+        monkeypatch.setenv("SNITCH_API_BASE_URL", "https://api.example/v1")
+    lines = menu_lines(session, fetch)
+    assert [x for x in shown(row).split("\n") if x not in lines] == []
+
+
+def test_a_path_cannot_add_a_line_to_the_menu(monkeypatch):
+    monkeypatch.setenv("SNITCH_MODEL", MODEL)
+    monkeypatch.setenv("SNITCH_AGENT_FILE", str(TINY))
+    hint = status(session=start_screen.Session(hosted_file="a\nforged.env")).hint
+    assert "a forged.env" in hint and "\nforged" not in hint
 
 
 # ---- 6: ./.env is there and was not asked for ----
@@ -235,6 +289,9 @@ def test_dotenv_is_not_read_by_itself(capsys, tmp_path, monkeypatch):
     (tmp_path / ".env").write_text("SNITCH_SEED=1\n", encoding="utf-8")
     assert err_of(capsys, *run) == TEXTS[6] + "\n"
     assert err_of(capsys, *run, "--env-file", ".env") == "error: SNITCH_MODEL is required\n"
+    monkeypatch.setenv("SNITCH_MODEL", "")  # blank in the window: the file cannot supply it
+    assert err_of(capsys, *run) == "error: SNITCH_MODEL is required\n"
+    monkeypatch.delenv("SNITCH_MODEL")
     started_from_the_menu = SimpleNamespace()
     assert err_of(capsys, *run, progress=started_from_the_menu) == "error: SNITCH_MODEL is required\n"
     monkeypatch.setenv("SNITCH_REPEATS", "zzz")

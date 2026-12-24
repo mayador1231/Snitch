@@ -970,7 +970,7 @@ def resolve(session: Session, environ: dict) -> Plan:
         try:
             values = cli.read_env_file(path)
         except cli.CliError as e:  # names the path and line only
-            problem, path = str(e), None
+            problem, path = "\n".join(printable(x) for x in e.lines), None  # only our own breaks
     base = cli.with_cases_dir(values, environ)
     url = base.get("SNITCH_AGENT_URL", "") if session.agent_url is None else session.agent_url
     hosted = not url.strip() and (session.provider or base.get("SNITCH_PROVIDER", "ollama")) == HOSTED
@@ -987,7 +987,7 @@ def resolve(session: Session, environ: dict) -> Plan:
         try:
             settings = Settings.from_env(merged)
         except ConfigError as e:  # its message never repeats a value
-            problem = str(e)
+            problem = printable(e)
     refusal = ""
     if hosted:
         # a key or address set in the window would win over the file: a key could reach the wrong host
@@ -1198,7 +1198,7 @@ def check_status(plan: Plan, fetch) -> Status:
     if problem and plan.dotenv == "MISSING" and "Copy .env.example" not in problem:
         problem += ". Copy .env.example to .env and fill it in."
     note = hint if hosted else ""  # nothing is wrong with it, so anything that is comes first
-    hint = (plan.outside or missing or printable(problem) or printable(plan.refusal)
+    hint = (plan.outside or missing or problem or plan.refusal  # the refusal holds only our words
             or ollama_hint or model_hint or target_hint or note
             or ("No .env file here; using the environment." if plan.dotenv == "MISSING" else ""))
     reachable = hosted or remote or (ollama, model) == ("OK", "OK") or (bool(agent_url) and target == "OK")
@@ -1566,7 +1566,8 @@ class _Screen:
             items[at] = f"{self.chevron} {items[at]}"
         lines = status_lines([i.replace(" · ", self.sep) for i in items], width, self.sep,
                              "…" if self.fancy else "...")
-        return [(x, "", False) for x in (*lines, *textwrap.wrap(status.hint, width), "")]
+        hint = [x for line in status.hint.split("\n") for x in textwrap.wrap(line, width)]  # our own breaks
+        return [(x, "", False) for x in (*lines, *hint, "")]
 
     def _item(self) -> int:
         """The selected status item's place in the list, when a status line is selected."""

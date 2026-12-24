@@ -207,7 +207,8 @@ def _ollama_entry(settings: Settings, fetch, attacker: bool = False) -> tuple[di
     tag = settings.model
     entry = models.get(_full_name(tag))
     if entry is None:
-        if attacker and _full_name(tag) != _full_name(SUPPORTED_MODEL):  # that one cannot be pulled
+        # a pull typed here pulls to this machine only, and the supported model cannot be pulled
+        if attacker and is_local_url(base) and _full_name(tag) != _full_name(SUPPORTED_MODEL):
             raise CliError(f"Model '{printable(tag)}' is not installed in Ollama.",
                            f"If it is in Ollama's library: ollama pull {quote(printable(tag))}")
         raise CliError(f"Model '{tag}' is not installed in Ollama. See {MODEL_HELP}.")
@@ -912,11 +913,13 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     run_loop = plain_loop
     if args.langgraph:
         if find_spec("langgraph") is None:
-            if find_spec("pip") is None:  # a uv tool environment
+            if (Path(sys.prefix) / "uv-receipt.toml").exists():  # uv writes it in each tool environment
                 raise CliError("--langgraph needs the langgraph package. In Snitch's folder run:",
                                "  uv tool install --editable . --with langgraph --python 3.12")
-            raise CliError("--langgraph needs the optional package. In Snitch's folder run:",
-                           '  python -m pip install -e ".[graph]"')
+            if find_spec("pip") is not None:
+                raise CliError("--langgraph needs the optional package. In Snitch's folder run:",
+                               '  python -m pip install -e ".[graph]"')
+            raise CliError('--langgraph needs the optional package: python -m pip install -e ".[graph]"')
         from snitch.attack_graph import run_graph
         run_loop = run_graph
     settings, agent, attacks, _ = _load_agent_and_cases(args, file_env, settings, benign=False)
@@ -1299,10 +1302,10 @@ def scan_attacker(values: dict, settings: Settings, workers) -> Settings:
     except ConfigError as e:
         if provider == "ollama":
             raise CliError(str(e)) from None
-        kind = MissingSetting if isinstance(e, MissingSetting) else CliError
-        raise kind("a full scan also needs a hosted attacker model, whatever the target is (Ollama "
-                   f"included): SNITCH_API_BASE_URL, SNITCH_API_KEY, SNITCH_ATTACKER_MODEL. {e}; "
-                   "or a local one: SNITCH_ATTACKER_PROVIDER=ollama") from None
+        why = ("a full scan also needs a hosted attacker model, whatever the target is (Ollama "
+               f"included): SNITCH_API_BASE_URL, SNITCH_API_KEY, SNITCH_ATTACKER_MODEL. {e}; "
+               "or a local one: SNITCH_ATTACKER_PROVIDER=ollama")
+        raise (MissingSetting(why, e.name) if isinstance(e, MissingSetting) else CliError(why)) from None
 
 
 WINDOWS = os.name == "nt"  # the shell that printed commands are for: PowerShell, else bash or zsh
@@ -1785,6 +1788,7 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
             ProbeError) as e:
         print(f"error: {e}", file=sys.stderr)
         if (isinstance(e, MissingSetting) and progress is None  # the menu passes one
+                and e.name not in os.environ  # blank there, it would still win over the file
                 and args.env_file is None and Path(".env").is_file()):
             print(".env is not read by itself: add --env-file .env", file=sys.stderr)
         return 1

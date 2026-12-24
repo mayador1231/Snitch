@@ -16,6 +16,10 @@ class ConfigError(ValueError):
 class MissingSetting(ConfigError):
     """A required setting is not there at all."""
 
+    def __init__(self, message: str, name: str = ""):
+        super().__init__(message)
+        self.name = name or message.split()[0]
+
 
 def cause_of(error: BaseException) -> type:
     """The type of what made a request fail: the `cause` our clients keep, else urllib's reason."""
