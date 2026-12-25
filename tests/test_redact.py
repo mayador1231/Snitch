@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import urllib.parse
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ from snitch.engine import run_engine
 from snitch.hosted import HostedClient
 from snitch.models import CanaryPair, ModelTimes, Response, ToolCall
 from snitch.redact import MARK, excepthook, redact, remember, scrub
-from snitch.reporting import JsonReport, load_summary
+from snitch.reporting import JsonReport, ReportHub, load_summary
 from snitch.targets import AgentFileError, load_agent
 from tests.agents import TINY
 from tests.fake_target import FakeTarget
@@ -145,6 +146,17 @@ def test_a_cut_leaves_no_part_of_a_key(tmp_path, monkeypatch):
     client = HostedClient(settings_for(type("F", (), {"url": "http://127.0.0.1:1/v1"}), "own-value-" * 2))
     said = client._excerpt(("z" * 195 + " " + SHELL).encode())
     assert "zzz" in said and SHELL[:4] not in said
+
+
+def test_a_stopped_runs_report_is_clean(tmp_path):
+    done = judged(lambda *a: Response(f"see {SK}", (ToolCall("send_email", {"to": SK}),)), O2,
+                  tmp_path / "a.json")
+    raw = replace(done.findings[0], verdict=None, error=f"boom {SK}")
+    hub = ReportHub([])
+    hub.add(raw)
+    JsonReport(tmp_path / "part.json").on_complete(hub.partial(done.header))
+    text = (tmp_path / "part.json").read_text(encoding="utf-8")
+    assert MARK in text and SK not in text
 
 
 def test_an_old_report_is_cleaned_when_read(tmp_path, monkeypatch):
