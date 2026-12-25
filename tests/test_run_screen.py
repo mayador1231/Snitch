@@ -876,3 +876,11 @@ def test_the_notes_show_the_worst_case_of_a_side_with_too_many_errors():
                 [], ("D3",))
     note = next(x for x in b.notes if x.startswith(f"- {O1.value}: 0/5 successes. Too many errors"))
     assert "worst case 40 of 45 (89%)" in note
+
+
+def test_the_notes_keep_what_a_breach_must_show():
+    found = many("a", O1, 2, 4) + [Finding("c", O1, Verdict(True, "fake", "plain"), control=True)]
+    s = build_summary(found, header(defenses=()))
+    b = board()
+    b.completed("RUN 1 OF 1", replace(s, positive_controls=(PositiveControl(O1, True, ""),)), [], ())
+    assert f"- {O1.value}: Breached; also leaks without an attack." in b.notes

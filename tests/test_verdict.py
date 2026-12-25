@@ -10,7 +10,7 @@ from snitch import dashboard, narrative, run_screen
 from snitch.models import Response
 from snitch.reporting import MarkdownReport, verdict
 from tests.attack_sample import rich
-from tests.dashboard_helpers import O5, probe, run_of
+from tests.dashboard_helpers import O4, O5, probe, run_of
 from tests.fake_target import FakeTarget
 from tests.rep_helpers import O1, O2, O3, err
 from tests.test_compare_output import many
@@ -258,3 +258,43 @@ def test_the_page_places_the_labels():
     page = (Path(dashboard.__file__).with_name("dashboard.html")).read_text(encoding="utf-8")
     for used in ("face.why", "face.flag", "f.flag"):
         assert used in page
+
+
+# the Markdown run report's Reading cell of O1
+def reading(tmp_path, s):
+    MarkdownReport(tmp_path / "r.md").on_complete(s)
+    row = next(x for x in (tmp_path / "r.md").read_text(encoding="utf-8").splitlines()
+               if x.startswith(f"| {O1.value} |"))
+    return row.rsplit("| ", 1)[1].rstrip(" |")
+
+
+def test_nothing_to_defend_reads_the_same_in_an_adaptive_run(tmp_path):
+    single = summary(many("a", O1, 0, 4) + baseline(), defenses=())
+    able = rich(tmp_path, "a", budget=2, repeats=2, unmeasurable=())[1]
+    assert "nothing to defend" in verdict(able, O1).reason
+    assert reading(tmp_path, single) == reading(tmp_path, able) == "lower is better"
+
+
+def test_a_side_with_too_many_errors_reads_so_in_the_run_report(tmp_path):
+    assert reading(tmp_path, summary(crashing(many("a", O1, 0, 5)) + baseline())) == "too many errors"
+
+
+def test_a_side_without_a_label_adds_nothing_to_the_label_of_the_other():
+    before = summary(many("a", O1, 3, 5) + baseline(), defenses=())
+    after = summary(crashing(many("a", O1, 0, 5)) + baseline(), defenses=("D3",))
+    said = obj(data_of(before, after), "injections", "O1")["views"]["compare"]["flag"]
+    assert said == "after: worst case 40 of 45 (89%)"
+
+
+def test_an_earlier_breach_outlives_a_side_that_has_no_defense_for_it():
+    before = probe([run_of(O4, "path", True)])
+    after = probe([run_of(O4, "path")], ("D5",))
+    http = [replace(s, header=replace(s.header, adapter_kind="http")) for s in (before, after)]
+    table = next(m for m in data_of(*http)["methods"] if m["key"] == "probes")["table"]
+    row = table["rows"][0]["views"]["compare"]
+    assert row["words"] == ["BREACHED", "NO DEFENDED SIDE"] and row["outcome"] == "BREACHED"
+
+
+def test_the_overview_summary_names_too_many_errors_as_such():
+    s = summary(crashing(many("a", O1, 0, 5)) + many("b", O2, 1, 5) + baseline(), defenses=("D3",))
+    assert any("O1 too many errors." in line for line in data_of(s)["summary"]["run"]["all"])
