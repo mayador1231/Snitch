@@ -315,7 +315,7 @@ def test_a_card_lists_attack_cases_only_and_says_errors():
     run = conv([*talks("c", O1, 1, 2), talk("c", O1, error=1, repeat=2), *talks("control:c", O1, 0, 2,
                                                                                 control=True)])
     card = obj(data_of(run), "multi-turn", "O1")["views"]["run"]["talk"]
-    assert card["cases"] == [["c", "1/2"]] and card["side"] == "This run · errors: 1"
+    assert card["cases"] == [["c", "1/2 · 1 error"]] and card["side"] == "This run · errors: 1"
     clean = obj(data_of(conv(talks("c", O1, 1, 2))), "multi-turn", "O1")["views"]["run"]["talk"]
     assert clean["side"] == "This run" and clean["reason"] == ""
 

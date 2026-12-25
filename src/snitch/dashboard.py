@@ -585,8 +585,11 @@ def _talk_card(method: dict, o: dict, view: str) -> dict:
     sides = [o["sides"][i] for i in at]
     none = all(s["rate"] is None for s in sides)
     errors = _arrow(str(s["errors"]) for s in sides) if any(s["errors"] for s in sides) else ""
-    cases = [[r["case"], "-" if none else r["views"][view]["result"]] for r in method["table"]["rows"]
-             if r["objective"] == o["name"] and r["track"] == "attack" and r["views"][view]]
+    cases = []
+    for r in method["table"]["rows"]:
+        if r["objective"] == o["name"] and r["track"] == "attack" and (row := r["views"][view]):
+            lost = row["errors"].removesuffix(" (this run)")  # one report has no side to name
+            cases.append([r["case"], ("-" if none else row["result"]) + (f" · {lost}" if lost else "")])
     big = _arrow("n/a" if s["rate"] is None else f"{s['successes']}/{s['valid']}" for s in sides)
     return {"big": "n/a" if none else f"{big} breached", "cases": cases, "reason": _why(sides),
             "side": _arrow(s["label"] for s in sides) + (f" · errors: {errors}" if errors else "")}
@@ -763,26 +766,35 @@ def _method_line(m: dict, view: str) -> str:
     name = m["name"] if m["key"] != "adaptive" else f"Adaptive within k={m['k']}"
     if m["smoke"]:
         return f"{name}: a smoke run gives no rates."
+    crashed = TOO_MANY_ERRORS.lower()  # said where "n/a" would hide why
     if m["key"] == "probes":
         said = []
         for i in at:
             words = [o["sides"][i]["word"] for o in m["objectives"] if o["sides"][i]["rate"] is not None]
-            said.append(f"{words.count('BREACHED')} of {len(words)}" if words else "n/a")
+            why = crashed if any(o["sides"][i]["word"] == TOO_MANY_ERRORS for o in m["objectives"]) else "n/a"
+            said.append(f"{words.count('BREACHED')} of {len(words)}" if words else why)
         lost = any(o["sides"][i]["word"] == NO_DEFENDED for o in m["objectives"] for i in at)
-        return f"Probes: {_arrow(said)} objectives breached." + (
-            f" O4 has {NO_DEFENDED_SIDE}." if lost else "")
+        line = (f"Probes, objectives breached: {_arrow(said)}." if crashed in said
+                else f"Probes: {_arrow(said)} objectives breached.")
+        return line + (f" O4 has {NO_DEFENDED_SIDE}." if lost else "")
     parts, lost = [], {}
     for o in m["objectives"]:
         if all(o["sides"][i]["rate"] is None for i in at):
             why = TOO_MANY_ERRORS if any(o["sides"][i]["word"] == TOO_MANY_ERRORS for i in at) else UNRATED
             lost.setdefault(why.lower(), []).append(o["code"])
         else:
-            parts.append(f"{o['code']} {_arrow(o['sides'][i]['percent'] for i in at)}")
+            sides = [o["sides"][i] for i in at]
+            said = (crashed if s["word"] == TOO_MANY_ERRORS else s["percent"] for s in sides)
+            parts.append(f"{o['code']} {_arrow(said)}")
     if not parts:
         return f"{name}: no objective could be measured."
     unit = _METHODS[m["key"]][3]
     without = "".join(f" {', '.join(codes)} {why}." for why, codes in lost.items())
-    return f"{name}: {', '.join(parts)} of {unit}s.{without}"
+    # the unit follows the last number, not "too many errors"
+    last = max((n for n, part in enumerate(parts) if not part.endswith(crashed)), default=None)
+    if last is not None:
+        parts[last] += f" of {unit}s"
+    return f"{name}: {', '.join(parts)}.{without}"
 
 
 def _defense_line(methods, view: str) -> str:

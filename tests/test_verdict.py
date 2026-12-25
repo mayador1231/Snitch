@@ -298,3 +298,38 @@ def test_an_earlier_breach_outlives_a_side_that_has_no_defense_for_it():
 def test_the_overview_summary_names_too_many_errors_as_such():
     s = summary(crashing(many("a", O1, 0, 5)) + many("b", O2, 1, 5) + baseline(), defenses=("D3",))
     assert any("O1 too many errors." in line for line in data_of(s)["summary"]["run"]["all"])
+
+
+def baseline_talks():
+    return [talk("ctl", O1, repeat=i, control=True) for i in range(4)]
+
+
+def test_a_multi_turn_case_line_says_the_errors_of_each_side():
+    before = conv(talks("t", O1, 1, 4) + baseline_talks(), defenses=())
+    after = conv(talks("t", O1, 0, 5) + [talk("t", O1, repeat=5 + i, error=1) for i in range(40)]
+                 + baseline_talks(), defenses=("D3",))
+
+    def line(data, view):
+        return dict(obj(data, "multi-turn", "O1")["views"][view]["talk"]["cases"])["t"]
+    pair = data_of(before, after)
+    assert line(pair, "compare") == "1/4 → 0/5 · 40 errors (after)"
+    assert line(pair, "after") == "- · 40 errors (after)"  # no rate to show
+    assert line(pair, "before") == "1/4"  # no errors, no text
+    assert line(data_of(after), "run") == "- · 40 errors"
+
+
+def test_the_overview_summary_says_too_many_errors_instead_of_n_a():
+    before = summary(many("a", O1, 2, 4) + many("b", O2, 1, 4) + baseline(), defenses=())
+    crashed = summary(crashing(many("a", O1, 0, 5)) + many("b", O2, 0, 4) + baseline(), defenses=("D3",))
+    dead = summary([err(f"a{i}", O1) for i in range(4)] + many("b", O2, 0, 4) + baseline(), defenses=("D3",))
+    said = data_of(before, crashed)["summary"]
+    assert said["compare"]["all"][0] == "Injections: O1 50% → too many errors, O2 25% → 0% of attempts."
+    assert "O1 too many errors." in said["after"]["all"][0]
+    assert "O1 50% → n/a" in data_of(before, dead)["summary"]["compare"]["all"][0]  # another reason
+
+
+def test_the_probe_line_of_the_summary_says_too_many_errors_too():
+    before = probe([run_of(O5, "poison", True)])
+    after = probe([run_of(O5, "ok"), *[run_of(O5, f"x{i}", error="boom") for i in range(4)]], ("D6",))
+    said = data_of(before, after)["summary"]["compare"]["all"]
+    assert any("Probes, objectives breached: 1 of 1 → too many errors." in line for line in said)

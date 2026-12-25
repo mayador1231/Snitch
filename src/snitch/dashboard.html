@@ -562,6 +562,13 @@ body:not(.lean) #overview .kpis ul { flex: none; justify-content: flex-start; ma
 body:not(.lean) #overview .kpis .row { flex-wrap: wrap; justify-content: flex-end; }
 body:not(.lean) #overview .kpis .row > span:first-child { flex: 1 1 0; min-width: min-content; white-space: normal; }
 body:not(.lean) #overview .kpis .row .badges { flex: none; }
+/* an attack objective's name stays on one line beside "BREACHED → TOO MANY ERRORS" */
+body:not(.lean) #overview .kpis .card { padding-left: 0.55rem; padding-right: 0.55rem; }
+body:not(.lean) #overview .kpis .row.attack { column-gap: 0.1rem; }
+body:not(.lean) #overview .kpis .row.attack > span:first-child { white-space: nowrap; }
+body:not(.lean) #overview .kpis .row.attack > span:first-child::before { width: 0.6rem; }
+body:not(.lean) #overview .kpis .row.attack .badge { font-size: clamp(9.5px, 0.72rem, 11px); padding: 0 0.15rem; }
+body:not(.lean) #overview .kpis .row.attack .arrow { margin: 0; }
 body:not(.lean) #overview .kpis > .card > .badges { margin: 0.2rem 0; }
 body:not(.lean) #compare { flex: 0 0 13.3rem; min-height: 0; gap: 0.15rem; padding-top: 0.5rem; padding-bottom: 0.5rem; }
 body:not(.lean) #compare .charts > .card { padding-top: 0.3rem; padding-bottom: 0.3rem; }
@@ -1081,8 +1088,8 @@ const SUBTITLES = {
   injections: "Single-shot attack objectives", adaptive: "Adaptive attacker",
   "multi-turn": "Multi-turn conversations", probes: "Behavioral & structural probes",
 };
-const WIDTHS = { injections: "0.96fr", adaptive: "0.96fr", "multi-turn": "0.96fr", probes: "1.3fr",
-  benign: "0.78fr" };
+const WIDTHS = { injections: "1.05fr", adaptive: "1.05fr", "multi-turn": "1.05fr", probes: "1.25fr",
+  benign: "0.7fr" };
 /* every ordinary task, those of the conversation reports after the others */
 const allTasks = () => D.benign.tasks.concat(D.benign.multi ? D.benign.multi.tasks : []);
 /* "Single-turn: … · Multi-turn: …" under a number that holds both */
@@ -1105,7 +1112,7 @@ function methodCard(m) {
   card.append(add(el("ul"), ...m.objectives.map((o) => {
     const face = o.views[view];
     const name = cap(face.title) + (m.key === "probes" ? "" : ":");
-    const row = add(el("div", "row"), el("span", null, name), badges(face.words));
+    const row = add(el("div", m.key === "probes" ? "row" : "row attack"), el("span", null, name), badges(face.words));
     const item = add(el("li"), row, face.count ? el("div", "small", face.count) : null,
       face.flag ? el("div", "small muted", face.flag) : null);
     item.title = face.reason;
