@@ -64,7 +64,7 @@ def test_claude_md_matches_plan():
 
 @pytest.mark.parametrize("old, new", [("PyYAML at runtime", "anything at runtime"),
                                       ("Failures are data", "Failures are crashes"),
-                                      ("CI runs the tests on all three", "CI runs the tests on one")])
+                                      ("on macOS nightly", "on macOS never")])
 def test_altered_plan_is_detected(old, new):
     plan = plan_text()
     assert old in plan
@@ -912,7 +912,10 @@ PINNED_MACOS = {
     True: {"schedule": [{"cron": "17 2 * * *"}], "workflow_dispatch": None,
            "pull_request": {"paths": [
                "src/snitch/posix_terminal.py", "src/snitch/start_screen.py",
-               "src/snitch/run_screen.py", "src/snitch/probe*.py"]}},
+               "src/snitch/run_screen.py", "src/snitch/probe*.py",
+               # the tests of the terminal screen, so a change to them alone runs on macOS too
+               "tests/test_posix_terminal.py", "tests/pty_child.py", "tests/test_start_screen.py",
+               "tests/test_run_screen.py", "tests/test_transcript.py", "tests/test_run_flow.py"]}},
     "permissions": {"contents": "read"},
     "concurrency": PINNED_WORKFLOW["concurrency"],
     "jobs": {"test": {
@@ -959,6 +962,16 @@ def macos_ok(text):
 
 def test_macos_workflow_is_pinned():
     assert macos_ok(macos_text())
+
+
+def missing_paths(patterns):
+    """The path filters that match no file: a renamed file would drop out of the trigger silently."""
+    return [p for p in patterns if not any(ROOT.glob(p))]
+
+
+def test_every_path_that_starts_the_macos_workflow_exists():
+    assert missing_paths(PINNED_MACOS[True]["pull_request"]["paths"]) == []
+    assert missing_paths(["tests/pty_child.py", "tests/no_such_test.py"]) == ["tests/no_such_test.py"]
 
 
 @pytest.mark.parametrize("old, new", [
