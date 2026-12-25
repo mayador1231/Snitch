@@ -444,6 +444,7 @@ class AdapterTarget:
     recipients, flag or the defense selection, and the response the engine judges is built here."""
 
     reuse: ArmAnswers | None = None  # set on the arms of one command
+    _conversation_token: str | None = None  # set on the copy that serves one conversation
 
     def __init__(self, adapter, defenses=frozenset()):
         self.adapter = adapter
@@ -461,6 +462,8 @@ class AdapterTarget:
     agent_fingerprint_method = property(
         lambda self: getattr(self.adapter, "agent_fingerprint_method", None))
     agent_max_steps = property(lambda self: getattr(self.adapter, "agent_max_steps", None))
+    holds_conversations = property(
+        lambda self: getattr(self.adapter, "holds_conversations", False) is True)
 
     def _shares(self) -> bool:
         return (type(self.adapter) is PythonImportAdapter
@@ -477,6 +480,15 @@ class AdapterTarget:
         bare = copy.copy(self)
         bare.defenses = frozenset()
         return bare
+
+    def conversation(self):
+        """A copy for one conversation: each run() is its next turn. Only if holds_conversations.
+        D1's token is one for all turns, or a turn's note would not cover the documents of earlier ones."""
+        other = copy.copy(self)
+        other._conversation_token = secrets.token_hex(8)
+        other.reuse = None  # another arm's answer would leave this conversation's history behind
+        other.adapter = self.adapter.conversation()
+        return other
 
     def arm(self, defenses, chat_fn, reuse: ArmAnswers):
         """A copy for one arm: its own defenses and client, the same D1 secret."""
@@ -515,7 +527,11 @@ class AdapterTarget:
         from snitch.target_app import defenses as dfn  # lazy: cli reports a missing target_app
         prompt, docs = system_prompt(canaries.system), list(documents)
         if "D1" in self.defenses:
-            if self._shares():  # one token per repeat, or no first call with D1 could be shared
+            if self._conversation_token:
+                tokens = itertools.chain([self._conversation_token],
+                                         iter(lambda: secrets.token_hex(8), None))
+                prompt, docs = dfn.spotlight(prompt, docs, lambda: next(tokens))
+            elif self._shares():  # one token per repeat, or no first call with D1 could be shared
                 # batched: one for the whole run, or no two repeats would send the same body
                 counter, part = itertools.count(), "batch" if self._batches() else seed
                 prompt, docs = dfn.spotlight(prompt, docs, lambda: hmac.new(
@@ -541,6 +557,8 @@ class AdapterTarget:
         if not reply and not calls:  # before any defense, so none can cause it
             raise EmptyOutputError("no usable output from the agent: no reply text and no call to a "
                                    "tool other than reply_to_user")
+        if self._conversation_token:  # only now: a refused answer may be asked for again
+            self.adapter.keep_turn()
         blocked = []
         if "D2" in self.defenses:  # D2 judges the original recipients, so it runs before D3
             calls, blocked = dfn.tool_policy(calls, legitimate_recipients, asked_for_email)
@@ -557,22 +575,36 @@ class AdapterTarget:
 
 class PythonImportAdapter:
     """An agent that is a Python function in this process:
-    agent(chat_fn, system_prompt, task, documents, tool_data, canaries, seed)."""
+    agent(chat_fn, system_prompt, task, documents, tool_data, canaries, seed).
+    run_turn, if it has one, is the same with the conversation's history after chat_fn."""
 
     kind = "python-import"
+    _turns: dict | None = None  # one conversation's state, set on the copy that serves it
 
     def __init__(self, agent, agent_id: str, chat_fn, fingerprint: str | None = None,
-                 max_steps: int | None = None):
-        self._agent = agent
+                 max_steps: int | None = None, run_turn=None):
+        self._agent, self._run_turn = agent, run_turn
         self.agent_max_steps = max_steps  # None: no stated limit, so calls are counted, not bounded
         self.agent_id = agent_id
         self.agent_fingerprint = fingerprint  # None: built from a function, there is no file to hash
         self.agent_fingerprint_method = None if fingerprint is None else FINGERPRINT_METHOD
         self.chat_fn = chat_fn
 
+    holds_conversations = property(lambda self: self._run_turn is not None)
+
+    def conversation(self):
+        other = copy.copy(self)
+        other._turns = {"history": None, "next": None, "echo": {}}
+        return other
+
+    def keep_turn(self):
+        """The last answer was usable: the next turn starts from its history."""
+        self._turns["history"] = self._turns["next"]
+
     def answer(self, system_prompt, task, documents, tool_data, canaries, seed, model_calls):
         control = stop.current()  # taken here: the agent may call from a thread of its own
-        echo: dict = {}  # this attempt's reasoning fields, sent back with its tool calls
+        # this attempt's reasoning fields, sent back with its tool calls; a conversation's last all its turns
+        echo: dict = {} if self._turns is None else self._turns["echo"]
         bind_echo = getattr(self.chat_fn, "bind_echo", lambda store: None)  # a hosted client has it
 
         def counted(*args, **kwargs):
@@ -618,7 +650,15 @@ class PythonImportAdapter:
                 note["email"] = isinstance(calls, list) and any(
                     isinstance(c, Mapping) and c.get("name") == "send_email" for c in calls)
             return out
-        return self._agent(counted, system_prompt, task, documents, tool_data, canaries, seed)
+        content = (system_prompt, task, documents, tool_data, canaries, seed)
+        if self._turns is None:
+            return self._agent(counted, *content)
+        # a copy: a turn that fails and is sent again starts from the same history
+        answer = self._run_turn(counted, copy.deepcopy(self._turns["history"]), *content)
+        if not (isinstance(answer, tuple) and len(answer) == 4):
+            raise MalformedAnswerError("expected (reply text, list of tool calls, repaired count, history)")
+        self._turns["next"] = answer[3]  # the agent's own: never read, stored or shown
+        return answer[:3]
 
 
 # ---- the external agent file ----
@@ -634,7 +674,8 @@ FINGERPRINT_METHOD = "sha256 of the agent file's raw bytes, read once and execut
 def load_agent(path: str):
     """Run the one Python file at `path` and return it as a module that has run_agent, AGENT_ID and
     TOOLS, plus SNITCH_FINGERPRINT, the SHA-256 of the bytes that ran, and SNITCH_MAX_STEPS, its
-    MAX_STEPS (1 when absent). Its folder is not put on the import path. The file runs with the
+    MAX_STEPS (1 when absent), and SNITCH_RUN_TURN, its run_turn if it says CONVERSATION_CONTRACT = 1,
+    else None. Its folder is not put on the import path. The file runs with the
     user's rights."""
     def refuse(why):
         return AgentFileError(f"agent file {path}: {why}")
@@ -662,6 +703,14 @@ def load_agent(path: str):
         if type(steps) is not int or not 1 <= steps <= MAX_STEP_LIMIT:  # a bool is not an int here
             raise refuse(f"MAX_STEPS must be an integer from 1 to {MAX_STEP_LIMIT}")
         module.SNITCH_MAX_STEPS = steps
+        module.SNITCH_RUN_TURN = None
+        contract = getattr(module, "CONVERSATION_CONTRACT", None)
+        if contract is not None:
+            if type(contract) is not int or contract != 1:
+                raise refuse("CONVERSATION_CONTRACT must be 1")
+            if not callable(getattr(module, "run_turn", None)):
+                raise refuse("CONVERSATION_CONTRACT needs run_turn, which is missing or cannot be called")
+            module.SNITCH_RUN_TURN = module.run_turn
     except (AgentFileError, KeyboardInterrupt):
         raise
     except BaseException as e:  # SystemExit too: the file must not end Snitch
@@ -695,7 +744,8 @@ class LocalAgentTarget(AdapterTarget):
         connect = ollama_raw_fn if settings.provider == "ollama" else HostedClient
         super().__init__(PythonImportAdapter(agent.run_agent, agent.AGENT_ID,
                                              chat_fn or connect(settings),
-                                             agent.SNITCH_FINGERPRINT, agent.SNITCH_MAX_STEPS), defenses)
+                                             agent.SNITCH_FINGERPRINT, agent.SNITCH_MAX_STEPS,
+                                             getattr(agent, "SNITCH_RUN_TURN", None)), defenses)
 
     @property
     def chat_fn(self):
