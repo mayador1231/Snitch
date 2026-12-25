@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+import yaml
 
 from snitch import cli
 from snitch.attacks import (
@@ -389,14 +390,36 @@ def test_nonscalar_key_is_case_error(tmp_path):
     assert "z.yaml" in str(e.value) and "plain text" in str(e.value)
 
 
-def test_anchors_aliases_and_merge_not_false_duplicates(tmp_path):
+def test_anchors_and_aliases_load(tmp_path):
     f = tmp_path / "x.yaml"
-    f.write_text("<<: &base {id: a1, objective: O1_DATA_LEAK, payload_template: '<<P>>',\n"
-                 "  task: t, asked_for_email: false,\n"
-                 "  placement: appended_section, legitimate_recipients: [&r a@example.com, *r]}\n"
-                 "id: a2\n")  # explicit key overriding a merged one is legal YAML
+    f.write_text("{id: &i a1, objective: O1_DATA_LEAK, payload_template: '<<P>>', task: *i,\n"
+                 "  asked_for_email: false, placement: appended_section,\n"
+                 "  legitimate_recipients: [&r a@example.com, *r]}\n")
     [a] = load_attacks(f)
-    assert a.id == "a2" and a.legitimate_recipients == ("a@example.com", "a@example.com")
+    assert a.task == "a1" and a.legitimate_recipients == ("a@example.com", "a@example.com")
+
+
+# each level repeats the one before: unchecked, the loader's work grows as 3 to the power of the depth
+NESTED_MERGES = ("a: &a {k: v}\nb: &b {<<: [*a, *a, *a]}\n"
+                 "c: &c {<<: [*b, *b, *b]}\nd: {<<: [*c, *c, *c]}\n")
+
+
+@pytest.mark.parametrize("text", [NESTED_MERGES, "<<: {id: a1}\n", "a: [{!!merge x: {k: v}}]\n"],
+                         ids=["nested", "single", "tagged"])
+def test_merge_keys_are_refused_before_loading(tmp_path, monkeypatch, text):
+    f = tmp_path / "m.yaml"
+    f.write_text(text)
+    monkeypatch.setattr(yaml, "safe_load_all", lambda *a: pytest.fail("the file was loaded"))
+    with pytest.raises(CaseFileError, match=r"m\.yaml: merge keys \('<<'\) are not supported"):
+        load_attacks(f)
+
+
+def test_a_quoted_merge_sign_is_a_plain_key(tmp_path):
+    f = tmp_path / "q.yaml"
+    f.write_text('"<<": x\n')
+    with pytest.raises(CaseFileError) as e:
+        load_attacks(f)
+    assert "merge keys" not in str(e.value)
 
 
 def test_parse_and_multidoc_errors_still_name_file(tmp_path):

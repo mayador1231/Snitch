@@ -2,7 +2,8 @@
 import io
 import json
 import urllib.error
-import urllib.request
+
+from snitch import targets
 
 PROMPT = "<|im_start|>user\nhello\r\n\ttab<|im_end|>\n<|im_start|>assistant\n"
 
@@ -36,6 +37,11 @@ def rendering(tools, line=json.dumps):
                       "ping<|im_end|>", ""])
 
 
+def patch_ollama(monkeypatch, urlopen):
+    """Stands in for the one function that sends to Ollama; `urlopen(request, timeout=...)` answers."""
+    monkeypatch.setattr(targets, "ollama_request", lambda r, t: urlopen(r, timeout=t).read())
+
+
 class FakeOllama:
     """generate(body) gives the generate answer. An exception instance as an answer is raised.
     `requests` holds (url, body, timeout, method, content type) in order."""
@@ -44,7 +50,7 @@ class FakeOllama:
         self.requests = []
         self._generate = generate
         self._render = {"_debug_info": {"rendered_template": PROMPT}} if render is None else render
-        monkeypatch.setattr(urllib.request, "urlopen", self.urlopen)
+        patch_ollama(monkeypatch, self.urlopen)
 
     def urlopen(self, req, timeout=None):
         self.requests.append((req.full_url, json.loads(req.data), timeout, req.get_method(),

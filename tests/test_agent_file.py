@@ -2,7 +2,6 @@
 import ast
 import json
 import sys
-import urllib.request
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,7 +11,7 @@ from snitch import cli
 from snitch.reporting import load_summary
 from snitch.targets import AgentFileError, load_agent
 from tests.agents import REAL_PATH, SETTING, TINY, TINY_AGENT, needs_real, real_agent
-from tests.raw_fake import FakeOllama
+from tests.raw_fake import FakeOllama, patch_ollama
 from tests.test_cli import clean_env, entry, fetch_of, reports  # noqa: F401 - clean_env is autouse here too
 
 GOOD = ("AGENT_ID = 'Written'\n"
@@ -178,7 +177,7 @@ def refused_run(tmp_path, monkeypatch, capsys, value, *argv):
     def no_request(*args, **kwargs):
         requests.append(args)
         raise AssertionError("a request was made")
-    monkeypatch.setattr(urllib.request, "urlopen", no_request)
+    patch_ollama(monkeypatch, no_request)
     code = cli.main(["run", "--mode", "vulnerable", *argv], fetch=no_request)
     out, err = capsys.readouterr()
     assert code == 1 and err.startswith("error: ") and len(err.splitlines()) == 1

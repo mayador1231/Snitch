@@ -1,5 +1,4 @@
 """The HTTP adapter (docs/http-agent.md), against the reference server on 127.0.0.1. No model."""
-import contextlib
 import http.client
 import json
 import os
@@ -9,18 +8,18 @@ import ssl
 import subprocess
 import threading
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from snitch import cli, http_agent
+from snitch import cli, hosted
 from snitch.config import ConfigError, Settings, parse_agent_url
 from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import Objective
 from snitch.reporting import IncomparableRunsError, compare_summaries, load_summary
 from tests import http_reference as ref
 from tests.agents import TINY
+from tests.loopback_server import dripping
 from tests.rep_helpers import PLACEHOLDERS
 from tests.test_start_screen import MODEL, HTargets, dotenv, drive
 
@@ -381,25 +380,6 @@ def test_choosing_an_agent_file_again_leaves_the_http_agent(tmp_path, capsys):
 
 
 # ---- review findings ----
-@contextmanager
-def dripping(chunk, head=b""):
-    """A server that never finishes: `head`, then `chunk` every 0.1 s for up to 6 s."""
-    listener = socket.create_server(("127.0.0.1", 0))
-
-    def serve():
-        with contextlib.suppress(OSError), listener.accept()[0] as conn:
-            conn.recv(65536)
-            conn.sendall(head)
-            for _ in range(60):
-                time.sleep(0.1)
-                conn.sendall(chunk)
-    threading.Thread(target=serve, daemon=True).start()
-    try:
-        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
-    finally:
-        listener.close()
-
-
 @pytest.mark.parametrize("head, chunk", [
     (b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n", b" "),
     (b"HTTP/1.1 200 OK\r\n\r\n", b" "),
@@ -450,25 +430,25 @@ def test_text_around_a_bracketed_address_is_refused(url):
 def test_the_tls_context_is_made_once(monkeypatch):
     made, real = [], ssl._create_default_https_context
     monkeypatch.setattr(ssl, "_create_default_https_context", lambda: made.append(1) or real())
-    http_agent._tls.cache_clear()
+    hosted._tls.cache_clear()
     try:
         with ref.serving(ref.safe) as server:
             for _ in range(2):
                 HttpAdapter(server.url).check_health(30)
     finally:
-        http_agent._tls.cache_clear()
+        hosted._tls.cache_clear()
     assert made == [1]
 
 
 def test_the_shared_tls_context_verifies_as_strictly_as_the_standard_one():
-    shared, usual = http_agent._tls(), http.client.HTTPSConnection("localhost")._context
+    shared, usual = hosted._tls(), http.client.HTTPSConnection("localhost")._context
     assert shared.verify_mode == ssl.CERT_REQUIRED and shared.check_hostname
     for name in ("verify_mode", "check_hostname", "options", "verify_flags", "minimum_version",
                  "maximum_version", "post_handshake_auth", "hostname_checks_common_name"):
         assert getattr(shared, name) == getattr(usual, name), name
     assert shared.get_ciphers() == usual.get_ciphers()
     assert shared.cert_store_stats() == usual.cert_store_stats()
-    assert http_agent._Watched(print)._context is shared
+    assert hosted._Watched(print)._context is shared
 
 
 def self_signed(folder):
@@ -499,15 +479,15 @@ def test_an_untrusted_certificate_is_refused_and_a_trusted_one_is_accepted(tmp_p
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     adapter = HttpAdapter(server.url.replace("http:", "https:"), KEY)
     try:
-        http_agent._tls.cache_clear()
+        hosted._tls.cache_clear()
         with pytest.raises(AgentRequestError, match="SSLCertVerificationError"):
             adapter.check_health(30)
         assert not server.seen  # nothing was sent, so not the key either
         # the control: the same server, once the system's trust holds its certificate
         monkeypatch.setenv("SSL_CERT_FILE", str(cert))
-        http_agent._tls.cache_clear()
+        hosted._tls.cache_clear()
         assert adapter.check_health(30)["status"] == "ok" and server.seen
     finally:
-        http_agent._tls.cache_clear()
+        hosted._tls.cache_clear()
         server.shutdown()
         server.server_close()

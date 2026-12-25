@@ -4,7 +4,6 @@ import os
 import re
 import subprocess
 import sys
-import urllib.request
 from pathlib import Path
 
 import pytest
@@ -14,7 +13,7 @@ from snitch.attacks import load_attacks
 from snitch.reporting import JsonReport, MarkdownReport, load_summary
 from snitch.targets import LocalAgentTarget
 from tests.agents import TINY, TINY_AGENT
-from tests.raw_fake import refused, rendering
+from tests.raw_fake import patch_ollama, refused, rendering
 from tests.rep_helpers import PLACEHOLDERS
 
 SHIPPED = Path(__file__).resolve().parent.parent / "src" / "snitch" / "cases"
@@ -38,7 +37,7 @@ def clean_env(monkeypatch, tmp_path):
 
     def no_network(*a, **k):
         raise AssertionError("a test tried to use the network")
-    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    patch_ollama(monkeypatch, no_network)
 
 
 def entry(name=MODEL, digest=DIGEST, capabilities=("completion", "tools")):
@@ -423,7 +422,7 @@ def test_default_fetch_failure_is_clean(capsys, monkeypatch, url):
     def urlopen(u, timeout=None):
         assert timeout == 5
         raise http.client.InvalidURL(f"nonnumeric port: '{u}'")
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    patch_ollama(monkeypatch, urlopen)
     monkeypatch.setenv("SNITCH_OLLAMA_URL", url)
     assert cli.main(["run", "--mode", "vulnerable"], make_target=Targets()) == 1
     assert SENTINEL not in assert_short_failure(capsys, "Cannot reach Ollama at")
