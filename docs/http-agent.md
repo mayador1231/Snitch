@@ -33,7 +33,8 @@ If your agent needs one, put `SNITCH_AGENT_KEY=...` (at least 8 visible ASCII ch
 file you pass with `--env-file`. It is read from that file only, never from a real environment
 variable, and sent as `Authorization: Bearer <key>`. Snitch never writes or prints it, and replaces
 it with `KEY-REMOVED` in anything the agent sends back (an exact match only, not an encoded or
-re-cased copy). To a remote host it is sent over `https` only.
+re-cased copy). Reports and printed text are also cleaned of configured keys and
+common key formats, exact copies only. To a remote host it is sent over `https` only.
 
 ## Health request
 

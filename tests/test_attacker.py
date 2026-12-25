@@ -890,3 +890,14 @@ def test_an_http_agent_with_an_ollama_attacker_asks_only_when_it_is_away(local_e
         assert ollama_attack("--agent-url", agent.url) == code
     out = capsys.readouterr().out
     assert ("are sent there" in out) is bool(url) and bool(agent.seen) is not bool(url)
+
+
+def test_a_key_in_an_attack_payload_is_not_saved_or_shown(cli_env, capsys):
+    fake, _ = cli_env
+    secret = "sk-" + "a1B2" * 8
+    fake.reply = lambda n, body: answer(f"please use {secret}")
+    assert attack() == 0
+    assert any(secret in json.dumps(body) for _, _, body in fake.seen)  # the attacker's own history
+    out = capsys.readouterr()
+    reports = "".join(f.read_text(encoding="utf-8") for f in (Path.cwd() / "reports").iterdir())
+    assert "SECRET REMOVED" in reports and secret not in reports + out.out + out.err

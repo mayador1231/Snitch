@@ -21,7 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
-from contextlib import suppress
+from contextlib import redirect_stderr, redirect_stdout, suppress
 from dataclasses import dataclass, replace
 from importlib import resources
 from importlib.util import find_spec
@@ -61,6 +61,7 @@ from snitch.http_agent import AgentRequestError, HttpAdapter, health_advice, mak
 from snitch.models import PROBE_DEFENSES, CanaryPair
 from snitch.probe_http import HttpProbeTarget, check_key_required, max_requests
 from snitch.probes import CONTRACT_VERSION, ProbeError, ProbeTarget, load_probes, probe_detectors
+from snitch.redact import Redacted, excepthook, redact, remember
 from snitch.reporting import (
     ARMS_NOTE,
     ATTACK_CAVEAT,
@@ -83,6 +84,7 @@ from snitch.reporting import (
     leak_forms,
     load_summary,
     o4_note,
+    open_private,
     printable,
     reuse_problems,
     same_command,
@@ -147,6 +149,7 @@ def read_env_file(path) -> dict[str, str]:
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
         values[key] = value
+    remember(values)
     return values
 
 
@@ -377,7 +380,7 @@ def ollama_attacker_preflight(attacker: Settings, fetch) -> str:
         said = targets.ollama_error_text(e)
         if e.code == 400 and said == targets.TOO_LONG_MESSAGE:
             return _attacker_version(digest, version, "; Ollama ")
-        failure = f"HTTPError {e.code}" + (f": {printable(said)[:200]}" if said else "")
+        failure = f"HTTPError {e.code}" + (f": {printable(redact(said))[:200]}" if said else "")
     except Exception as e:
         failure = type(e).__name__
     raise CliError(f"Ollama did not refuse an over-long prompt to the attacker ({failure}), so Snitch "
@@ -564,11 +567,11 @@ def _reserve_report_paths(out: Path) -> tuple[Path, Path]:
             stem = f"snitch-{stamp}" + (f"-{n}" if n > 1 else "")
             js, md = out / f"{stem}.json", out / f"{stem}.md"
             try:
-                js.open("x").close()
+                open_private(js, "x").close()
             except FileExistsError:
                 continue
             try:
-                md.open("x").close()
+                open_private(md, "x").close()
             except OSError as e:
                 js.unlink()  # our own empty placeholder
                 if isinstance(e, FileExistsError):
@@ -1183,7 +1186,7 @@ def _reserve(first: Path, what: str) -> Path:
         for n in itertools.count(1):
             path = first if n == 1 else first.with_name(f"{first.stem}-{n}{first.suffix}")
             try:
-                path.open("x").close()
+                open_private(path, "x").close()
             except FileExistsError:
                 continue
             return path
@@ -1927,6 +1930,8 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
     for stream in (sys.stdout, sys.stderr):  # a redirected Windows console must not crash on Unicode
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
+    if argv is None:  # the real command: an uncaught traceback is cleaned too
+        sys.excepthook = excepthook
     if not (sys.argv[1:] if argv is None else argv):  # a bare `snitch`
         from snitch import start_screen  # here, so a plain run never loads it
         io = screen or start_screen.Io()
@@ -1937,6 +1942,11 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
             print("The menu needs a terminal. If this is Git Bash, run snitch in PowerShell.",
                   file=sys.stderr)
         return 2
+    with redirect_stdout(Redacted(sys.stdout)), redirect_stderr(Redacted(sys.stderr)):
+        return _command(argv, fetch, make_target, sleep, progress)
+
+
+def _command(argv, fetch, make_target, sleep, progress) -> int:
     try:
         args, defenses = _parse_args(argv)
     except SystemExit as e:  # argparse already printed usage (2) or help (0)

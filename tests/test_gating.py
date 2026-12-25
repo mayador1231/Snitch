@@ -119,6 +119,8 @@ OTHER_SKIPS = [
                                   "macOS or Linux')"),
     ("test_probe_d4.py", "test_a_symlink_inside_the_folder_that_points_outside_is_refused",
      "pytest.skip('this system does not allow creating a symlink')"),
+    ("test_redact.py", "test_report_files_are_for_the_owner_only",
+     "pytest.mark.skipif(os.name != 'posix', reason='file modes are a macOS and Linux thing')"),
     ("test_start_screen.py", "test_the_printed_line_survives_bash_and_zsh",
      "pytest.mark.skipif(os.name == 'nt', reason='bash and zsh')"),
     ("test_start_screen.py", "test_the_quoting_survives_windows_powershell",

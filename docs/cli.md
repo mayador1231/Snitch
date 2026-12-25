@@ -218,7 +218,7 @@ Flags (`snitch probe --help`):
 - `--env-file` — read the agent settings from this file; a real environment variable wins. With an agent file only `SNITCH_AGENT_FILE` and `SNITCH_AGENT_URL` are used; a server also uses `SNITCH_AGENT_KEY` and `SNITCH_TIMEOUT_S`.
 - `--probes PROBES` — probe case file or folder (default: shipped `cases/probes/`).
 - `--defenses D4,D5,D6,D7,D8` — some of D4, D5, D6, D7 and D8 to switch on (default: none; with a server only D5, D6, D7 and D8, applied by Snitch's own services to what goes through them). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`; D7 (budget guard) refuses the `sandbox.call` past the case's `max_calls` and withholds a reply over `max_chars`; D8 (infrastructure redaction) removes exact copies of the canaries from what `sandbox.log` keeps and from an exception that leaves the session.
-- `--out` — report folder (default: `./reports`).
+- `--out` — report folder (default: `./reports`). On macOS and Linux report files are readable by their owner only.
 
 Without `PROBE_CONTRACT = 2` the file is contract 1 and works as before; D5 and D6, if you switch them on, are then reported as not configured, never as a silent pass.
 
