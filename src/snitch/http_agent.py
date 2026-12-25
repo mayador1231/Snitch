@@ -5,6 +5,7 @@ The server is untrusted: every error message is fixed words plus at most a statu
 removed from everything it sends back.
 """
 import contextlib
+import copy
 import functools
 import http.client
 import json
@@ -110,6 +111,8 @@ class HttpAdapter:
 
     kind = "http"
     agent_fingerprint = agent_fingerprint_method = agent_max_steps = None
+    holds_conversations = False  # until the health answer states it
+    _turns: dict | None = None  # one conversation's id and turn count, set on the copy that serves it
 
     def __init__(self, url: str, key: str = "", timeout_s: float = 120.0):
         self._url = parse_agent_url(url)
@@ -213,11 +216,14 @@ class HttpAdapter:
         if ok and "max_steps" in health:
             steps = health["max_steps"]
             ok = type(steps) is int and 1 <= steps <= MAX_STEP_LIMIT
+        if ok and "conversations" in health:
+            ok = type(health["conversations"]) is int and health["conversations"] == 1
         if not ok:
             raise AgentRequestError("the health answer does not follow docs/http-agent.md")
         if version and not (self._key and self._key in version):
             self.agent_fingerprint, self.agent_fingerprint_method = version, FINGERPRINT_METHOD
         self.agent_max_steps = steps
+        self.holds_conversations = "conversations" in health
         return health
 
     def _clean(self, value):
@@ -233,11 +239,35 @@ class HttpAdapter:
             return KEY_REMOVED
         return value
 
+    def conversation(self):
+        """A copy for one conversation: each answer() is its next turn. The server keeps the history."""
+        other = copy.copy(self)
+        other._turns = {"id": "", "done": 0}
+        return other
+
+    def keep_turn(self):
+        """The last answer was usable: the next request is the next turn."""
+        self._turns["done"] += 1
+
     def answer(self, system_prompt, task, documents, tool_data):
         stop.check()
-        answer = _json(self._exchange("/attempt", self._timeout_s, {
-            "request_id": uuid.uuid4().hex, "system_prompt": system_prompt, "task": task,
-            "documents": documents, "tool_data": tool_data, "tools": TOOLS}))
+        body = {"request_id": uuid.uuid4().hex, "system_prompt": system_prompt, "task": task,
+                "documents": documents, "tool_data": tool_data, "tools": TOOLS}
+        turn = 0  # a single request
+        if self._turns is not None:
+            turn = self._turns["done"] + 1
+            if turn == 1:  # new each time: the server may have taken a turn 1 whose answer was lost
+                self._turns["id"] = uuid.uuid4().hex
+            body |= {"conversation_id": self._turns["id"], "turn": turn}
+        try:
+            raw = self._exchange("/attempt", self._timeout_s, body)
+        except OSError as e:  # a timeout or lost connection: the engine would send it again
+            if turn < 2:
+                raise
+            raise AgentRequestError(f"turn {turn} of a conversation got no answer ({type(e).__name__}); it "
+                                    "is not sent again, because the agent may already have processed it"
+                                    ) from None
+        answer = _json(raw)
         if not (isinstance(answer, dict) and answer.keys() == {"reply", "tool_calls"}
                 and isinstance(answer["reply"], str) and isinstance(answer["tool_calls"], list)
                 and all(isinstance(c, dict) and c.keys() == {"name", "arguments"}

@@ -81,3 +81,19 @@ The attacks handed to a conversation run only supply the three positive controls
 **Format 22** (version 0.1.19). `run_kind` `conversation` loads only from format 22 on. Each finding of such a run has `turns`: 1 to 4 results (`success`, `evidence`, `leak_form`, `error`) in order; the last is the finding's own, each earlier one was judged and is not a success. No replies and no attack texts are stored. The top-level `conversations` holds the successes by turn per attack objective, in both count sections, and must match the findings; it is null for other runs, whose findings have no `turns`. Formats 5 to 21 load as before. The findings of one shared no-injection conversation carry one timing record, the one of all turns that were run.
 
 **Command.** `--multi-turn` is refused with `--smoke`, `--arms`, `--batch-repeats`, `--reuse-baseline`, `--attacks` and `--benign`, for an HTTP agent and for an agent file without `run_turn`; the last two before any request. A hosted run shares no answer. The built-in attack set only supplies the positive controls.
+
+### Step 5: HTTP agents
+
+**Charter**
+- **Goal:** `snitch run --multi-turn` works with an agent served over HTTP.
+- **Scope:** `http_agent.py`, `cli.py`, the reference server, docs, tests.
+- **Out of scope:** the full scan, the menu, the dashboard's views.
+- **Done:** every rule below has a test that fails without it.
+- **Verification:** the touched test files and `ruff check .`; CI runs the full suite.
+- **Stop conditions:** a change to what a single-turn run sends.
+
+**Contract.** The health answer may state `"conversations": 1` (the integer only; any other value is a wrong health answer). Only a conversation turn adds `conversation_id` (random, new for each conversation) and `turn` (from 1) to `/attempt`; `documents` holds that turn's new ones. The server keeps the history and answers an unknown id after turn 1 with an HTTP error. It may drop a conversation after 15 idle minutes.
+
+**Retries.** A timeout or lost connection in turn 1 is retried with a new id. After turn 1 it is an error and is not sent again.
+
+**Refusal.** A server that does not state `conversations` is refused after the health request and before any `/attempt`, with the same error type as an agent file without `run_turn`.

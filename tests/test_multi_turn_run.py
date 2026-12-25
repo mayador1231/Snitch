@@ -170,17 +170,6 @@ def test_an_agent_file_without_run_turn_is_refused_before_the_preflight(tmp_path
     assert reports(tmp_path / "reports") == ([], [])
 
 
-@pytest.mark.parametrize("how", ["flag", "variable"])
-def test_an_http_agent_is_refused_before_any_request(tmp_path, monkeypatch, capsys, how):
-    url = "http://127.0.0.1:9"
-    extra = ["--agent-url", url] if how == "flag" else []
-    if how == "variable":
-        monkeypatch.setenv("SNITCH_AGENT_URL", url)
-    monkeypatch.setattr(cli, "HttpAdapter", nothing_sent)
-    assert snitch("run", "--multi-turn", "--mode", "vulnerable", *extra, fetch=nothing_sent) == 1
-    assert_short_failure(capsys, "multi-turn runs need an agent file")
-
-
 @pytest.mark.parametrize("extra", [
     ["--mode", "vulnerable", "--smoke"], ["--arms", "none", "D1"],
     ["--mode", "vulnerable", "--batch-repeats"], ["--mode", "vulnerable", "--reuse-baseline", "x.json"],

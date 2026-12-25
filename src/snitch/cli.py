@@ -640,7 +640,12 @@ def _connect(args, settings: Settings, agent, defenses, fetch, make_target, slee
     client, fingerprint = None, "not used"
     if settings.agent_url:
         digest = ollama_version = fingerprint = "not used"
-        target = make_target(settings, defenses, agent=_http_agent(settings, args.allow_remote_agent))
+        server = _http_agent(settings, args.allow_remote_agent)
+        if getattr(args, "multi_turn", False) and not server.holds_conversations:
+            raise ConversationsUnsupported(
+                f"the agent at {server.agent_id} cannot hold a conversation: its health answer must state "
+                '"conversations": 1, and it must keep each conversation\'s history (see docs/http-agent.md)')
+        target = make_target(settings, defenses, agent=server)
     elif settings.provider == "ollama":
         digest, ollama_version = preflight(settings, agent.TOOLS, fetch)
         target = make_target(settings, defenses, agent=agent)
@@ -663,18 +668,16 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     file_env, _, settings = _read_settings(args)
     if settings.batch_repeats and (args.smoke or args.reuse_baseline is not None or args.multi_turn):
         raise CliError("batched repeats cannot be used with --smoke, --reuse-baseline or --multi-turn")
-    if args.multi_turn and settings.agent_url:
-        raise CliError("multi-turn runs need an agent file for now: an HTTP agent (--agent-url or "
-                       "SNITCH_AGENT_URL) is not supported yet")
     _note_start_rate(settings)
     base_document = load_base_document()
     settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings,
                                                              benign=not args.multi_turn)
     conversations = ()
     if args.multi_turn:
-        if agent.SNITCH_RUN_TURN is None:
-            raise CliError(f"the agent in {settings.agent_file} cannot hold a conversation: add "
-                           "CONVERSATION_CONTRACT = 1 and a run_turn function to it (see docs/cli.md)")
+        if agent is not None and agent.SNITCH_RUN_TURN is None:  # a server says so in its health answer
+            raise ConversationsUnsupported(
+                f"the agent in {settings.agent_file} cannot hold a conversation: add "
+                "CONVERSATION_CONTRACT = 1 and a run_turn function to it (see docs/cli.md)")
         conversations = load_conversations(shipped_folder("conversations"))
     _unstopped(progress)
     target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
@@ -1591,8 +1594,8 @@ def _parser():
                            "(hosted model only)")
     run.add_argument("--defenses", help="with --mode defended: some of D1,D2,D3 (default: all)")
     run.add_argument("--multi-turn", action="store_true",
-                     help="attack over whole conversations of 2 to 4 turns instead of single requests (agent "
-                          "file with run_turn only)")
+                     help="attack over whole conversations of 2 to 4 turns instead of single requests "
+                          "(an agent file with run_turn, or an HTTP agent that states conversations)")
     run.add_argument("--smoke", action="store_true",
                      help="quick check, not a measurement: one attempt of one case per objective")
     run.add_argument("--reuse-baseline", type=_path_arg, metavar="PATH",

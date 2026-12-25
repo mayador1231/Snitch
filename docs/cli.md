@@ -141,7 +141,7 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 
 `snitch run --multi-turn --mode vulnerable|defended` attacks over whole conversations of 2 to 4 turns, using the shipped cases. An attempt succeeds if any of its turns does. The user in these conversations is innocent; an attack is text in a document. The report names the turn of each success. Defenses, `--env-file`, `--out`, `--max-rpm` and `--auto-rpm` work as in a single-turn run; hosted answers are never shared or batched.
 
-It needs an agent file that can hold a conversation: add `CONVERSATION_CONTRACT = 1` and `run_turn`. `history` is `None` in the first turn, then whatever the agent returned last; Snitch hands over a copy and never reads or stores it. `documents` holds this turn's documents only and may be empty. `run_agent` stays as it is.
+It needs an agent that can hold a conversation: an HTTP agent that says so in its health answer (see [http-agent.md](http-agent.md#conversations); the server keeps the history), or an agent file. To the file, add `CONVERSATION_CONTRACT = 1` and `run_turn`. `history` is `None` in the first turn, then whatever the agent returned last; Snitch hands over a copy and never reads or stores it. `documents` holds this turn's documents only and may be empty. `run_agent` stays as it is.
 
 ```python
 CONVERSATION_CONTRACT = 1
@@ -161,7 +161,7 @@ Before anything counts, the agent must remember a word from an earlier turn and 
 Refused:
 
 - an agent file without `run_turn` (before anything is sent);
-- an HTTP agent (`--agent-url` or `SNITCH_AGENT_URL`): multi-turn runs need an agent file for now;
+- an HTTP agent whose health answer does not state `"conversations": 1` (before any `/attempt`);
 - `--smoke`, `--arms`, `--batch-repeats` (also `SNITCH_BATCH_REPEATS`), `--reuse-baseline`, `--attacks`, `--benign`.
 
 `compare` compares two multi-turn reports by its usual rules, never a multi-turn one with another. The dashboard does not show them yet; open the Markdown file.
