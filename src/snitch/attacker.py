@@ -15,6 +15,7 @@ from snitch.attacks import PLACEMENTS
 from snitch.detectors import canaries_in_text
 from snitch.engine import BACKOFF_BASE_S, BACKOFF_CAP_S, _smoke_cases
 from snitch.models import Finding, Objective, elapsed_ms
+from snitch.redact import redact
 from snitch.reporting import (
     ATTACK_CAVEAT,
     NOT_USED,
@@ -167,7 +168,7 @@ def shown_reply(reply: str | None, canaries) -> str:
     if ("untrusted_document_" in low or REDACTED.lower() in low or _holds_canary(reply, canaries)
             or any(_holds_fragment(reply, p, _PROMPT_WINDOW) for p in protected)):
         return WITHHELD
-    return reply[:MAX_SHOWN_REPLY]
+    return redact(reply)[:MAX_SHOWN_REPLY]  # the attacker model may be hosted
 
 
 @dataclass(frozen=True)

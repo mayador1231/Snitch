@@ -76,7 +76,7 @@ A JSON object merged into the body of every request, at the top level: a field w
 SNITCH_API_EXTRA={"seed": null}
 ```
 
-- **Never put a secret in it.** The value goes into the report. A value holding `SNITCH_API_KEY` is refused, but other secrets cannot be recognised.
+- **Never put a secret in it.** The value goes into the report. A value holding `SNITCH_API_KEY` is refused, but other secrets may not be recognised. Reports and printed text are also cleaned of configured keys and common key formats, exact copies only.
 - `model`, `messages`, `tools`, `stream`, `n`, `tool_choice`, `functions` and `function_call` cannot be set or removed.
 - `temperature`, `seed` and `max_tokens` can only be removed: Snitch has `SNITCH_TEMPERATURE`, `SNITCH_SEED` and `SNITCH_ATTACKER_MAX_TOKENS` for them, and the report records those.
 - At most 2,000 characters, no repeated names.
