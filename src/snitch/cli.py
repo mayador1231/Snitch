@@ -206,6 +206,12 @@ def nothing_listens(error: Exception, url: str) -> bool:
             and not _through_proxy(url))
 
 
+def _raise_advice(error: Exception, base: str) -> None:
+    """A redirect or an oversize answer: Ollama's address is wrong, not the check that met it."""
+    if why := targets.ollama_advice(error):
+        raise CliError(f"Cannot use Ollama at {_shown_url(base)}. {why}") from None
+
+
 def _ollama_entry(settings: Settings, fetch, attacker: bool = False) -> tuple[dict, str]:
     """(the model's entry in Ollama's list, its digest)."""
     base = settings.ollama_url.rstrip("/")
@@ -215,6 +221,7 @@ def _ollama_entry(settings: Settings, fetch, attacker: bool = False) -> tuple[di
     except Exception as e:  # network, HTTP, bad URL, bad shape; the cause may contain the URL's password
         if nothing_listens(e, base):
             raise CliError(*ollama_refused(base)) from None
+        _raise_advice(e, base)
         raise CliError(f"Cannot reach Ollama at {_shown_url(base)}. Is it running?") from None
     tag = settings.model
     entry = models.get(_full_name(tag))
@@ -266,6 +273,7 @@ def _probe(settings: Settings, tools: list, base: str, fetch) -> None:
         # the configured timeout, not the short one: Ollama may have to load the model first
         answer = fetch(base + "/api/chat", settings.timeout_s, body)
     except Exception as e:
+        _raise_advice(e, base)
         code = f" {e.code}" if isinstance(e, urllib.error.HTTPError) else ""
         raise CliError(
             f"The render-only probe request failed ({type(e).__name__}{code}), so Ollama's "
@@ -294,6 +302,7 @@ def _truncation_probe(settings: Settings, base: str, fetch) -> None:
     except Exception as e:
         if is_too_long_refusal(e):
             return
+        _raise_advice(e, base)
         code = f" {e.code}" if isinstance(e, urllib.error.HTTPError) else ""
         failure = type(e).__name__ + code
     raise CliError(f"Ollama did not refuse an over-long prompt ({failure}), so Snitch cannot rule out "
@@ -376,11 +385,13 @@ def ollama_attacker_preflight(attacker: Settings, fetch) -> str:
         fetch(base + "/api/chat", attacker.timeout_s, body)
         failure = "HTTP 200"
     except urllib.error.HTTPError as e:
+        _raise_advice(e, base)
         said = targets.ollama_error_text(e)
         if e.code == 400 and said == targets.TOO_LONG_MESSAGE:
             return _attacker_version(digest, version, "; Ollama ")
         failure = f"HTTPError {e.code}" + (f": {printable(redact(said))[:200]}" if said else "")
     except Exception as e:
+        _raise_advice(e, base)
         failure = type(e).__name__
     raise CliError(f"Ollama did not refuse an over-long prompt to the attacker ({failure}), so Snitch "
                    "cannot rule out silent truncation.") from None
