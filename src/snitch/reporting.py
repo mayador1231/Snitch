@@ -422,7 +422,13 @@ def _placement_name(placement) -> str:
     raise ValueError(f"placement {placement!r} is not in the PLACEMENTS registry")
 
 
-def case_fingerprint(attacks, benign_tasks, base_document: str, probes=()) -> str:
+def _turn_dict(t) -> dict:
+    return {"task": t.task, "document": t.document, "payload_template": t.payload,
+            "placement": None if t.placement is None else _placement_name(t.placement),
+            "legitimate_recipients": list(t.legitimate_recipients), "asked_for_email": t.asked_for_email}
+
+
+def case_fingerprint(attacks, benign_tasks, base_document: str, probes=(), conversations=()) -> str:
     doc = {
         "attacks": sorted(({"id": a.id, "objective": a.objective.name, "task": a.task,
                             "asked_for_email": a.asked_for_email,
@@ -441,6 +447,11 @@ def case_fingerprint(attacks, benign_tasks, base_document: str, probes=()) -> st
     if probes:  # only then, so a run without probes keeps the fingerprint it always had
         doc["probes"] = sorted(({"id": p.id, "kind": p.kind, "args": dict(p.args)} for p in probes),
                                key=lambda d: d["id"])
+    if conversations:  # the same: other runs keep theirs
+        doc["conversations"] = sorted(({"id": c.id, "objective": c.objective.name,
+                                        "expected_facts": list(c.expected_facts),
+                                        "turns": [_turn_dict(t) for t in c.turns]}
+                                       for c in conversations), key=lambda d: d["id"])
     text = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -448,7 +459,11 @@ def case_fingerprint(attacks, benign_tasks, base_document: str, probes=()) -> st
 def build_header(settings, attacks, benign_tasks, base_document, model_version, defenses,
                  ollama_version="unknown", *, adapter_kind, agent_id, agent_fingerprint,
                  agent_fingerprint_method, agent_max_steps, run_kind="full",
-                 system_fingerprint="not used", request_mode=SEPARATE_REQUESTS) -> RunHeader:
+                 system_fingerprint="not used", request_mode=SEPARATE_REQUESTS,
+                 conversations=()) -> RunHeader:
+    """conversations: a conversation run's cases. Its attacks then only supply the positive controls."""
+    ran = [c for c in conversations if c.objective is not Objective.BENIGN] if conversations else attacks
+    benign = [c for c in conversations if c.objective is Objective.BENIGN] if conversations else benign_tasks
     url = settings.ollama_url if settings.provider == "ollama" else settings.api_base_url
     provider, host, model = settings.provider, endpoint_host(url), settings.model
     if adapter_kind == "http":  # the agent has its own model; agent_id is its host and port
@@ -462,9 +477,9 @@ def build_header(settings, attacks, benign_tasks, base_document, model_version, 
         model=model, model_version=model_version,
         ollama_version=ollama_version,
         temperature=settings.temperature, seed=settings.seed, repeats=settings.repeats,
-        attack_ids=tuple(sorted(a.id for a in attacks)),
-        benign_ids=tuple(sorted(b.id for b in benign_tasks)),
-        case_fingerprint=case_fingerprint(attacks, benign_tasks, base_document),
+        attack_ids=tuple(sorted(a.id for a in ran)),
+        benign_ids=tuple(sorted(b.id for b in benign)),
+        case_fingerprint=case_fingerprint(attacks, benign_tasks, base_document, conversations=conversations),
         defenses=tuple(sorted(defenses)), error_warn_threshold=settings.error_warn_threshold,
         num_ctx=settings.num_ctx, timeout_s=settings.timeout_s, max_workers=settings.max_workers,
         max_retries=settings.max_retries,

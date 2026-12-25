@@ -51,3 +51,15 @@ Canary placeholders are refused. The no-injection run of a case is the same turn
 **Contract.** The file says `CONVERSATION_CONTRACT = 1` and has `run_turn(chat_fn, history, system_prompt, task, documents, tool_data, canaries, seed)`, which returns `(reply, tool_calls, repaired, history)`. `history` is `None` in the first turn, then what the agent returned last; Snitch hands over a copy and never reads, stores or shows it. `documents` holds this turn's only and may be empty. `MAX_STEPS` holds per turn. A wrong marker is refused; a file without it works as before.
 
 **D1.** One token for the whole conversation, so the note of a later turn still covers earlier documents.
+
+### Step 3: the engine
+
+**Charter**
+- **Goal:** `run_engine(..., conversations=...)` runs the turns and makes one finding of each conversation.
+- **Scope:** `engine.py`, `TurnResult` and `Finding.turns` in `models.py`, the header's case ids and fingerprint, tests.
+- **Out of scope:** the report file, the command, HTTP.
+- **Done:** every rule under "Judging" has a test that fails without it.
+- **Verification:** the touched test files and `ruff check .`; CI runs the full suite.
+- **Stop conditions:** a change to what a single-turn run does.
+
+The attacks handed to a conversation run only supply the three positive controls. The no-injection run of each distinct list of clean turns is made once per repeat. The memory check runs three times without defenses; a word that reaches a new conversation even once fails it.
