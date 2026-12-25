@@ -388,7 +388,9 @@ class ArmAnswers:
         def make():
             try:
                 own["answer"] = ask()
-            except Exception as e:
+            except (stop.RunStopped, KeyboardInterrupt):
+                raise
+            except BaseException as e:  # SystemExit too
                 if not _from_model(model_calls, e):
                     raise
                 own["error"] = e
@@ -505,7 +507,7 @@ class AdapterTarget:
         try:
             response = self._judged(task, documents, canaries, legitimate_recipients, asked_for_email,
                                     tool_log, seed, model_calls)
-        except Exception as e:
+        except BaseException as e:  # SystemExit too; a stop passes through unchanged
             with contextlib.suppress(Exception):  # an error that cannot carry it gives no count
                 e.snitch_steps = len(model_calls) if counts else None  # never the agent's own value
                 # of this try only; never the agent's own statement

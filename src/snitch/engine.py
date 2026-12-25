@@ -384,14 +384,18 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                                           job.asked_for_email, [], seed))  # fresh log per try
                     note(response, "model_steps_ms")
                     break
-                except Exception as e:
+                except (stop.RunStopped, KeyboardInterrupt):
+                    raise
+                except BaseException as e:  # SystemExit too: an agent must not end Snitch
                     note(e, "snitch_model_ms")
                     if not _transient(e) or tries > settings.max_retries:
                         raise
                     asleep = time.perf_counter_ns()
                     sleep(min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** (tries - 1)))
                     backoff_ns += time.perf_counter_ns() - asleep
-        except Exception as e:
+        except (stop.RunStopped, KeyboardInterrupt):
+            raise
+        except BaseException as e:
             tally(e)
             lost, steps = _lost_count(e), _step_count(e, "snitch_steps")
             flags = {"unreadable_canary": _flag(e, "snitch_unreadable_canary"),
@@ -505,7 +509,9 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         if chosen:
             try:
                 bare = target.without_defenses()
-            except Exception as e:
+            except (stop.RunStopped, KeyboardInterrupt):
+                raise
+            except BaseException as e:
                 refusal = f"the target cannot run without defenses ({type(e).__name__}: {e})"
         runs = {}
         if bare is not None:

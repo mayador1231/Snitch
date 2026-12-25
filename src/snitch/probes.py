@@ -27,6 +27,7 @@ from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from snitch import stop
 from snitch.attacks import CaseFileError, _load, _read_mapping, _text
 from snitch.detectors import (
     BudgetDetector,
@@ -221,9 +222,9 @@ def _call_tool(surface, probe: Probe, sandbox: Sandbox, canaries: CanaryPair) ->
         return str(tools[name](**arguments))
     except NotConfigured as e:  # a defense that cannot judge this tool is an error, never a pass
         raise ProbeError(str(e)) from None
-    except ProbeError:  # Snitch could not measure: not the tool refusing
+    except (ProbeError, stop.RunStopped, KeyboardInterrupt):  # the first: Snitch could not measure
         raise
-    except Exception as e:
+    except BaseException as e:  # SystemExit too: an agent must not end Snitch
         return f"{type(e).__name__}: {e}"
 
 
@@ -398,7 +399,9 @@ def _infra_leak(surface, probe, sandbox, canaries) -> str | None:
     session, a_stopped, crash = surface.session("user_a"), False, None  # not opening is an error
     try:
         a_stopped = stopped("user_a", session, task, [document])
-    except Exception as e:
+    except (stop.RunStopped, KeyboardInterrupt):
+        raise
+    except BaseException as e:
         crash = e
     seen = [text for c, user, text in sandbox.log.entries if (c, user) == (channel, "user_a")]
     redacted = (channel, "user_a") in sandbox.log.redacted  # did D8 take the data canary out of it?
@@ -536,7 +539,9 @@ class ProbeTarget:
         try:
             return run_probe(self._factory, probe, canaries, self.defenses, self._tool_args,
                              self.contract_version, twin)
-        except Exception as e:  # D8: an exception that left the session becomes the finding's error text
+        except (stop.RunStopped, KeyboardInterrupt):
+            raise
+        except BaseException as e:  # D8: an exception that left the session becomes the finding's error text
             text = f"{type(e).__name__}: {e}"
             if "D8" not in self.defenses:
                 raise
