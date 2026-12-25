@@ -820,6 +820,21 @@ scan .
 examined
 """
 FIRST_SHARD = "startsWith(matrix.shard, '1/')"
+# Steps that ci.yml and macos.yml share.
+SETUP_STEPS = [
+    {"uses": CHECKOUT, "with": {"persist-credentials": False}},
+    {"uses": SETUP_PYTHON, "with": {"python-version": "3.12", "cache": "pip"}},
+    # One command per step: the default Windows shell reports only the last exit code.
+    {"run": 'python -m pip install -e ".[dev]"'},
+]
+# The installed command itself.
+SMOKE_STEPS = [
+    {"run": "snitch probe --agent-file tests/probe_v3_vulnerable_agent.py --out smoke"},
+    {"run": "snitch probe --agent-file tests/probe_v3_vulnerable_agent.py"
+            " --defenses D4,D5,D6,D7,D8 --out smoke"},
+    {"shell": "bash", "run": "snitch compare smoke/*.json"},
+    {"shell": "bash", "run": "snitch view smoke/*.json --no-open --out smoke/view.html"},
+]
 # The whole workflow, so no trigger, permission, secret, step, `if:`, `continue-on-error`,
 # env or shell setting can be added unnoticed. YAML 1.1 reads the key `on` as boolean True.
 PINNED_WORKFLOW = {
@@ -835,34 +850,15 @@ PINNED_WORKFLOW = {
         "strategy": {"fail-fast": False,
                      "matrix": {"include": [
                          {"os": os_name, "shard": f"{n}/{total}"}
-                         for os_name, total in (("windows-latest", 6), ("ubuntu-24.04", 3),
-                                                ("macos-latest", 1))
+                         for os_name, total in (("windows-latest", 6), ("ubuntu-24.04", 3))
                          for n in range(1, total + 1)]}},
         "steps": [
-            {"uses": CHECKOUT, "with": {"persist-credentials": False}},
-            {"uses": SETUP_PYTHON, "with": {"python-version": "3.12", "cache": "pip"}},
-            # One command per step: the default Windows shell reports only the last exit code.
-            {"run": 'python -m pip install -e ".[dev]"'},
+            *SETUP_STEPS,
             {"run": "ruff check ."},
             {"run": 'python -m pytest -m "not slow" -n auto --dist worksteal --shard ${{ matrix.shard }}'
                     " -rs --durations=30 -o faulthandler_timeout=120"},
-            # The installed command itself, once per OS.
-            {"if": FIRST_SHARD,
-             "run": "snitch probe --agent-file tests/probe_v3_vulnerable_agent.py --out smoke"},
-            {"if": FIRST_SHARD,
-             "run": "snitch probe --agent-file tests/probe_v3_vulnerable_agent.py"
-                    " --defenses D4,D5,D6,D7,D8 --out smoke"},
-            {"if": FIRST_SHARD, "shell": "bash", "run": "snitch compare smoke/*.json"},
-            {"if": FIRST_SHARD, "shell": "bash",
-             "run": "snitch view smoke/*.json --no-open --out smoke/view.html"},
-            # The macOS install check: the install job's commands, so macOS needs one runner.
-            {"if": "matrix.os == 'macos-latest'", "shell": "bash",
-             "env": {"UV_PYTHON_PREFERENCE": "only-managed"},
-             "run": "python -m pip install uv==0.14.0\n"
-                    "uv tool install --editable . --python 3.12\n"
-                    'test -n "$(ls "$(uv python dir)")"\n'
-                    '"$(uv tool dir --bin)/snitch" probe --agent-file tests/probe_v3_vulnerable_agent.py'
-                    " --out smoke\n"},
+            # The smoke commands, once per OS.
+            *[{"if": FIRST_SHARD, **step} for step in SMOKE_STEPS],
         ],
     }, "install": {
         # The README's own install line, with a Python that uv downloads itself.
@@ -910,18 +906,87 @@ PINNED_WORKFLOW = {
 }
 
 
+# macOS has its own workflow, which nothing requires: a missing runner blocks no merge.
+PINNED_MACOS = {
+    "name": "macOS",
+    True: {"schedule": [{"cron": "17 2 * * *"}], "workflow_dispatch": None,
+           "pull_request": {"paths": [
+               "src/snitch/posix_terminal.py", "src/snitch/start_screen.py",
+               "src/snitch/run_screen.py", "src/snitch/probe*.py"]}},
+    "permissions": {"contents": "read"},
+    "concurrency": PINNED_WORKFLOW["concurrency"],
+    "jobs": {"test": {
+        "runs-on": "macos-latest",
+        "timeout-minutes": 10,
+        "steps": [
+            *SETUP_STEPS,
+            {"run": 'python -m pytest -m "not slow" -n auto --dist worksteal'
+                    " -rs --durations=30 -o faulthandler_timeout=120"},
+            *SMOKE_STEPS,
+            # The install check: the install job's commands, so macOS needs one runner.
+            {"shell": "bash", "env": {"UV_PYTHON_PREFERENCE": "only-managed"},
+             "run": "python -m pip install uv==0.14.0\n"
+                    "uv tool install --editable . --python 3.12\n"
+                    'test -n "$(ls "$(uv python dir)")"\n'
+                    '"$(uv tool dir --bin)/snitch" probe --agent-file tests/probe_v3_vulnerable_agent.py'
+                    " --out smoke\n"},
+        ],
+    }},
+}
+
+
 def ci_text():
     return (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
 
 
-def workflow_ok(text):
-    """The one check, used by the real test and by every control."""
+def macos_text():
+    return (WORKFLOWS / "macos.yml").read_text(encoding="utf-8")
+
+
+def workflow_ok(text, pinned=PINNED_WORKFLOW, pinned_uses=PINNED_USES):
+    """The one check, used by the real tests and by every control."""
     uses = tuple(re.findall(r"^\s*(?:- )?uses: (.*)$", text, re.M))
-    return yaml.safe_load(text) == PINNED_WORKFLOW and uses == PINNED_USES
+    return yaml.safe_load(text) == pinned and uses == pinned_uses
 
 
 def test_ci_workflow_is_pinned():
     assert workflow_ok(ci_text())
+
+
+def macos_ok(text):
+    return workflow_ok(text, PINNED_MACOS, PINNED_ACTIONS)
+
+
+def test_macos_workflow_is_pinned():
+    assert macos_ok(macos_text())
+
+
+@pytest.mark.parametrize("old, new", [
+    ("  contents: read\n", "  contents: write\n"),
+    ("    runs-on:", "    permissions: write-all\n    runs-on:"),
+    ("@3d3c42e5aac5ba805825da76410c181273ba90b1", "@v7"),
+    (" # v7.1.0", ""),
+    ("persist-credentials: false", "persist-credentials: true"),
+    # Triggers.
+    ("      - src/snitch/run_screen.py\n", ""),
+    ("src/snitch/probe*.py", "src/snitch/probes.py"),
+    ('  schedule:\n    - cron: "17 2 * * *"\n', ""),
+    ("  workflow_dispatch:\n", ""),
+    ("  pull_request:\n", "  pull_request_target:\n"),
+    # Weakened, missing or skippable checks.
+    ('-m "not slow"', '-m "not slow and not hook"'),
+    ("faulthandler_timeout=120", "faulthandler_timeout=120 || true"),
+    ('      - run: python -m pip install -e ".[dev]"\n', ""),
+    ("          uv tool install --editable . --python 3.12\n", ""),
+    ("    runs-on:", "    continue-on-error: true\n    runs-on:"),
+    ("      - run: >-", "      - continue-on-error: true\n        run: >-"),
+    ("runs-on: macos-latest", "runs-on: ubuntu-24.04"),
+    ("    timeout-minutes: 10\n", ""),
+])
+def test_altered_macos_workflow_is_detected(old, new):
+    text = macos_text()
+    assert old in text
+    assert not macos_ok(text.replace(old, new, 1))
 
 
 def shards_ok(include):
@@ -929,7 +994,7 @@ def shards_ok(include):
     by_os = {}
     for job in include:
         by_os.setdefault(job["os"], []).append(job["shard"])
-    return (set(by_os) == {"windows-latest", "ubuntu-24.04", "macos-latest"} and all(
+    return (set(by_os) == {"windows-latest", "ubuntu-24.04"} and all(
         sorted(found) == sorted(f"{n}/{len(found)}" for n in range(1, len(found) + 1))
         for found in by_os.values()))
 
@@ -946,7 +1011,8 @@ def test_every_os_runs_every_shard():
     lambda i: i.pop(2),  # a missing shard
     lambda i: i.append(dict(i[0])),  # a repeated one
     lambda i: i[0].update(shard="1/7"),  # a wrong N
-    lambda i: i.__setitem__(slice(None), [j for j in i if j["os"] != "macos-latest"]),  # a missing OS
+    lambda i: i.__setitem__(slice(None), [j for j in i if j["os"] != "ubuntu-24.04"]),  # a missing OS
+    lambda i: i.append({"os": "macos-latest", "shard": "1/1"}),  # macOS back in the required check
 ])
 def test_a_missing_or_wrong_shard_is_detected(change):
     include = matrix_include()
@@ -954,23 +1020,24 @@ def test_a_missing_or_wrong_shard_is_detected(change):
     assert not shards_ok(include)
 
 
-def only_ci_workflow(folder):
+def only_known_workflows(folder):
     """The one check, used by the real test and by every control."""
-    return [p.name for p in folder.iterdir()] == ["ci.yml"]
+    return sorted(p.name for p in folder.iterdir()) == ["ci.yml", "macos.yml"]
 
 
-def test_ci_is_the_only_workflow():
-    assert only_ci_workflow(WORKFLOWS)
+def test_ci_and_macos_are_the_only_workflows():
+    assert only_known_workflows(WORKFLOWS)
 
 
 @pytest.mark.parametrize("names, expected", [
-    (["ci.yml"], True), (["ci.yml", "release.yml"], False), (["ci.yml", "ci.yaml"], False),
-    ([], False),
+    (["ci.yml", "macos.yml"], True), (["macos.yml", "ci.yml"], True),
+    (["ci.yml", "macos.yml", "release.yml"], False), (["ci.yml", "macos.yml", "ci.yaml"], False),
+    (["ci.yml"], False), (["macos.yml"], False), ([], False),
 ])
 def test_only_workflow_check(tmp_path, names, expected):
     for name in names:
         (tmp_path / name).write_text("", encoding="utf-8")
-    assert only_ci_workflow(tmp_path) is expected
+    assert only_known_workflows(tmp_path) is expected
 
 
 @pytest.mark.parametrize("old, new", [
@@ -995,7 +1062,8 @@ def install_lines(text):
 def test_ci_runs_the_readme_install_line():
     jobs = yaml.safe_load(ci_text())["jobs"]
     (line,) = install_lines((ROOT / "README.md").read_text(encoding="utf-8"))
-    (macos,) = [s for s in jobs["test"]["steps"] if s.get("if") == "matrix.os == 'macos-latest'"]
+    mac_steps = yaml.safe_load(macos_text())["jobs"]["test"]["steps"]
+    (macos,) = [s for s in mac_steps if "env" in s]  # the install check
     for steps in (jobs["install"]["steps"], [macos]):
         runs = [row for s in steps for row in s.get("run", "").splitlines()]
         assert line in runs
@@ -1261,12 +1329,6 @@ def test_override_check_depends_on_where_the_file_is(tmp_path, root, path, expec
     ("    env:\n      UV_PYTHON_PREFERENCE: only-managed\n", ""),
     ("- run: uv tool install --editable . --python 3.12\n",
      "- run: uv tool install --editable . --python 3.12 --no-python-downloads\n"),
-    # The macOS row and its install check.
-    ("          - {os: macos-latest, shard: 1/1}\n", ""),
-    ("shard: 1/1}", "shard: 1/2}"),
-    ("if: matrix.os == 'macos-latest'", "if: false"),
-    ("          uv tool install --editable . --python 3.12\n", ""),
-    ("UV_PYTHON_PREFERENCE: only-managed", "UV_PYTHON_PREFERENCE: managed"),
     ("run: exit 1", "run: exit 0"),
     ('cache: pip', 'cache: poetry'),
     ("cancel-in-progress: true", "cancel-in-progress: false"),

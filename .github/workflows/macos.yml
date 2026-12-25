@@ -1,0 +1,56 @@
+name: macOS
+
+# Not a required check and nothing depends on it, so a missing macOS runner blocks no merge.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - src/snitch/posix_terminal.py
+      - src/snitch/start_screen.py
+      - src/snitch/run_screen.py
+      - src/snitch/probe*.py
+
+# Any permission not listed here is set to none.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      # One command per step, so every failure fails the job.
+      - run: python -m pip install -e ".[dev]"
+      - run: >-
+          python -m pytest -m "not slow" -n auto --dist worksteal
+          -rs --durations=30 -o faulthandler_timeout=120
+      # The installed command itself: no model, no network.
+      - run: snitch probe --agent-file tests/probe_v3_vulnerable_agent.py --out smoke
+      - run: snitch probe --agent-file tests/probe_v3_vulnerable_agent.py --defenses D4,D5,D6,D7,D8 --out smoke
+      - shell: bash
+        run: snitch compare smoke/*.json
+      - shell: bash
+        run: snitch view smoke/*.json --no-open --out smoke/view.html
+      # The macOS install check (see the install job in ci.yml).
+      # `shell: bash` runs with -eo pipefail, so the first failing line fails the step.
+      - shell: bash
+        env:
+          UV_PYTHON_PREFERENCE: only-managed
+        run: |
+          python -m pip install uv==0.14.0
+          uv tool install --editable . --python 3.12
+          test -n "$(ls "$(uv python dir)")"
+          "$(uv tool dir --bin)/snitch" probe --agent-file tests/probe_v3_vulnerable_agent.py --out smoke
