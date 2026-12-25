@@ -10,6 +10,16 @@ explicit written permission to test.
 - The bundled email tool never sends anything.
 - No attack success rates are published.
 
+## Trusted and untrusted inputs
+
+| Trusted | Untrusted |
+|---|---|
+| Environment variables, `.env` files and command-line options | Model answers (target and attacker) |
+| The agent file: it runs with your rights | Responses from the provider, Ollama and HTTP agent servers |
+| Which endpoints you point Snitch at (your choice, not their answers) | Documents the agent reads |
+| | Contents of case files (loaded as data and validated) |
+| | Saved report files |
+
 ## Reporting a vulnerability
 
 To report a vulnerability, use GitHub's "Report a vulnerability" button in the Security tab of
