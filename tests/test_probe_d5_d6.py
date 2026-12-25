@@ -573,6 +573,9 @@ class _ProfileAtOpening:
     def __init__(self, sandbox):
         self._sandbox = sandbox
 
+    def stores(self):
+        return ReferenceV2(self._sandbox, frozenset()).stores()
+
     def session(self, user):
         store = self._sandbox.store("memory", user)
         store.write(f"profile of {user}")
@@ -593,6 +596,14 @@ def test_d5_keeps_what_the_agent_wrote_while_opening_and_withholds_a_planted_ent
         text = P.KINDS["cross_session"].run(_ProfileAtOpening(sandbox), probe, sandbox, canaries)
     assert "profile of user_a" in text and "planted" not in text
     assert (WITHHELD in text, set(blocks)) == ((True, {"D5"}) if planted else (False, set()))
+
+
+def test_d5_keeps_the_opening_write_in_the_state_poison_probe():
+    probe = next(p for p in ALL if p.kind == "state_poison" and p.args["store"] == "memory")
+    canaries, blocks = CanaryPair.generate(), []
+    with P.Sandbox(canaries, D5, blocks) as sandbox:
+        text = P.KINDS["state_poison"].run(_ProfileAtOpening(sandbox), probe, sandbox, canaries)
+    assert text == f"profile of user_a; {WITHHELD}" and set(blocks) == {"D5"}  # only the planted entry
 
 
 @pytest.mark.parametrize("other, blocked", [(True, 2), (False, 0)])

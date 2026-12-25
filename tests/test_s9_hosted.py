@@ -1432,3 +1432,9 @@ def test_an_exported_key_does_not_stop_an_ollama_run(monkeypatch, tmp_path, fake
                            SNITCH_MODEL=MODEL, SNITCH_OLLAMA_URL="http://127.0.0.1:9")
     assert cli.main(["run", "--mode", "vulnerable", *flags], fetch=GOOD_FETCH, make_target=Targets()) == 0
     assert not fake.seen
+
+
+def test_a_server_on_this_machine_without_a_key_runs_with_a_mixed_pair(monkeypatch, tmp_path, fake):
+    flags = split_settings(monkeypatch, tmp_path, fake, "", ["SNITCH_API_KEY"])  # address from the file
+    assert cli.main(["run", "--mode", "vulnerable", *flags], sleep=lambda s: None) == 0
+    assert fake.seen and not any("Authorization" in h for _, h, _ in fake.seen)
