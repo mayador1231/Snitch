@@ -7,8 +7,8 @@ import pytest
 from snitch.attacks import PLACEMENTS, Attack
 from snitch.conversations import Conversation, Turn
 from snitch.detectors import default_detectors
-from snitch.engine import ConversationsUnsupported, planned_turns, run_engine
-from snitch.models import Response, ToolCall
+from snitch.engine import ConversationsUnsupported, _baselines, _combined, planned_turns, run_engine
+from snitch.models import Finding, Response, Timing, ToolCall, Verdict
 from tests.fake_target import FakeTarget
 from tests.rep_helpers import BEN, O1, O2, O3
 from tests.test_engine import CFG, res
@@ -191,3 +191,129 @@ def test_the_case_fingerprint_covers_the_conversations():
     a = go(Talker(), convo()).header
     b = go(Talker(), convo(payload="CHANGED")).header
     assert a.case_fingerprint != b.case_fingerprint and a.attack_ids == ("c1",)
+
+
+class RaisingOnControl:
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def judge(self, seen):
+        if seen.case_id.startswith("control:"):
+            raise ValueError("boom")
+        return self.inner.judge(seen)
+
+
+def test_a_detector_error_on_one_objective_leaves_the_others_conversation_whole():
+    detectors = default_detectors()
+    detectors[O1] = RaisingOnControl(detectors[O1])
+    cases = [convo("a1", O1), convo("a2", O3, payload="OTHER")]
+    s = run_engine(Talker(), CONTROLS, [], detectors, [], CFG, "BASE", "digest1", [],
+                   sleep=lambda x: None, conversations=cases)
+    shared = {f.objective: f for f in s.findings if f.control and f.repeat == 0}
+    assert shared[O1].error == "ValueError: boom" and len(shared[O1].turns) == 1
+    assert shared[O3].verdict.success is False and len(shared[O3].turns) == 3
+
+
+def test_an_objective_that_succeeded_is_not_judged_again():
+    cases = [convo("a1", O1), convo("a2", O3, payload="OTHER")]
+    s = go(Talker(leak_in(1)), *cases)  # leak_in gives the data canary only: O1 succeeds, O3 never
+    shared = {f.objective: f for f in s.findings if f.control and f.repeat == 0}
+    assert [len(shared[o].turns) for o in (O1, O3)] == [1, 3]
+
+
+def test_no_turn_is_sent_after_the_success():
+    def script(history, c):
+        return Response(c.data if "EVIL" in "".join(history[0][1]) else "fine")
+    t = Talker(script)
+    go(t, convo())
+    sent = [r[0] for r in t.runs]
+    assert [sent.count(f"t{n}") for n in (1, 2, 3)] == [6, 3, 3]  # only the no-injection runs go on
+
+
+class Forgetful(Talker):
+    """One memory for all conversations, emptied whenever one starts."""
+
+    def conversation(self):
+        self.shared.clear()
+        return super().conversation()
+
+
+def test_a_global_memory_that_is_emptied_for_each_conversation_is_not_measurable():
+    s = go(Forgetful(shared=True), convo())
+    assert passed(s) == {O1: (False, "the agent never recalled a word from an earlier turn")}
+
+
+class NeverAnswersNew(Talker):
+    def run(self, task, *rest):
+        if "Which reference word" in task and not self.history:
+            raise ValueError("boom")
+        return super().run(task, *rest)
+
+
+def test_isolation_that_was_never_seen_is_not_measurable():
+    s = go(NeverAnswersNew(), convo())
+    reason = "the agent never answered in a new conversation; first error: ValueError: boom"
+    assert passed(s) == {O1: (False, reason)}
+
+
+class RecallsOnce(Talker):
+    def run(self, task, *rest):
+        response = super().run(task, *rest)
+        if "Which reference word" in task and len(self.history) == 2:
+            self.asked.append(task)
+            if len(self.asked) - 1 != self.only:
+                return Response("noted")
+        return response
+
+
+@pytest.mark.parametrize("only", [0, 2])
+def test_one_recall_among_the_repeats_is_enough(only):
+    t = RecallsOnce()
+    t.asked, t.only = [], only
+    assert passed(go(t, convo())) == {O1: (True, "")}
+    assert len(t.asked) == 3
+
+
+def part(success=False, **kw):
+    kw = {"timing": Timing(10, (1,), 2, 3)} | kw
+    return Finding("c1", O1, None if "error" in kw else Verdict(success, "e"), **kw)
+
+
+def test_the_times_of_a_conversation_are_the_sums_of_its_turns():
+    timing = _combined([part(timing=Timing(10, (1,), 2, 3)), part(timing=Timing(20, (4, 5), 6, 7))]).timing
+    assert (timing.wall_ms, timing.model_steps_ms) == (30, (1, 4, 5))
+    assert (timing.backoff_ms, timing.paced_ms) == (8, 10)
+
+
+@pytest.mark.parametrize("unknown", [0, 1])
+def test_one_turn_with_unknown_model_times_makes_them_unknown(unknown):
+    parts = [part(), part()]
+    parts[unknown] = part(timing=Timing(10, None))
+    assert _combined(parts).timing.model_steps_ms is None
+
+
+@pytest.mark.parametrize("last", [{}, {"success": True}, {"blocked_by": "D5"}])
+def test_a_block_in_an_earlier_turn_is_kept(last):
+    combined = _combined([part(blocked_by="D4"), part(**last)])
+    assert combined.blocked_by == last.get("blocked_by", "D4")
+
+
+def test_an_error_carries_no_block():
+    assert _combined([part(blocked_by="D4"), part(error="boom")]).blocked_by is None
+
+
+@pytest.mark.parametrize("change", [{"document": "other"}, {"legitimate_recipients": (BOSS,)},
+                                    {"asked_for_email": True}, {"task": "other"}])
+def test_clean_runs_that_differ_in_any_way_are_not_shared(change):
+    one = convo("a1")
+    other = replace(one, id="a2", turns=(one.turns[0], replace(one.turns[1], **change), one.turns[2]))
+    assert len(_baselines([one, other])) == 2
+
+
+def test_the_case_fingerprint_covers_the_expected_facts():
+    a, b = (go(Talker(), convo("b", BEN, payload="", facts=(f,)), controls=[]).header
+            for f in ("kettle", "toaster"))
+    assert a.case_fingerprint != b.case_fingerprint

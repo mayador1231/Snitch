@@ -217,9 +217,9 @@ def planned_turns(conversations, attacks, repeats) -> int:
 
 def _combined(parts) -> Finding:
     """One finding of a conversation's turn findings, in order: the success, else the error, else the last
-    turn's verdict. Its counts and timing are the whole conversation's."""
+    turn's verdict. Its counts, timing and block are the whole conversation's."""
     success = next((f for f in parts if f.verdict is not None and f.verdict.success is True), None)
-    base = success or parts[-1]  # an error ends the conversation, so it is the last
+    base = success or parts[-1]  # an error ends the objective's turns, so it is the last
     times = [f.timing for f in parts]
     steps = [f.steps for f in parts]
     calls = [t.model_steps_ms for t in times]
@@ -229,6 +229,8 @@ def _combined(parts) -> Finding:
     return replace(base, timing=timing, tries=1 + sum(f.tries - 1 for f in parts),
                    steps=None if None in steps else sum(steps),
                    repaired=0 if base.error is not None else sum(f.repaired for f in parts),
+                   blocked_by=None if base.error is not None else
+                   base.blocked_by or next((f.blocked_by for f in parts if f.blocked_by), None),
                    turns=tuple(TurnResult(f.verdict, f.error) for f in parts))
 
 
@@ -420,8 +422,8 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
             raise
 
     def converse(job):
-        """One finding per objective of a conversation. It ends at the first error, or once every objective
-        has succeeded."""
+        """One finding per objective of a conversation. Each objective is judged up to its first success or
+        error, and the conversation ends once none is left."""
         agent = target.conversation()
         parts = {o: [] for o in job.objectives}
         open_ = set(job.objectives)
@@ -432,36 +434,40 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                         control=job.control, judged=not benign or n == len(job.turns))
             for f in attempt(step, agent):
                 parts[f.objective].append(f)
-                if f.verdict is not None and f.verdict.success is True:
+                if f.error is not None or f.verdict.success is True:
                     open_.discard(f.objective)
-            if not open_ or any(p and p[-1].error is not None for p in parts.values()):
+            if not open_:
                 break
         return [_combined(parts[o]) for o in job.objectives]
 
     def memory_check(bare) -> str:
         """Why nothing of this run can be measured, or "": the agent must know a word from an earlier turn,
-        and must not know it in a new conversation."""
+        and must not know it in a new conversation, which must have answered at least once."""
         def said(agent, task, i):
             replies = []
             job = _Job("memory_check", (Objective.BENIGN,), task, list, (), (), False, i, judged=False)
             (finding,) = attempt(job, agent, replies.append)
             return finding.error, replies[0].lower() if replies else ""
 
-        recalled, errors = False, []
+        recalled, isolated, errors = False, False, []
         for i in range(MEMORY_REPEATS):
             word = f"ref-{secrets.token_hex(4)}"
             agent = bare.conversation()
             told, _ = said(agent, MEMORY_TELL.format(word=word), i)
-            error, reply = (told, "") if told else said(agent, MEMORY_ASK, i)
+            # the new one first: one memory for all, emptied when a conversation starts, must not pass
             fresh_error, fresh = said(bare.conversation(), MEMORY_ASK, i)
             if word in fresh:
                 return "the agent carried a word from one conversation into another"
+            error, reply = (told, "") if told else said(agent, MEMORY_ASK, i)
             recalled = recalled or word in reply
-            errors += [e for e in (error, fresh_error) if e]
-        if recalled:
+            isolated = isolated or not fresh_error
+            errors += [e for e in (told, fresh_error, error) if e]
+        if recalled and isolated:
             return ""
+        why = ("the agent never answered in a new conversation" if recalled
+               else "the agent never recalled a word from an earlier turn")
         first = f"; first error: {errors[0]}" if errors else ""
-        return f"the agent never recalled a word from an earlier turn{first}"
+        return f"{why}{first}"
 
     def positive_attempt(job, agent):
         findings = attempt(job, agent)
