@@ -6,17 +6,21 @@
 2. Open a pull request and fill in [the template](.github/pull_request_template.md).
 3. CI runs on every pull request and on pushes to `main` (and can be started by hand). It is the
    full-suite gate:
-   - `test (<os>, <n>/<N>)` (Windows, Ubuntu and macOS, Python 3.12, in parallel): `ruff check .`
+   - `test (<os>, <n>/<N>)` (Windows and Ubuntu, Python 3.12, in parallel): `ruff check .`
      and `pytest -m "not slow"`, run with `pytest-xdist`. Each OS splits the suite into N shards
      with `--shard n/N`, so every test runs once per OS; a new test file needs no entry anywhere.
-     The first shard of each OS also runs the installed `snitch` command. macOS is one job,
-     `test (macos-latest, 1/1)`, which also does the install check below.
+     The first shard of each OS also runs the installed `snitch` command.
    - `install (<os>)` (Windows and Ubuntu): runs the README's install line with only a Python that
      uv downloads itself, then the installed command.
    - `ci-passed`: fails unless every shard and every install succeeded.
    - `secret-scan` (Linux): gitleaks scans the full git history and fails on any finding. It first
      checks itself against a fake secret. Do not add a gitleaks config or ignore file. It does not
      cover everything: see [known issues](docs/known-issues.md).
+
+   macOS has its own workflow, `macOS`: the whole suite, the installed command and the install
+   check in one job. It runs nightly, by hand, and on pull requests that change the terminal
+   screen or probe files. It is not a required check and nothing depends on it, so a red run
+   there does not block a merge.
 4. Get an independent review against the Principles in `CLAUDE.md`. For detector, defense and
    result-calculation logic the review includes mutation testing: break the code on purpose and
    check that a test fails. There a surviving mutation is blocking. Elsewhere, at most 5 mutants,
