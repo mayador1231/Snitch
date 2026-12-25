@@ -24,13 +24,14 @@ from email.utils import parsedate_to_datetime
 from snitch import stop
 from snitch.config import MAX_RPM, Settings, cause_of, is_local_url
 from snitch.engine import BACKOFF_BASE_S, BACKOFF_CAP_S
+from snitch.redact import redact
 
 MAX_BODY = 10 * 1024 * 1024
 MAX_RETRY_AFTER_S = 120
 AUTO_START_RPM = 30  # --auto-rpm without --max-rpm starts here
 CLEAN_MINUTES_BEYOND = 10  # before --auto-rpm tries past nine tenths of a rate that got a 429
 KEY_REMOVED = "[API KEY REMOVED]"
-EXCERPT_READ = 4096  # bytes of an error body looked at; the excerpt is cut to EXCERPT_MAX characters
+EXCERPT_READ = 65536  # bytes of an error body looked at; the excerpt is cut to EXCERPT_MAX characters
 EXCERPT_MAX = 200
 BEARER = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
 
@@ -451,10 +452,12 @@ class HostedClient:
     def _excerpt(self, raw: bytes) -> str:
         """": <what the provider said>" (one line, at most EXCERPT_MAX characters), or "" for nothing.
         Untrusted: the whitespace is folded first so removing it cannot join pieces into the key."""
+        if len(raw) >= EXCERPT_READ and not raw[-1:].isspace():  # the read may have cut a key in half
+            raw = raw[:-len(raw.split()[-1])]
         text = raw.decode("utf-8", "replace")
         text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
         text = BEARER.sub("Bearer [AUTHORIZATION REMOVED]", text)
-        text = self._clean(text)
+        text = redact(self._clean(text))  # before the cut, or half a key stays
         if text and getattr(self._local, "echoed", False):  # it may quote the reasoning we sent back
             return ": (message left out: the request carried reasoning fields)"
         return f": {text[:EXCERPT_MAX].rstrip()}" if text else ""

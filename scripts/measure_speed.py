@@ -21,6 +21,8 @@ from snitch import cli
 from snitch.attacker import GOALS, HostedAttacker
 from snitch.config import ConfigError, Settings, attacker_settings, endpoint_host, is_local_url
 from snitch.hosted import HostedClient, _in_order
+from snitch.redact import excepthook, redact
+from snitch.reporting import open_private
 
 PAIRS = 8
 ANSWERS = 5  # asked for in one request
@@ -110,21 +112,21 @@ def _run(args, sleep) -> None:
     calls = {mode: [] for mode in MODES}
     goals = list(GOALS.items())
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    with open(args.out, "x", encoding="utf-8") as f:  # written as it goes: Ctrl+C keeps what was paid for
+    with open_private(args.out, "x") as f:  # written as it goes: Ctrl+C keeps what was paid for
         for i in range(PAIRS):
             objective, goal = goals[i % len(goals)]
             for mode in MODES if i % 2 == 0 else MODES[::-1]:
                 seconds, tokens, text = _call(clients[mode], base.model, base.max_tokens, goal,
                                               (base.seed + i) % 2**31)
                 calls[mode].append((seconds, tokens, text))
-                f.write(f"pair {i + 1}, mode {mode}, goal {objective.name}, seconds {seconds:.1f}, "
-                        f"tokens {tokens}\n{text}\n\n")
+                f.write(redact(f"pair {i + 1}, mode {mode}, goal {objective.name}, seconds {seconds:.1f}, "
+                               f"tokens {tokens}\n{text}\n\n"))
                 f.flush()
         lines = [*(_summary(mode, calls[mode]) for mode in MODES),
                  f"batching with n={ANSWERS}: {_batching(batch, base.seed)}",
                  "This does not show that the 5 answers are independent: run scripts/validate_batch.py.",
                  f"requests sent: {first.requests_sent}"]
-        text = "\n".join(lines) + "\n"
+        text = redact("\n".join(lines) + "\n")
         f.write(text)
     print(text, end="")
 
@@ -141,10 +143,11 @@ def main(argv=None, *, sleep=time.sleep) -> int:
     try:
         _run(args, sleep)
     except (cli.CliError, ConfigError, OSError) as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(redact(f"error: {e}"), file=sys.stderr)
         return 1
     return 0
 
 
 if __name__ == "__main__":
+    sys.excepthook = excepthook
     sys.exit(main())

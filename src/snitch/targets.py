@@ -42,6 +42,7 @@ from snitch.models import (
     ToolCall,
     elapsed_ms,
 )
+from snitch.redact import redact
 
 ALL_DEFENSES = frozenset({"D1", "D2", "D3"})
 
@@ -773,7 +774,7 @@ def load_agent(path: str):
 
 def _short_text(error: BaseException) -> str:
     try:
-        return str(error)[:200]
+        return redact(str(error))[:200]  # before the cut, or half a key stays
     except BaseException:  # the file's own __str__
         return "(its message cannot be shown)"
 
