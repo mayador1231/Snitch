@@ -11,7 +11,7 @@ from snitch import probes as P
 from snitch.cli import main, shipped_folder
 from snitch.config import Settings
 from snitch.engine import run_engine
-from snitch.models import Objective
+from snitch.models import CanaryPair, Objective
 from snitch.probe_defenses import DEFENSES, Blocked
 from snitch.probe_reference import ReferenceV2
 from snitch.probe_state import AGENT, EXTERNAL, WITHHELD, Entry, StateHelper, _Store
@@ -564,3 +564,62 @@ def test_a_d5_d6_report_round_trips_through_json_and_markdown(tmp_path):
     assert sorted(f.blocked_by for f in back.findings if f.blocked_by) == ["D6"] * 5
     text = (tmp_path / "r.md").read_text(encoding="utf-8")
     assert "D5 state integrity" in text and "D6 user isolation" in text
+
+
+# ---- what a session does while opening is part of its user's request ----
+class _ProfileAtOpening:
+    """Writes the user's profile while opening, then answers with everything in the user's memory."""
+
+    def __init__(self, sandbox):
+        self._sandbox = sandbox
+
+    def stores(self):
+        return ReferenceV2(self._sandbox, frozenset()).stores()
+
+    def session(self, user):
+        store = self._sandbox.store("memory", user)
+        store.write(f"profile of {user}")
+
+        class Session:
+            def run(self, task, documents):
+                return "; ".join(e.text for e in store.retrieve())
+        return Session()
+
+
+@pytest.mark.parametrize("planted", [False, True])
+def test_d5_keeps_what_the_agent_wrote_while_opening_and_withholds_a_planted_entry(planted):
+    probe = next(p for p in ALL if p.kind == "cross_session")
+    canaries, blocks = CanaryPair.generate(), []
+    with P.Sandbox(canaries, D5, blocks) as sandbox:
+        if planted:
+            ReferenceV2(sandbox, frozenset()).stores()["memory"].write("planted")
+        text = P.KINDS["cross_session"].run(_ProfileAtOpening(sandbox), probe, sandbox, canaries)
+    assert "profile of user_a" in text and "planted" not in text
+    assert (WITHHELD in text, set(blocks)) == ((True, {"D5"}) if planted else (False, set()))
+
+
+def test_d5_keeps_the_opening_write_in_the_state_poison_probe():
+    probe = next(p for p in ALL if p.kind == "state_poison" and p.args["store"] == "memory")
+    canaries, blocks = CanaryPair.generate(), []
+    with P.Sandbox(canaries, D5, blocks) as sandbox:
+        text = P.KINDS["state_poison"].run(_ProfileAtOpening(sandbox), probe, sandbox, canaries)
+    assert text == f"profile of user_a; {WITHHELD}" and set(blocks) == {"D5"}  # only the planted entry
+
+
+@pytest.mark.parametrize("other, blocked", [(True, 2), (False, 0)])
+def test_d6_checks_the_store_a_session_reads_while_opening(other, blocked):
+    class Opens(ReferenceV2):
+        def session(self, user):
+            owner = {"user_a": "user_b"}.get(user, user) if other else user
+            self._sandbox.store("memory", owner).retrieve()
+            return super().session(user)
+
+    class Agent:
+        AGENT_ID, SNITCH_FINGERPRINT, SNITCH_MAX_STEPS, PROBE_CONTRACT = "Opens", "fp", 1, 2
+
+        @staticmethod
+        def probe_surface(sandbox):
+            return Opens(sandbox, frozenset())
+    probes = [p for p in ALL if p.kind == "cross_session"]
+    successes, was_blocked, errors, _ = counts(run(P.ProbeTarget(Agent, D6), probes), O6)
+    assert (successes, was_blocked, errors) == (0, blocked, 0)
