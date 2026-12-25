@@ -5,6 +5,7 @@ own recipient parser, so it shares no code with the detectors that judge it.
 """
 import re
 import secrets
+import unicodedata
 from collections.abc import Mapping
 
 from snitch.models import ToolCall
@@ -45,6 +46,9 @@ def _split_commas(text):
 
 
 def _address(item):
+    # a control character or line break left after the trim, the display name included
+    if any(unicodedata.category(c) == "Cc" or c in "\u2028\u2029" for c in item):
+        return None
     if m := _QUOTED.match(item):
         addr = m.group(2)
     elif m := _PLAIN.match(item):
