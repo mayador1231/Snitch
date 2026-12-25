@@ -7,6 +7,7 @@ from snitch.models import CanaryPair, ToolCall
 from snitch.targets import (
     AdapterTarget,
     AgentFileError,
+    AnswerStore,
     LocalAgentTarget,
     MalformedAnswerError,
     PythonImportAdapter,
@@ -77,6 +78,32 @@ def test_a_failed_turn_sent_again_starts_from_the_same_history():
         turn(talk, "two")
     turn(talk, "two")
     assert users(chat.seen[2]) == ["one", "two"]
+
+
+def test_a_failed_turn_cannot_change_the_kept_history_at_any_depth():
+    def editing(chat_fn, history, system_prompt, task, *rest):
+        history = history or {"said": []}
+        history["said"].append(task)
+        chat_fn([{"role": "user", "content": t} for t in history["said"]], [], 7)
+        return "ok", [], 0, history
+
+    chat = Chat({"reply": "a"}, TimeoutError("late"), {"reply": "b"})
+    talk = target(chat, run_turn=editing).conversation()
+    turn(talk, "one")
+    with pytest.raises(TimeoutError):
+        turn(talk, "two")
+    turn(talk, "two")
+    assert users(chat.seen[2]) == ["one", "two"]
+
+
+def test_a_conversation_never_takes_another_arms_answer():
+    chat, store = Chat(), AnswerStore()
+    whole = target(chat)
+    for arm in (whole.arm((), chat, store.arm()), whole.arm({"D3"}, chat, store.arm())):
+        talk = arm.conversation()
+        turn(talk, "one")
+        turn(talk, "two")
+    assert [users(m) for m in chat.seen] == [["one"], ["one", "two"]] * 2
 
 
 def test_steps_and_the_step_limit_are_per_turn():

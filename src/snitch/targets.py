@@ -486,6 +486,7 @@ class AdapterTarget:
         D1's token is one for all turns, or a turn's note would not cover the documents of earlier ones."""
         other = copy.copy(self)
         other._conversation_token = secrets.token_hex(8)
+        other.reuse = None  # another arm's answer would leave this conversation's history behind
         other.adapter = self.adapter.conversation()
         return other
 
