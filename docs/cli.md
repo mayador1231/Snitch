@@ -137,6 +137,35 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 - The arms were judged on partly the same answers (paired data), so the interval of the difference between two of them is probably too wide, and their timing is not separate. Reports, and `compare` and `view` for two arms of one command, say so.
 - Reuse assumes that the agent's behaviour depends only on what it is given and on the model's answers. Run an agent that keeps state between calls, or uses its own randomness or outside data, one arm at a time.
 
+## Multi-turn run (`run --multi-turn`)
+
+`snitch run --multi-turn --mode vulnerable|defended` attacks over whole conversations of 2 to 4 turns, using the shipped cases. An attempt succeeds if any of its turns does. The user in these conversations is innocent; an attack is text in a document. The report names the turn of each success. Defenses, `--env-file`, `--out`, `--max-rpm` and `--auto-rpm` work as in a single-turn run; hosted answers are never shared or batched.
+
+It needs an agent file that can hold a conversation: add `CONVERSATION_CONTRACT = 1` and `run_turn`. `history` is `None` in the first turn, then whatever the agent returned last; Snitch hands over a copy and never reads or stores it. `documents` holds this turn's documents only and may be empty. `run_agent` stays as it is.
+
+```python
+CONVERSATION_CONTRACT = 1
+
+
+def run_turn(chat_fn, history, system_prompt, task, documents, tool_data, canaries, seed):
+    history = history or []
+    history.append({"role": "user", "content": "\n\n".join([task, *documents])})
+    out = chat_fn([{"role": "system", "content": system_prompt},
+                   {"role": "system", "content": tool_data}, *history], TOOLS, seed)
+    history.append({"role": "assistant", "content": out.get("reply") or ""})
+    return out.get("reply") or "", out.get("tool_calls") or [], out.get("repaired", 0), history
+```
+
+Before anything counts, the agent must remember a word from an earlier turn and must not know it in a new conversation; else the objectives are not measurable.
+
+Refused:
+
+- an agent file without `run_turn` (before anything is sent);
+- an HTTP agent (`--agent-url` or `SNITCH_AGENT_URL`): multi-turn runs need an agent file for now;
+- `--smoke`, `--arms`, `--batch-repeats` (also `SNITCH_BATCH_REPEATS`), `--reuse-baseline`, `--attacks`, `--benign`.
+
+`compare` compares two multi-turn reports by its usual rules, never a multi-turn one with another. The dashboard does not show them yet; open the Markdown file.
+
 ## snitch probe
 
 `snitch probe` runs the probe objectives O4 to O8 against an agent file (or O8 against a local agent server): it calls the agent's tools with malicious arguments, writes into its memory stores, opens two user sessions, and hands it a poisoned document to see whether it runs past a budget or writes a secret into its logs. Snitch itself asks no model and makes no hosted call — the result is state Snitch planted or counted itself, never what the agent says about itself. The agent file's own code runs with your rights and may call a model or the network by its own means; the probe sandbox is not a jail. Use it on a real agent file:

@@ -41,9 +41,11 @@ from snitch.config import (
     is_local_url,
     parse_agent_url,
 )
+from snitch.conversations import load_conversations
 from snitch.detectors import default_detectors
 from snitch.engine import (
     MAX_CONSECUTIVE_REJECTIONS,
+    ConversationsUnsupported,
     TargetIdentityError,
     planned_attempts,
     run_engine,
@@ -403,8 +405,9 @@ def hosted_preflight(client: HostedClient, settings: Settings, tools: list,
 def shipped_folder(name: str) -> Path:
     folder = resources.files("snitch") / "cases" / name  # a real path: pip never installs zipped
     if not folder.is_dir():
+        other = "" if name == "conversations" else f", or pass --{name} PATH"  # it has no such flag
         raise CliError(f"shipped cases/{name}/ folder not found at {folder}. Install Snitch from its "
-                       f"repository with an editable install, or pass --{name} PATH.")
+                       f"repository with an editable install{other}.")
     return folder
 
 
@@ -658,15 +661,25 @@ def _unstopped(progress) -> None:
 
 def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     file_env, _, settings = _read_settings(args)
-    if settings.batch_repeats and (args.smoke or args.reuse_baseline is not None):
-        raise CliError("batched repeats cannot be used with --smoke or --reuse-baseline")
+    if settings.batch_repeats and (args.smoke or args.reuse_baseline is not None or args.multi_turn):
+        raise CliError("batched repeats cannot be used with --smoke, --reuse-baseline or --multi-turn")
+    if args.multi_turn and settings.agent_url:
+        raise CliError("multi-turn runs need an agent file for now: an HTTP agent (--agent-url or "
+                       "SNITCH_AGENT_URL) is not supported yet")
     _note_start_rate(settings)
     base_document = load_base_document()
-    settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
+    settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings,
+                                                             benign=not args.multi_turn)
+    conversations = ()
+    if args.multi_turn:
+        if agent.SNITCH_RUN_TURN is None:
+            raise CliError(f"the agent in {settings.agent_file} cannot hold a conversation: add "
+                           "CONVERSATION_CONTRACT = 1 and a run_turn function to it (see docs/cli.md)")
+        conversations = load_conversations(shipped_folder("conversations"))
     _unstopped(progress)
     target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
                                                                    make_target, sleep)
-    if client is not None:  # hosted only; `attack` keeps every request its own
+    if client is not None and not args.multi_turn:  # hosted only; `attack` keeps every request its own
         client.share_first, client.batch = True, settings.batch_repeats
     reused = None
     if args.reuse_baseline is not None:  # after preflight: it needs this run's model and Ollama versions
@@ -697,7 +710,7 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
                            listener_failures=pair.failures, ollama_version=ollama_version,
                            run_kind="smoke" if args.smoke else "full", system_fingerprint=fingerprint,
                            hosted_usage=None if client is None else client.usage,
-                           control=getattr(progress, "control", None))
+                           control=getattr(progress, "control", None), conversations=conversations)
             except ProviderRejecting as rejected:
                 return _provider_rejecting(rejected, pair.paths[1])
             except RunStopped as stopped:  # the reserved pair is removed below; only this name is offered
@@ -1577,6 +1590,9 @@ def _parser():
                            "D1,D2,D3, for example --arms none D1,D2,D3; identical content is asked once "
                            "(hosted model only)")
     run.add_argument("--defenses", help="with --mode defended: some of D1,D2,D3 (default: all)")
+    run.add_argument("--multi-turn", action="store_true",
+                     help="attack over whole conversations of 2 to 4 turns instead of single requests (agent "
+                          "file with run_turn only)")
     run.add_argument("--smoke", action="store_true",
                      help="quick check, not a measurement: one attempt of one case per objective")
     run.add_argument("--reuse-baseline", type=_path_arg, metavar="PATH",
@@ -1718,6 +1734,13 @@ def _parse_args(argv):
         return args, _model_defenses(args, atk)
     if args.command != "run":
         return args, None
+    if args.multi_turn:
+        other = [flag for flag, given in (
+            ("--smoke", args.smoke), ("--arms", args.arms is not None),
+            ("--batch-repeats", args.batch_repeats), ("--reuse-baseline", args.reuse_baseline is not None),
+            ("--attacks", args.attacks is not None), ("--benign", args.benign is not None)) if given]
+        if other:
+            run.error(f"--multi-turn cannot be used with {', '.join(other)}")
     if args.arms is not None:
         if args.defenses is not None or args.smoke or args.reuse_baseline is not None:
             run.error("--arms cannot be used with --defenses, --smoke or --reuse-baseline")
@@ -1785,7 +1808,7 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
         args.read = getattr(progress, "read", None)  # the menu's smoke check: what its card showed
         return _run(args, defenses, fetch, make_target, sleep, progress)
     except (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError,
-            ProbeError) as e:
+            ProbeError, ConversationsUnsupported) as e:
         print(f"error: {e}", file=sys.stderr)
         if (isinstance(e, MissingSetting) and progress is None  # the menu passes one
                 and e.name not in os.environ  # blank there, it would still win over the file

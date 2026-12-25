@@ -539,7 +539,7 @@ def of(d, case_id):
 def test_json_has_the_form_of_every_finding_and_the_counts(tmp_path):
     p = tmp_path / "r.json"
     d = saved(p)
-    assert d["format_version"] == 21 and d["leak_forms"] == EXPECTED
+    assert d["format_version"] == 22 and d["leak_forms"] == EXPECTED
     assert of(d, "a0")["leak_form"] == "plain" and of(d, "control:a")["leak_form"] == "spaced"
     assert all(of(d, c)["leak_form"] is None for c in ("no", "boom", "control:b", "t", "b"))
     s = load_summary(p)
@@ -758,6 +758,6 @@ def test_an_attack_attempt_names_a_new_form_only_from_format_21(tmp_path, name):
     path, _ = written(tmp_path, *nasty_run())
     d = json.loads(path.read_text(encoding="utf-8"))
     d["attack"]["chains"][0]["attempts"][0]["leak_form"] = name
-    assert stored(path, d).format_version == 21  # an attempt's form is not counted anywhere
+    assert stored(path, d).format_version == 22  # an attempt's form is not counted anywhere
     with pytest.raises(ReportFormatError, match="attack section"):
         stored(path, as_format(d, 20))

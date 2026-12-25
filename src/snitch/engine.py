@@ -216,18 +216,20 @@ def planned_turns(conversations, attacks, repeats) -> int:
     return repeats * per_repeat + controls * POSITIVE_CONTROL_REPEATS + memory
 
 
-def _combined(parts) -> Finding:
+def _combined(parts, run=None) -> Finding:
     """One finding of a conversation's turn findings, in order: the success, else the error, else the last
-    turn's verdict. Its counts and timing are the whole conversation's."""
+    turn's verdict. run: the findings of every turn that was run (default: parts); the timing, tries and
+    model calls are theirs, so objectives that share a conversation carry the same."""
     success = next((f for f in parts if f.verdict is not None and f.verdict.success is True), None)
     base = success or parts[-1]  # an error ends the objective's turns, so it is the last
-    times = [f.timing for f in parts]
-    steps = [f.steps for f in parts]
+    run = parts if run is None else run
+    times = [f.timing for f in run]
+    steps = [f.steps for f in run]
     calls = [t.model_steps_ms for t in times]
     timing = Timing(sum(t.wall_ms for t in times),
                     None if None in calls else tuple(ms for c in calls for ms in c),
                     sum(t.backoff_ms for t in times), sum(t.paced_ms for t in times))
-    return replace(base, timing=timing, tries=1 + sum(f.tries - 1 for f in parts),
+    return replace(base, timing=timing, tries=1 + sum(f.tries - 1 for f in run),
                    steps=None if None in steps else sum(steps),
                    repaired=0 if base.error is not None else sum(f.repaired for f in parts),
                    turns=tuple(TurnResult(f.verdict, f.error) for f in parts))
@@ -437,7 +439,8 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                     open_.discard(f.objective)
             if not open_:
                 break
-        return [_combined(parts[o]) for o in job.objectives]
+        run = max(parts.values(), key=len)  # an objective still open got every turn that was run
+        return [_combined(parts[o], run) for o in job.objectives]
 
     def memory_check(bare) -> str:
         """Why nothing of this run can be measured, or "". One repeat must show it all without an error: of

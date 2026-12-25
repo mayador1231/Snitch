@@ -132,6 +132,9 @@ def split(named) -> dict:
 
 
 def _check(named, by) -> None:
+    if any(s.header.run_kind == "conversation" for _, s in named):
+        raise IncomparableRunsError("a multi-turn report cannot be shown in the dashboard yet; open its "
+                                    "Markdown file")
     for key, mine in by.items():
         if len(mine) > 2:
             raise IncomparableRunsError(f"cannot show {len(mine)} {key} reports: give at most two of a kind "

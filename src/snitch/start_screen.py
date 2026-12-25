@@ -1331,6 +1331,8 @@ def _mode(s) -> str:
         return "Attacker"
     if s.header.run_kind == "probe":
         return f"Probes ({','.join(s.header.defenses)})" if s.header.defenses else "Probes"
+    if s.header.run_kind == "conversation":
+        return f"Multi-turn ({','.join(s.header.defenses)})" if s.header.defenses else "Multi-turn"
     if not s.header.defenses:
         return "Undefended"
     if set(s.header.defenses) == cli.ALL_DEFENSES:

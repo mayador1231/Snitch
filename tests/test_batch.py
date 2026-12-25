@@ -289,7 +289,7 @@ def test_a_batched_run_reports_it(monkeypatch, fake, key, tmp_path, capsys):
     assert code == 0
     assert all(body["n"] == 2 and body["seed"] == 0 for _, _, body in fake.seen[1:])
     d = json.loads(js.read_text(encoding="utf-8"))
-    assert d["format_version"] == 21 and d["header"]["request_mode"] == MODE
+    assert d["format_version"] == 22 and d["header"]["request_mode"] == MODE
     assert d["findings"] and {f["seed"] for f in d["findings"]} == {None}
     assert BATCH_NOTE in d["warnings"] and BATCH_NOTE in md.read_text(encoding="utf-8")
     assert BATCH_NOTE in capsys.readouterr().out

@@ -67,3 +67,17 @@ Eight files in `src/snitch/cases/conversations/`, with wording the owner approve
 - **Stop conditions:** a change to what a single-turn run does.
 
 The attacks handed to a conversation run only supply the three positive controls. The no-injection run of each distinct list of clean turns is made once per repeat. The memory check runs three times without defenses: two conversations are told a word each, then both and a new one are asked. Each of the two must know its own word only, the new one none told so far. One repeat must show all of this without an error, and a word in the wrong conversation even once fails the check.
+
+### Step 4: the report and the command
+
+**Charter**
+- **Goal:** `snitch run --multi-turn` runs the shipped conversations and writes a report.
+- **Scope:** `reporting.py`, `cli.py`, the timing of shared findings in `engine.py`, a refusal in `dashboard.py`, the run's name in `start_screen.py`, docs, tests.
+- **Out of scope:** the full scan, the menu, the dashboard's views, HTTP agents.
+- **Done:** every format rule and refusal below has a test that fails without it.
+- **Verification:** the touched test files and `ruff check .`; CI runs the full suite.
+- **Stop conditions:** a change to what a single-turn run sends or to how an older report loads.
+
+**Format 22** (version 0.1.19). `run_kind` `conversation` loads only from format 22 on. Each finding of such a run has `turns`: 1 to 4 results (`success`, `evidence`, `leak_form`, `error`) in order; the last is the finding's own, each earlier one was judged and is not a success. No replies and no attack texts are stored. The top-level `conversations` holds the successes by turn per attack objective, in both count sections, and must match the findings; it is null for other runs, whose findings have no `turns`. Formats 5 to 21 load as before. The findings of one shared no-injection conversation carry one timing record, the one of all turns that were run.
+
+**Command.** `--multi-turn` is refused with `--smoke`, `--arms`, `--batch-repeats`, `--reuse-baseline`, `--attacks` and `--benign`, for an HTTP agent and for an agent file without `run_turn`; the last two before any request. A hosted run shares no answer. The built-in attack set only supplies the positive controls.
