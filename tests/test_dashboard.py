@@ -122,8 +122,8 @@ def test_no_better_than_no_injection_is_a_breach_that_says_so():
 
 
 def test_errors_are_shown_beside_counts_and_an_all_error_objective_is_never_held():
-    d = data_of(summary([ok("a", O1, False), err("a", O1), err("b", O2)]))
-    assert obj(d, "injections", "O1")["sides"][0]["count"] == "0 of 1 attempt succeeded, 1 error"
+    d = data_of(summary([*many("a", O1, 0, 4), err("a", O1), err("b", O2)]))
+    assert obj(d, "injections", "O1")["sides"][0]["count"] == "0 of 4 attempts succeeded, 1 error"
     assert words(d, "injections", "O2") == ["NOT MEASURABLE"]
 
 

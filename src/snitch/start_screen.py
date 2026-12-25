@@ -608,8 +608,8 @@ class Board:
         for r in rows:
             if smoke or r.name == "BENIGN":
                 continue
-            if r.status == "Not measurable":
-                self.note(f"{r.name}: {r.successes}/{r.valid} successes. Not measurable: {r.reason}.")
+            if r.status in ("Not measurable", "Too many errors"):
+                self.note(f"{r.name}: {r.successes}/{r.valid} successes. {r.status}: {r.reason}.")
             if r.note:
                 self.note(f"{r.name}: {r.status}; {r.note}.")
         # by name: below the STATUS column's width these words are nowhere else

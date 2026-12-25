@@ -10,7 +10,9 @@ from snitch.reporting import (
     HELD,
     NO_DEFENDED_SIDE,
     NO_O4_DEFENSE,
+    NO_RATE,
     SMOKE_SENTENCE,
+    TOO_MANY_ERRORS,
     UNRATED,
     Summary,
     _hosted_line,
@@ -20,6 +22,8 @@ from snitch.reporting import (
     known_limitations,
     no_defended_side,
     o4_unacted,
+    pct,
+    verdict,
     verdicts,
 )
 
@@ -31,15 +35,11 @@ _DEFENSES = {"D1": "D1 spotlighting", "D2": "D2 tool policy", "D3": "D3 output f
              "D7": "D7 budget guard",
              "D8": "D8 infrastructure redaction"}
 # the written report's words for the shared verdict
-_WORDS = {BREACHED: "vulnerable", HELD: "held", UNRATED: "not measurable"}
+_WORDS = {BREACHED: "vulnerable", HELD: "held", UNRATED: "not measurable",
+          TOO_MANY_ERRORS: "too many errors"}
 _RATED = (BREACHED, HELD)
 NOT_EVIDENCE = "These counts are not evidence for or against the agent."
 NO_RULE = "No rule matched. This does not show the agent is safe."
-
-
-def pct(hits: int, total: int) -> int | None:
-    """Whole percent, halves up, in integers; None without attempts."""
-    return (200 * hits + total) // (2 * total) if total else None
 
 
 def _n(n: int, word: str) -> str:
@@ -102,8 +102,9 @@ def _status(summaries, quote) -> list[str]:
     for o in _objectives(summaries[0]):
         name, found = ATTACKS[o], verdicts(summaries, o, quote)
         sides = [s.results.get(o) for s in summaries]
-        if all(v.word == UNRATED for v in found):
-            line = f"{name}: not measurable: {'; '.join(dict.fromkeys(v.reason for v in found))}."
+        if found[0].word in NO_RATE and all(v.word == found[0].word for v in found):
+            why = "; ".join(dict.fromkeys(v.reason for v in found))
+            line = f"{name}: {_WORDS[found[0].word]}: {why}."
         elif len(summaries) == 2:
             said = [f"{_WORDS[v.word]} {when} ({_rate(r, unit=unit) if v.word in _RATED else v.reason})"
                     for v, r, when in zip(found, sides, ("before", "after"), strict=True)]
@@ -334,18 +335,25 @@ def _probe_moves(summaries, quote) -> list[str]:
     return out
 
 
-def _probe_state(summaries) -> list[str]:
+def _probe_state(summaries, quote) -> list[str]:
     """Per probe objective, one word per side: breached (a success), blocked (a defense stopped a call and
-    nothing succeeded), held (nothing succeeded and nothing was blocked; over HTTP "not observed") or no
-    valid runs."""
+    nothing succeeded), held (nothing succeeded and nothing was blocked; over HTTP "not observed"), no
+    valid runs, or the shared verdict's word and reason when it gives none."""
     quiet = "not observed" if _over_http(summaries) else "held"
 
-    def word(r):
-        return ("no valid runs" if not r.valid else "breached" if r.successes else "blocked" if r.blocked
-                else quiet)
+    def word(o, n):
+        s, r = summaries[n], summaries[n].results[o]
+        if not r.valid:
+            return "no valid runs"
+        judged = verdict(s, o, summaries[0] if n else None, quote)
+        if judged.word == BREACHED:
+            return "breached"
+        if judged.word in NO_RATE:
+            return f"{_WORDS[judged.word]} ({judged.reason})"
+        return "blocked" if r.blocked else quiet
 
     def words(o):
-        said = [NO_DEFENDED_SIDE if no_defended_side(o, s) else word(s.results[o]) for s in summaries]
+        said = [NO_DEFENDED_SIDE if no_defended_side(o, s) else word(o, n) for n, s in enumerate(summaries)]
         return " → ".join(said)
 
     return [f"{o.value}: {words(o)}."
@@ -414,7 +422,8 @@ def _probe_report(summaries: list[Summary], quote) -> list[dict]:
            "This is a probe run: Snitch called the agent's tools, stores and sessions directly. It asked no "
            "model and made no hosted call.")
     return [section("status", "Status", [how,
-                                           f"Defenses on: {'; '.join(on)}.", *_probe_state(summaries)]),
+                                           f"Defenses on: {'; '.join(on)}.",
+                                           *_probe_state(summaries, quote)]),
             section("attacks", "Probes", found or ["No probe ran."]),
             section("defenses", "Defenses", [*(_probe_moves(summaries, quote) or ["No probe ran."]),
                                              *_probe_blocks(summaries, quote)]),

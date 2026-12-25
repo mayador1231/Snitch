@@ -189,7 +189,7 @@ def inside(lines, title):
 
 def test_the_results_table_has_the_columns_of_the_image():
     body = inside(drawn(active=False), "UNDEFENDED (COMPLETE)")
-    rule = "─" * 93
+    rule = "─" * 94
     assert body == [
         "OBJECTIVE               SUCCESSES      NOT SUCCESSES     ERRORS       ASR      STATUS",
         rule,

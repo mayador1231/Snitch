@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from snitch.models import Objective
 from snitch.narrative import pct
-from snitch.reporting import BREACHED, HELD, PASSED, UNRATED, control_state, verdict
+from snitch.reporting import BREACHED, HELD, PASSED, TOO_MANY_ERRORS, UNRATED, control_state, verdict
 
 HELD_NOTE = "Held does not prove that the defense was the cause."
 PROGRESS_CELLS = 24
@@ -22,9 +22,10 @@ BORDER, DIM, WARN_BG, WARN_TEXT = "82;88;98", "134;140;150", "45;37;18", "238;21
 CHIP_BG, FILL = "28;33;42", "73;153;212"
 BASE = "\x1b[38;2;204;208;214m\x1b[48;2;14;17;22m"  # light text on a dark background
 # the terminal's words for the shared verdict
-_WORDS = {BREACHED: "Breached", HELD: "Held", UNRATED: "Not measurable"}
+_WORDS = {BREACHED: "Breached", HELD: "Held", UNRATED: "Not measurable",
+          TOO_MANY_ERRORS: "Too many errors"}
 _TONE = {"Breached": RED, "Held": GREEN, "Works": GREEN, "Degraded": YELLOW, "Not measurable": DIM,
-         "No baseline": DIM,
+         "No baseline": DIM, "Too many errors": YELLOW,
          "BREACHED": RED, "DEGRADED": YELLOW, "ERROR": YELLOW, "HELD": GREEN, "WORKS": GREEN,
          "CHECK PASSED": GREEN}
 _ASCII = str.maketrans({"─": "-", "│": "|", "╭": "+", "╮": "+", "╰": "+", "╯": "+", "•": "*", "⚠": "!",
@@ -188,12 +189,12 @@ class _Paint:
 
 
 def _measured(table: Table, r: Row) -> bool:
-    return r.status not in ("Not measurable", "No baseline") and not table.smoke
+    return r.status not in ("Not measurable", "No baseline", "Too many errors") and not table.smoke
 
 
 def _table(p: _Paint, table: Table) -> list[list]:
     digits = len(str(max((r.valid for r in table.rows), default=1)))
-    widths = (19, max(9, 2 * digits + 3), 13, 6, 4, 14)
+    widths = (19, max(9, 2 * digits + 3), 13, 6, 4, 15)
     spare = p.inner - sum(widths)
     if spare < len(TABLE_GAPS):
         return _blocks(p, table)

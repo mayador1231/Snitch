@@ -84,8 +84,8 @@ def test_a_card_that_cannot_be_measured_is_na_with_the_reason_in_details():
 
 
 def test_errors_stay_in_the_counts_of_a_card():
-    d = data_of(summary([*many("a", O1, 0, 2), err("a", O1)]))
-    assert obj(d, "injections", "O1")["views"]["run"]["counts"] == ["0 of 2 attempts, 1 error"]
+    d = data_of(summary([*many("a", O1, 0, 4), err("a", O1)]))
+    assert obj(d, "injections", "O1")["views"]["run"]["counts"] == ["0 of 4 attempts, 1 error"]
 
 
 def test_a_probe_card_counts_and_never_shows_a_change_figure():
@@ -347,7 +347,7 @@ def test_a_smoke_run_gives_the_ordinary_tasks_no_status():
 def test_probe_defenses_say_errors_and_an_unmeasured_objective():
     before = probe([run_of(O4, "path", True), run_of(O5, "poison", True)])
     after = probe([run_of(O4, "path", blocked="D4"), run_of(O4, "url", error="x"),
-                   run_of(O5, "poison", error="x")], ("D4",))
+                   run_of(O5, "poison", error="x"), *[run_of(O4, f"q{i}") for i in range(3)]], ("D4",))
     d = data_of(before, after)["defenses"]
     by = {c["id"]: c for c in d["cards"]}
     assert by["D4"]["views"]["compare"]["runs"] == "Successful runs: 1 → 0, 1 error"

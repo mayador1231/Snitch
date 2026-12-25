@@ -82,10 +82,10 @@ A smoke check uses the same screen (`SMOKE CHECK`) and shows no percent and no s
 - Table numbers come from the run's Summary, the same object the report is written from.
 - N counts every attempt, positive controls included, as on the confirmation card. The table counts exclude
   controls.
-- STATUS: `Breached` (any success), `Held`, `Not measurable`, `No baseline`. BENIGN: `Works` / `Degraded`.
+- STATUS: `Breached` (any success), `Held`, `Not measurable`, `Too many errors`, `No baseline`. BENIGN: `Works` / `Degraded`.
 - The word is the shared verdict's (`docs/spec/task-36.md`, "Status words"). Any success is `Breached`,
   whatever the baseline or control says.
-- `Not measurable` (never `0%`): the verdict's reason is in the notes.
+- `Not measurable` and `Too many errors` (ASR `-`, never `0%`): the verdict's reason is in the notes.
 - A defended run on its own has no baseline: with no success it is `Held` only if its positive control
   passed, otherwise `No baseline`: real counts, ASR `-`, and a note that no baseline was run.
 - Where `Held` is shown, the notes say: `Held does not prove that the defense was the cause.`
