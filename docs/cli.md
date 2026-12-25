@@ -39,7 +39,8 @@ snitch scan full --when both --env-file .env        # also the adaptive attacker
 - Everything is checked before the first request; with an Ollama attacker that includes its refusal of an over-long prompt, asked before any part runs. If anything goes to a hosted provider, or the Ollama attacker is not confirmed to run on this machine, one summary is shown and you type `yes` once; outside a terminal the scan is refused.
 - A provider that refuses a request field: `SNITCH_API_EXTRA` (target) and `SNITCH_ATTACKER_API_EXTRA` (hosted attacker), see [providers.md](providers.md).
 - With a hosted target, `both` injections are one `run --arms none D1,D2,D3`: the two reports are paired, not independent. `SNITCH_BATCH_REPEATS` applies to the injections only; multi-turn runs unbatched.
-- At the end one dashboard is written from the reports and opened, and the `snitch view` line that opens it again is printed. It holds the multi-turn reports with the others. The dashboard and `compare` decide what may be compared, by their usual rules.
+- At the end one dashboard is written from the reports and opened, and the `snitch view` line that opens it again is printed. It holds the multi-turn reports with the others.
+- The scan also writes a small `.scan` file beside its reports, listing them. The menu's "Latest run" reads it and opens the same reports as the scan's own dashboard, never adding another run's. Reports without one (from `run`, `attack` or `probe`, or older) are picked by their newest files, as before. The dashboard and `compare` decide what may be compared, by their usual rules.
 - If a part fails, is stopped, reaches its request limit, or the agent file or cases change, later parts do not start, finished reports stay, and the exit code is not 0. A changed agent file also means no dashboard.
 
 ## snitch attack

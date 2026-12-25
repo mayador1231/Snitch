@@ -118,6 +118,8 @@ The attacks handed to a conversation run only supply the three positive controls
 
 **Dashboard.** The scan's dashboard holds the multi-turn reports with the other parts' reports (step 7).
 
+**Latest run.** A scan records its reports and its dashboard's selection in a `.scan` file beside them. "Latest run" on a recorded report opens that selection (a deleted one is named, the rest shown). Unrecorded reports are picked as before and are never paired with a recorded one.
+
 ### Step 7: the dashboard
 
 **Charter**

@@ -1606,6 +1606,25 @@ def _confirm_scan(args, settings: Settings, attacker: Settings | None, parts: li
                       "in a terminal")
 
 
+def _record_scan(out: Path, written, shown) -> None:
+    """Which reports one scan wrote and which its dashboard holds, for the start screen's "Latest run"."""
+    record = {"reports": [p.name for p in written], "dashboard": [p.name for p in shown]}
+    with suppress(CliError):  # without it "Latest run" picks by the newest files, the scan is unharmed
+        _write_new(out / f"snitch-{time.strftime('%Y%m%d-%H%M%S')}.scan", json.dumps(record), "scan record")
+
+
+def scan_record(report: Path) -> list[Path] | None:
+    """The files held by the dashboard of the scan that wrote this report; None: no record names it."""
+    for record in report.parent.glob("*.scan"):
+        try:
+            data = json.loads(record.read_text(encoding="utf-8"))
+            if report.name in data["reports"]:  # names only: never a file outside the folder
+                return [report.parent / Path(n).name for n in data["dashboard"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
 def _scan_dashboard(args, done: dict, say, stopped: bool, ui) -> int:
     """One dashboard of the finished reports, probes, injections, multi-turn, adaptive, each before then
     after."""
@@ -1624,6 +1643,7 @@ def _scan_dashboard(args, done: dict, say, stopped: bool, ui) -> int:
     if not paths:
         say("No report, so no dashboard.")
         return 1
+    _record_scan(Path(args.out), done.values(), paths)
     out = Path(args.out) / f"snitch-view-{time.strftime('%Y%m%d-%H%M%S')}.html"
     quiet = ["--no-open"] if args.no_open or stopped else []
     sub, _ = _parse_args(["view", *map(str, paths), "--out", str(out), *quiet])

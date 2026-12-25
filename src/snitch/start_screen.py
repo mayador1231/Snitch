@@ -2482,8 +2482,9 @@ class _Screen:
             at, self.notice = picked, "A smoke check cannot be compared."
 
     def _latest(self, keys) -> None:
-        """The newest run of this session, else of the reports folder: an undefended and a defended one
-        that `compare` accepts are shown together."""
+        """The newest run of this session, else of the reports folder. A scan's report opens what that
+        scan's dashboard held; else an undefended and a defended run that `compare` accepts are shown
+        together."""
         mine = [p for p in reversed(self.session.reports) if p.is_file()]
         found = []
         for path in mine or _report_files()[:20]:
@@ -2498,6 +2499,14 @@ class _Screen:
             return
         if not mine:
             self._say("No run in this session: showing the newest from the reports folder.")
+        if scanned := cli.scan_record(found[0][0]):
+            if gone := [p.name for p in scanned if not p.is_file()]:
+                self._say(f"Missing from this scan: {', '.join(gone)}", keys)
+            if kept := [p for p in scanned if p.is_file()]:
+                self._command("view", kept, keys)
+                return
+        if len(found) == 2 and cli.scan_record(found[1][0]) is not None:
+            found = found[:1]  # never a report of its own beside one of a scan's
         full = len(found) == 2 and len({s.header.run_kind for _, s in found}) == 1 and (
             found[0][1].header.run_kind in ("full", "probe"))
         if not full or bool(found[0][1].header.defenses) == bool(found[1][1].header.defenses):

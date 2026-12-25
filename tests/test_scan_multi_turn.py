@@ -21,7 +21,7 @@ from tests.test_multi_turn_run import AGENT as TALKING
 from tests.test_multi_turn_run import chat
 from tests.test_s9_hosted import clean_env, env_for, fake, key  # noqa: F401
 from tests.test_scan import PROBE_PART, menu, no_browser, provider, scan, terminal, views, written  # noqa: F401
-from tests.test_start_screen import drive
+from tests.test_start_screen import YES, drive
 
 NOTE = "Multi-turn: not run, this agent does not support conversations (see docs/cli.md)"
 HTTP_NOTE = NOTE.replace("cli.md", "http-agent.md")
@@ -458,3 +458,80 @@ def test_the_card_takes_only_the_integer_1_as_the_contract(monkeypatch, tmp_path
                                                               f"CONVERSATION_CONTRACT = {value}")))
     r = drive(capsys, "1", "1", "1", "3", "q")
     assert ("conversations of 2 to 4 turns" in r.out) is held and (NOTE in r.out) is not held
+
+
+# ---- "Latest run" opens what the scan's own dashboard held ----
+LATEST = ("4", "1", "1", "q")
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """The file names of each dashboard, in the order given."""
+    seen, real = [], cli._view
+
+    def view(args):
+        seen.append([Path(p).name for p in (args.before, args.after, *args.more) if p])
+        return real(args)
+    monkeypatch.setattr(cli, "_view", view)
+    return seen
+
+
+def latest(capsys, opened):
+    """What "Latest run" opens in a new session."""
+    del opened[1:]
+    r = drive(capsys, *LATEST)
+    assert "No run in this session" in r.out
+    return opened[1:]
+
+
+def kinds(names):
+    return [load_summary(Path("reports") / n).header.run_kind for n in names]
+
+
+@pytest.mark.parametrize("when", ["before", "after", "both"])
+def test_latest_after_an_injection_scan_has_injections_and_multi_turn(monkeypatch, tmp_path, capsys, opened,
+                                                                      when):
+    local(monkeypatch, talking_file(tmp_path))
+    assert local_scan("injection", "--when", when) == 0
+    n = 2 if when == "both" else 1
+    assert kinds(opened[0]) == ["full"] * n + ["conversation"] * n
+    assert latest(capsys, opened) == opened[:1]
+
+
+@pytest.mark.parametrize("when,choice", [("before", "1"), ("after", "2"), ("both", "3")])
+@pytest.mark.parametrize("kind", ["1", "2"])  # injection, full
+def test_latest_in_the_session_that_ran_the_scan(monkeypatch, fake, key, tmp_path, capsys, opened, when,
+                                                 choice, kind):
+    monkeypatch.setattr("tests.test_scan.AGENT", AGENT + RUN_TURN)
+    r = menu(capsys, monkeypatch, fake, key, tmp_path, "1", kind, choice, YES, "4", "1", "1", "q")
+    assert "No run in this session" not in r.out and len(opened) == 2
+    assert "conversation" in kinds(opened[0]) and opened[1] == opened[0]
+
+
+def test_latest_never_adds_an_earlier_scans_reports(monkeypatch, tmp_path, capsys, opened):
+    local(monkeypatch, talking_file(tmp_path))
+    assert local_scan("injection", "--when", "before") == 0
+    opened.clear()
+    assert local_scan("injection", "--when", "after") == 0
+    assert kinds(opened[0]) == ["full", "conversation"] and latest(capsys, opened) == opened[:1]
+
+
+def test_latest_after_a_plain_run_shows_it_alone_not_with_a_scans_report(monkeypatch, tmp_path, capsys,
+                                                                        opened):
+    local(monkeypatch, TINY)
+    assert local_scan("injection", "--when", "before", targets=Targets()) == 0
+    assert cli.main(["run", "--mode", "defended", "--out", "reports"], fetch=GOOD_FETCH,
+                    make_target=Targets(), sleep=lambda s: None) == 0
+    opened[:] = [[]]
+    (only,) = latest(capsys, opened)[0]
+    assert load_summary(Path("reports") / only).header.defenses == DEFENDED
+
+
+def test_latest_says_which_of_the_scans_reports_are_gone(monkeypatch, tmp_path, capsys, opened):
+    local(monkeypatch, talking_file(tmp_path))
+    assert local_scan("injection", "--when", "before") == 0
+    regular, talked = opened[0]
+    (Path("reports") / regular).unlink()
+    del opened[1:]
+    r = drive(capsys, *LATEST)
+    assert opened[1:] == [[talked]] and f"Missing from this scan: {regular}" in r.out

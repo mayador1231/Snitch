@@ -314,8 +314,13 @@ def test_reports_that_do_not_match_are_shown_alone_with_the_reason(tmp_path, cap
     def reseed():  # the file changes between the two runs
         dotenv(tmp_path, SNITCH_SEED="5")
         return "1"
+
+    def older():  # reports from before scans kept a record
+        for record in (tmp_path / "reports").glob("*.scan"):
+            record.unlink()
+        return "4"
     dotenv(tmp_path, SNITCH_SEED="0")
-    r = drive(capsys, *UNDEFENDED, YES, reseed, "1", "2", YES, "4", "1", "1", "q")
+    r = drive(capsys, *UNDEFENDED, YES, reseed, "1", "2", YES, older, "1", "1", "q")
     assert len(views(tmp_path)) == 4
     assert re.search(r"No comparison: .*seed.*\. Showing each report on its own\.", r.out)
 
