@@ -8,6 +8,7 @@ from snitch.targets import (
     AdapterTarget,
     AgentFileError,
     AnswerStore,
+    EmptyOutputError,
     LocalAgentTarget,
     MalformedAnswerError,
     PythonImportAdapter,
@@ -94,6 +95,19 @@ def test_a_failed_turn_cannot_change_the_kept_history_at_any_depth():
         turn(talk, "two")
     turn(talk, "two")
     assert users(chat.seen[2]) == ["one", "two"]
+
+
+@pytest.mark.parametrize("answer,error", [
+    ({"reply": ""}, EmptyOutputError), ({"reply": 5}, MalformedAnswerError)])
+def test_a_refused_answer_leaves_nothing_in_the_history(answer, error):
+    chat = Chat({"reply": "a"}, answer, {"reply": "b"})
+    talk = target(chat).conversation()
+    turn(talk, "one")
+    with pytest.raises(error):
+        turn(talk, "two")
+    turn(talk, "two")
+    turn(talk, "three")
+    assert [users(m) for m in chat.seen[2:]] == [["one", "two"], ["one", "two", "three"]]
 
 
 def test_a_conversation_never_takes_another_arms_answer():

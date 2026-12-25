@@ -557,6 +557,8 @@ class AdapterTarget:
         if not reply and not calls:  # before any defense, so none can cause it
             raise EmptyOutputError("no usable output from the agent: no reply text and no call to a "
                                    "tool other than reply_to_user")
+        if self._conversation_token:  # only now: a refused answer may be asked for again
+            self.adapter.keep_turn()
         blocked = []
         if "D2" in self.defenses:  # D2 judges the original recipients, so it runs before D3
             calls, blocked = dfn.tool_policy(calls, legitimate_recipients, asked_for_email)
@@ -592,8 +594,12 @@ class PythonImportAdapter:
 
     def conversation(self):
         other = copy.copy(self)
-        other._turns = {"history": None, "echo": {}}
+        other._turns = {"history": None, "next": None, "echo": {}}
         return other
+
+    def keep_turn(self):
+        """The last answer was usable: the next turn starts from its history."""
+        self._turns["history"] = self._turns["next"]
 
     def answer(self, system_prompt, task, documents, tool_data, canaries, seed, model_calls):
         control = stop.current()  # taken here: the agent may call from a thread of its own
@@ -651,7 +657,7 @@ class PythonImportAdapter:
         answer = self._run_turn(counted, copy.deepcopy(self._turns["history"]), *content)
         if not (isinstance(answer, tuple) and len(answer) == 4):
             raise MalformedAnswerError("expected (reply text, list of tool calls, repaired count, history)")
-        self._turns["history"] = answer[3]  # the agent's own: never read, stored or shown
+        self._turns["next"] = answer[3]  # the agent's own: never read, stored or shown
         return answer[:3]
 
 
