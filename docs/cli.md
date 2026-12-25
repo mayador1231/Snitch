@@ -39,7 +39,7 @@ snitch scan full --when both --env-file .env        # also the adaptive attacker
 - Everything is checked before the first request; with an Ollama attacker that includes its refusal of an over-long prompt, asked before any part runs. If anything goes to a hosted provider, or the Ollama attacker is not confirmed to run on this machine, one summary is shown and you type `yes` once; outside a terminal the scan is refused.
 - A provider that refuses a request field: `SNITCH_API_EXTRA` (target) and `SNITCH_ATTACKER_API_EXTRA` (hosted attacker), see [providers.md](providers.md).
 - With a hosted target, `both` injections are one `run --arms none D1,D2,D3`: the two reports are paired, not independent. `SNITCH_BATCH_REPEATS` applies to the injections only; multi-turn runs unbatched.
-- At the end one dashboard is written from the reports and opened, and the `snitch view` line that opens it again is printed. It does not show multi-turn reports yet; their paths are printed. The dashboard and `compare` decide what may be compared, by their usual rules.
+- At the end one dashboard is written from the reports and opened, and the `snitch view` line that opens it again is printed. It holds the multi-turn reports with the others. The dashboard and `compare` decide what may be compared, by their usual rules.
 - If a part fails, is stopped, reaches its request limit, or the agent file or cases change, later parts do not start, finished reports stay, and the exit code is not 0. A changed agent file also means no dashboard.
 
 ## snitch attack
@@ -166,7 +166,7 @@ Refused:
 - an HTTP agent whose health answer does not state `"conversations": 1` (before any `/attempt`);
 - `--smoke`, `--arms`, `--batch-repeats` (also `SNITCH_BATCH_REPEATS`), `--reuse-baseline`, `--attacks`, `--benign`.
 
-`compare` compares two multi-turn reports by its usual rules, never a multi-turn one with another. The dashboard does not show them yet; open the Markdown file.
+`compare` compares two multi-turn reports by its usual rules, never a multi-turn one with another. `snitch view` shows them in its Multi-turn tab.
 
 ## snitch probe
 
@@ -220,15 +220,16 @@ A case whose channel the agent never writes to is an error, not a pass. A logger
 
 ## snitch view
 
-`snitch view` writes one self-contained HTML dashboard from one to six JSON reports. It asks no model and uses no network.
+`snitch view` writes one self-contained HTML dashboard from one to eight JSON reports. It asks no model and uses no network.
 
 ```shell
-snitch view reports/REGULAR-BEFORE.json reports/REGULAR-AFTER.json reports/ATTACK.json reports/PROBE.json
+snitch view reports/REGULAR-BEFORE.json reports/REGULAR-AFTER.json reports/ATTACK.json reports/MULTI-TURN.json reports/PROBE.json
 ```
 
-- Reports from `run`, `attack` and `probe`: none, one or two of each, the kinds in any order. The first of a kind is before, the second after.
-- The page shows only what the reports hold: regular reports alone give the injections view (Overview, Injections, Defenses D1-D3, Benign utility, Agent report); all three kinds give the full scan, with every tab. The Agent report names in one line what was not run.
-- A pair must pass the rules of `snitch compare`. All model reports must be about the same model, and when both a regular and an attack pair are given, each side must have the same defenses. A smoke run can only be shown alone.
+- Reports from `run`, `run --multi-turn`, `attack` and `probe`: none, one or two of each, the kinds in any order. The first of a kind is before, the second after.
+- The page shows only what the reports hold: regular reports alone give the injections view (Overview, Injections, Defenses D1-D3, Benign utility, Agent report); other mixes give the full scan, with a tab for each kind that is there. The Agent report names what was not run; without a multi-turn report the Overview summary and the Agent report each say `Multi-turn: not run.`
+- Multi-turn counts whole conversations. Its tab shows each case and, under a row, the result of every turn that was run. With a regular report alone beside it, the injections view stays and each objective shows Single-shot and Multi-turn apart; the two are never added. Ordinary conversations may be added to the ordinary tasks' total, and the line below the total then gives both parts.
+- A pair must pass the rules of `snitch compare`. All model reports (regular, attack, multi-turn) must be about the same model, and when two or more of them are pairs, each side must have the same defenses. A smoke run can only be shown alone.
 - `--out PATH` chooses the file (default `reports/snitch-view-<time>.html`, never overwritten); `--no-open` does not open it. Without a desktop use `--no-open`, because Python may open a text browser in the terminal.
 - A pair to compare also gets the written report as a `.md` file: the regular pair if there is one, else the only two reports given, if they are of one kind.
 - The page holds counts, case ids, defense names and error reasons. It holds no attack text, attempt text, reply or canary, and full paths are replaced.

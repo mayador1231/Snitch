@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from snitch import cli, dashboard, start_screen
+from snitch import cli, start_screen
 from snitch.detectors import default_detectors
 from snitch.engine import run_engine
 from snitch.models import ModelTimes, Response
@@ -324,12 +324,6 @@ def test_the_two_limitations_come_after_the_providers_own():
         mine = known_limitations(provider, "python-import", "conversation", "example.com")
         assert mine[:-2] == usual
         assert mine[-2].startswith(SPLIT) and mine[-1].startswith(FIXED)
-
-
-def test_the_dashboard_refuses_a_multi_turn_report(tmp_path):
-    path, _ = written(tmp_path)
-    with pytest.raises(IncomparableRunsError, match="open its Markdown file"):
-        dashboard.build_data([("r.json", load_summary(path))])
 
 
 def test_a_success_in_turn_one_is_not_called_a_run_that_read_nothing(tmp_path):

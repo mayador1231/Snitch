@@ -324,11 +324,14 @@ def test_every_combination_of_reports_shows_only_what_ran(tmp_path, shape):
     assert bool(d["defenses"]["probe_note"]) is bool(agent)
     missing = [HEADINGS[k] for k in HEADINGS if not count[k]] + ([] if benign else ["benign utility"])
     lines = [f"Not run: {', '.join(missing)}. Not run does not mean held."] if missing else []
+    lines.append("Multi-turn: not run.")
     assert [x for x in d["report"]["bottom"] if "not run" in x.lower()] == lines
     assert len(d["report"]["bottom"]) == len(ran) + len(lines)
     shown = text_of({**d, "side_reports": {}}).lower()  # the side views repeat the report's one line
-    assert shown.count("not run:") == len(lines)
-    assert shown.count("not run") == 2 * len(lines)  # the one line says it twice
+    assert shown.count("not run:") == len(lines) - 1  # multi-turn's own line has no colon there
+    # the other methods' line says it twice; multi-turn's stands once in the report and in each summary
+    summaries = sum(len(v[kind]) and 1 for v in d["summary"].values() for kind in ("all", "attack"))
+    assert shown.count("not run") == 2 * (len(lines) - 1) + 1 + summaries
     assert bool(d["views"]) is (2 in shape)
     assert dashboard.render_html(d).count('<script') == 2
 
@@ -336,8 +339,9 @@ def test_every_combination_of_reports_shows_only_what_ran(tmp_path, shape):
 def test_ordinary_tasks_that_are_not_in_the_reports_get_no_tab_and_are_named():
     d = data_of(summary(many("a", O1, 1, 2)))
     assert "benign" not in d["tabs"] and d["report"]["ordinary"] == ""
-    assert d["report"]["bottom"][-1] == (
-        "Not run: Adaptive attacker (O1-O3), Probes (O4-O8), benign utility. Not run does not mean held.")
+    assert d["report"]["bottom"][-2:] == [
+        "Not run: Adaptive attacker (O1-O3), Probes (O4-O8), benign utility. Not run does not mean held.",
+        "Multi-turn: not run."]
 
 
 def test_a_method_without_any_rate_still_counts_as_run():
@@ -652,10 +656,11 @@ def test_the_bottom_line_is_one_sentence_per_method_without_numbers(tmp_path):
     assert bottom == ["Injections: O1 breached before and after; O3 breached before, held after; "
                       "O2 could not be measured.",
                       "Not run: Adaptive attacker (O1-O3), Probes (O4-O8), benign utility. "
-                      "Not run does not mean held."]
+                      "Not run does not mean held.", "Multi-turn: not run."]
     atk = rich(tmp_path, "a", wins={("o1", 0): 1})[1]
     every = data_of(summary(), atk, probes_pair()[1])["report"]["bottom"]
-    assert [x.split(",")[0].split(":")[0] for x in every] == ["Injections", "Adaptive", "Probes"]
+    assert [x.split(",")[0].split(":")[0] for x in every] == [
+        "Injections", "Adaptive", "Probes", "Multi-turn"]
     assert not re.search(r"\d\s*(%| of )", " ".join(bottom + every)) and "one run" in every[0]
 
 

@@ -116,5 +116,21 @@ The attacks handed to a conversation run only supply the three positive controls
 
 **Estimates.** Conversations (no-injection ones included) and the most requests with nothing retried: hosted, the turns, positive controls and memory check times the agent's step limit, plus the preflight; HTTP, the same attempts plus one health request.
 
-**Dashboard.** Multi-turn reports are left out of the page until it can show them; their paths are printed.
+**Dashboard.** The scan's dashboard holds the multi-turn reports with the other parts' reports (step 7).
+
+### Step 7: the dashboard
+
+**Charter**
+- **Goal:** `snitch view` shows conversation reports.
+- **Scope:** `dashboard.py`, `dashboard.html`, the unit's name in `narrative.py`, the report limit in `cli.py`, docs, tests.
+- **Out of scope:** the full scan, the menu, a new design.
+- **Done:** every rule below has a test that fails without it.
+- **Verification:** the touched test files and `ruff check src tests`; screenshots of synthetic pages; CI runs the full suite.
+- **Stop conditions:** a change to what a page without a conversation report shows, beyond the not-run line.
+
+**Method.** A conversation report is the method `multi-turn`, between adaptive and probes; its unit is "conversation". `view` takes up to eight reports, two of each kind. The regular, adaptive and multi-turn reports must be about one model, and their pairs must agree on each side's defenses. Without a conversation report there is no tab, card, chart or row for it; the Overview summary and the Agent report each say `Multi-turn: not run.`
+
+**Views.** The injections-only page keeps its layout when the only other method is multi-turn: each objective's card has Single-shot above Multi-turn, and their numbers are never added. The Multi-turn tab has one card per objective and one row per case, with x of N, the trigger turns and a word per side; a row opens to each run's turn results. No evidence, message or reply is on the page.
+
+**Ordinary tasks.** Conversations have their own table and type. A total may add both kinds only with a line beneath that splits it. An earlier turn that was not judged reads "not judged". A kind without a report on a side reads "no after report" there.
 

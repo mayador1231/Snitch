@@ -1181,9 +1181,9 @@ def _write_new(first: Path, text: str, what: str) -> Path:
 def _view(args) -> int:
     from snitch import dashboard  # here, so a plain run never loads it
     paths = [args.before, *([args.after] if args.after is not None else []), *args.more]
-    if len(paths) > 6:
-        raise CliError("snitch view takes at most six reports: two of each kind")
-    which = ["before", "after", "third", "fourth", "fifth", "sixth"]
+    if len(paths) > 8:
+        raise CliError("snitch view takes at most eight reports: two of each kind")
+    which = ["before", "after", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
     named = [(path, _load_report(which[n], path)) for n, path in enumerate(paths)]
     page = dashboard.render_html(dashboard.build_data(named))  # a refusal or error leaves no file
     # one Markdown file for a pair to compare: of regular reports, else of the only two given
@@ -1607,14 +1607,11 @@ def _confirm_scan(args, settings: Settings, attacker: Settings | None, parts: li
 
 
 def _scan_dashboard(args, done: dict, say, stopped: bool, ui) -> int:
-    """One dashboard of the finished reports, probes, injections, adaptive, each before then after."""
+    """One dashboard of the finished reports, probes, injections, multi-turn, adaptive, each before then
+    after."""
     paths, left = [], []
-    shown = ("probes", "injections", "adaptive")  # the page cannot show multi-turn runs yet
+    shown = ("probes", "injections", "multi-turn", "adaptive")
     sides = sum(name in shown for name, _ in done)
-    later = [done[name, which] for name, which in sorted(done, reverse=True) if name not in shown]
-    if later:
-        say("Left out of the dashboard, which cannot show multi-turn runs yet: "
-            f"{', '.join(map(str, later))}")
     for name in shown:
         for which in ("undefended", "defended"):
             if (name, which) not in done:
@@ -1769,11 +1766,11 @@ def _parser():
     cmp_ = sub.add_parser("compare", allow_abbrev=False, help="compare two JSON reports")
     cmp_.add_argument("before")
     cmp_.add_argument("after")
-    view = sub.add_parser("view", allow_abbrev=False, help="write an HTML dashboard of one to six reports")
-    view.add_argument("before", help="a JSON report from run, attack or probe")
+    view = sub.add_parser("view", allow_abbrev=False, help="write an HTML dashboard of one to eight reports")
+    view.add_argument("before", help="a JSON report from run (also --multi-turn), attack or probe")
     view.add_argument("after", nargs="?", help="a second JSON report")
     view.add_argument("more", nargs="*", metavar="more",
-                      help="up to four more. At most two of each kind; kinds in any order, and the first "
+                      help="up to six more. At most two of each kind; kinds in any order, and the first "
                            "of a kind is before, the second after")
     view.add_argument("--out", type=_path_arg, metavar="PATH",
                       help="the HTML file to write (default: ./reports/snitch-view-<time>.html)")

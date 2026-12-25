@@ -523,6 +523,64 @@ body[data-tab="report"] .pillrow { display: none; }
 .filtered .big { overflow: hidden; text-overflow: ellipsis; }
 .one #benign .bytask td .said .boxes { max-width: none; }
 
+/* ---- multi-turn: its opening rows, and the block under Single-shot on an injections page ---- */
+.cases { list-style: none; padding: 0; margin: 0.5rem 0 0; }
+.cases li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 0.8rem; padding: 0.25rem 0;
+  border-top: 1px solid var(--line); font-size: max(11px, 0.92rem); overflow-wrap: anywhere; }
+#multi-turn > .tablepanel { flex: 1 0 auto; }
+td summary { cursor: pointer; }
+tr.turns td { color: var(--muted); font-size: max(11px, 0.88rem); padding: 0.4rem 1.8rem; overflow-wrap: anywhere; }
+.kind { display: flex; flex-direction: column; align-items: flex-start; gap: 0.12rem; align-self: stretch; }
+.kind.next { border-top: 1px solid var(--line); padding-top: 0.55rem; margin-top: 0.35rem; }
+.mtrow { display: grid; grid-template-columns: 5.2rem minmax(0, 1fr) 11.5rem; gap: 0.7rem; align-items: center;
+  margin-top: 0.15rem; }
+/* a name that wraps keeps the same room in every column, so that it never reaches the zero line */
+.mt #overview .charts .x { height: 2.6em; line-height: 1.3; }
+.mt.one #overview { gap: 0.8rem; padding-top: 0.6rem; }
+.mt.one #overview > .summary { padding: 0.8rem 1.2rem; min-height: 0; flex: none; }
+.mt.one #overview .kpis > .card { padding: 0.8rem 1.2rem; min-height: 0; }
+.mt.one #overview .kpis .big { margin: 0; font-size: 1.45rem; line-height: 1.3; }
+.mt.one #overview .kind { gap: 0; }
+.mt.one #overview .duo > .card { padding: 0.8rem 1.2rem; }
+.mt.one #overview .outcomes { gap: 0.3rem; }
+.mt.one #overview .outcome { margin: 0; gap: 0; }
+.mt.pair #overview .kpis > .card { min-height: 0; }
+.mt .lines p, .mt #overview .kpis .big { white-space: normal; }
+.mt:not(.lean) #benign > .tasks, .mt #benign > .runs, .mt.one #benign > .perf,
+.mt #benign > .bytask { flex: none !important; }
+.mt #benign .tablebox { flex: none; }
+.lean .bytask .talktable th { width: 25%; }
+
+/* ---- the Overview of a full scan: a compact top, so that the table has the room; the screen scrolls ---- */
+body:not(.lean) #overview { gap: 0.4rem; }
+body:not(.lean) #overview .summary { padding-top: 0.45rem; padding-bottom: 0.45rem; line-height: 1.35; }
+body:not(.lean) #overview .kpis .card { padding-top: 0.35rem; padding-bottom: 0.35rem; }
+body:not(.lean) #overview .kpis h3, body:not(.lean) #overview .kpis .subtitle { line-height: 1.2; }
+body:not(.lean) #overview .kpis .big { line-height: 1.25; }
+body:not(.lean) #overview .kpis ul { flex: none; justify-content: flex-start; margin-top: 0.1rem; gap: 0.15rem; }
+/* a name wraps beside its badges, which never drop under it */
+body:not(.lean) #overview .kpis .row > span:first-child { flex: 1; white-space: normal; }
+body:not(.lean) #overview .kpis .row .badges { flex: none; }
+body:not(.lean) #overview .kpis > .card > .badges { margin: 0.2rem 0; }
+body:not(.lean) #compare { flex: 0 0 13.3rem; min-height: 0; gap: 0.15rem; padding-top: 0.5rem; padding-bottom: 0.5rem; }
+body:not(.lean) #compare .charts > .card { padding-top: 0.3rem; padding-bottom: 0.3rem; }
+body:not(.lean) #compare .bells { margin-top: 0; }
+body:not(.lean) #compare .bar:only-child, .bar.alone { left: 34.5%; }
+.bar.alone { background: var(--fill); }
+body:not(.lean) #compare .line { line-height: 1.2; }
+body:not(.lean) #compare .legend i { border: 0; border-radius: 2px; }
+body:not(.lean) #compare .legend i:not(.after) { background: repeating-linear-gradient(135deg, #a4a4a4 0 2px, #7a7a7a 2px 4px); }
+body:not(.lean) #compare .legend i.after { background: #4c4c4e; }
+/* the attack charts' Before is solid; the probe chart's stays hatched, so the legend has a swatch for each */
+body:not(.lean) #compare .rates .bar.before, body:not(.lean) #compare .legend i.solid { background: #707072; }
+body:not(.lean) #overview > .tablebox { flex: none; min-height: 0; }
+body:not(.lean) #overview th, body:not(.lean) #overview td { padding-top: 0.1rem; padding-bottom: 0.1rem; }
+@media (min-width: 901px) and (min-height: 601px) {
+  body:not(.lean) #overview .kpis > .card:not(:only-child) { min-height: 14.4rem; }
+}
+/* wide enough for every name on one line */
+@media (min-width: 1500px) { .mt:not(.lean) #overview .charts .x { height: 1.3em; } }
+
 noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--bright); border-radius: 11px; }
 
 /* a narrow or low window is an ordinary scrolling page */
@@ -541,6 +599,7 @@ noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--bright)
   .kpis, .charts, .cards, .grid { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr) !important;
     grid-template-rows: none; }
   .bells, .flat .rows { flex: none; height: 12rem; }
+  .mtrow { grid-template-columns: minmax(0, 1fr); }
   .duo, .rowby { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; flex: none !important; }
   .rowby .thin { grid-column: 1; }
   .result, .hit, .effect, .taskrow, .taskline { grid-template-columns: minmax(0, 1fr); padding: 0.4rem 0; }
@@ -569,6 +628,7 @@ noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--bright)
     <a href="#overview" aria-label="Overview"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span class="label">Overview<small id="nav-overview-sub"></small></span><span class="active-tag">ACTIVE</span></a>
     <a href="#injections" aria-label="Injections"><svg viewBox="0 0 24 24"><path d="M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3"/></svg><span class="label">Injections<small>(O1–O3)</small></span><span class="active-tag">ACTIVE</span></a>
     <a href="#adaptive" aria-label="Adaptive"><svg viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg><span class="label">Adaptive<small>(O1–O3)</small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#multi-turn" aria-label="Multi-turn"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H10l-4 4v-4H4z"/></svg><span class="label">Multi-turn<small>(O1–O3)</small></span><span class="active-tag">ACTIVE</span></a>
     <a href="#probes" aria-label="Probes"><svg viewBox="0 0 24 24"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5"/></svg><span class="label">Probes<small>(O4–O8)</small></span><span class="active-tag">ACTIVE</span></a>
     <a href="#defenses" aria-label="Defenses"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.500 8-8 10-4.500-2-8-5-8-10V6z"/></svg><span class="label">Defenses</span><span class="active-tag">ACTIVE</span></a>
     <a href="#benign" aria-label="Benign utility"><svg viewBox="0 0 24 24"><path d="M14 7a4 4 0 015-4l-2.500 2.500 2 2L21 5a4 4 0 01-5 5l-9 10-3-3 10-9z"/></svg><span class="label">Benign Utility</span><span class="active-tag">ACTIVE</span></a>
@@ -596,6 +656,7 @@ noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--bright)
 <section class="screen" id="overview"></section>
 <section class="screen method" id="injections"></section>
 <section class="screen method" id="adaptive"></section>
+<section class="screen method" id="multi-turn"></section>
 <section class="screen method" id="probes"></section>
 <section class="screen" id="defenses"></section>
 <section class="screen" id="benign"></section>
@@ -607,10 +668,13 @@ noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--bright)
 const D = JSON.parse(document.getElementById("data").textContent);
 const $ = (id) => document.getElementById(id);
 const two = D.views.length > 0;
-/* an injections-only page has its own layout; a full scan never gets these classes */
-const lean = D.methods.length === 1 && D.methods[0].key === "injections";
+const talk = D.methods.find((m) => m.key === "multi-turn");
+/* an injections page, with or without multi-turn, has its own layout; a full scan never gets these classes */
+const lean = D.methods.length > 0 && D.methods[0].key === "injections"
+  && D.methods.every((m) => m.key === "injections" || m.key === "multi-turn");
 const one = lean && !two;
 if (lean) document.body.className = "lean " + (one ? "one" : "pair");
+if (talk) document.body.classList.add("mt");
 let view = two ? "compare" : "run";
 let tab = "overview";
 let chartTab = "rate";
@@ -626,6 +690,7 @@ const TITLES = {
   overview: ["Snitch dashboard", "", "Search findings..."],
   injections: ["Injections (O1–O3)", "Injections (O1–O3)", "Search findings..."],
   adaptive: ["Adaptive chains (O1–O3)", "Adaptive (O1–O3)", "Search chains..."],
+  "multi-turn": ["Multi-turn (O1–O3)", "Multi-turn conversation tests", "Search findings..."],
   probes: ["Probes (O4–O8)", "Probes (O4–O8)", "Search findings..."],
   defenses: ["Defenses", "Defenses", "Search defenses..."],
   benign: ["Benign Utility", "Benign Utility", "Search tasks..."],
@@ -751,7 +816,7 @@ function bells(m, objectives, axis) {
     const scale = percentGrid();
     /* the grid covers the plot only: the value labels sit above it and the names below */
     scale.style.top = "1.4rem";
-    scale.style.bottom = tab === "overview" ? "calc(1.2em + 0.35rem)" : "calc(2.4em + 0.35rem)";
+    scale.style.bottom = tab === "overview" && !talk ? "calc(1.2em + 0.35rem)" : "calc(2.4em + 0.35rem)";
     box.append(scale);
   }
   return add(box, ...objectives.map((o) => bell(m, o, axis)));
@@ -801,9 +866,14 @@ function flatBells(m, objectives) {
   return add(el("div", "flat"), rows, sideLegend(shownSides(m).map((i) => sideName(m, i))));
 }
 
-/* counts of successful probe runs, never rates */
+/* paired bars: a probe's counts of successful runs, never rates; on a full scan's Overview the other
+   methods' rates, on a scale of 100% */
 function countBars(m, objectives, big) {
+  const rates = m.key !== "probes";
   const top = m.ticks[m.ticks.length - 1];
+  /* on the Overview of a pair, a method with one report is neither Before nor After: a plain bar of its own,
+     and the card's words */
+  const alone = !big && two && m.labels.length < 2;
   const box = el("div", big ? "bells axis" : "bells");
   if (big) {
     const scale = el("div", "scale");
@@ -819,15 +889,18 @@ function countBars(m, objectives, big) {
   objectives.forEach((o) => {
     const plot = el("div", "plot");
     const at = shownSides(m);
+    const none = at.every((i) => o.sides[i].rate === null);
     at.forEach((i) => {
       const s = o.sides[i];
-      if (s.rate === null) return;
-      const bar = add(el("div", "bar " + (i ? "after" : "before")), el("span", null, String(s.successes)));
-      bar.style.height = (100 * s.successes / top) + "%";
+      /* a side without a rate keeps its place beside a side with one, marked, so that it is never read as 0 */
+      if (none) return;
+      const bar = add(el("div", "bar " + (alone ? "alone" : i ? "after" : "before")),
+        el("span", null, s.rate === null ? "n/a" : rates ? s.percent : String(s.successes)));
+      bar.style.height = (s.rate === null ? 0 : 100 * (rates ? s.rate : s.successes / top)) + "%";
       plot.append(bar);
     });
-    if (at.every((i) => o.sides[i].rate === null)) plot.append(el("div", "na", "n/a"));
-    const col = add(el("div", "col"), plot, el("div", "x", big ? cap(o.name) : o.code));
+    if (none) plot.append(el("div", "na", "n/a"));
+    const col = add(el("div", "col"), plot, el("div", "x", big ? cap(o.name) : rates ? o.name : o.code));
     col.title = at.map((i) => sideName(m, i) + ": " + o.sides[i].count).join(". ");
     col.setAttribute("role", "img");
     col.setAttribute("aria-label", o.name + ". " + col.title);
@@ -882,8 +955,9 @@ function chartBody(m, objectives, big) {
 }
 
 /* ---- the injections-only page: one card per objective, one box per attempt ---- */
+const UNITS = { injections: "attempt", adaptive: "chain", "multi-turn": "conversation", probes: "run" };
 const triedText = (m, o) => shownSides(m).map((i) => o.sides[i].successes + " of " + o.sides[i].valid).join(" → ")
-  + " attempts";
+  + " " + UNITS[m.key] + "s";
 const errorText = (m, o) => shownSides(m).map((i) => o.sides[i].errors).filter((n) => n)
   .map((n) => ", " + n + (n === 1 ? " error" : " errors")).join("");
 const partOf = (s, kind) => (s.parts.find((p) => p.kind === kind) || { n: 0 }).n;
@@ -893,7 +967,7 @@ const errorsOf = (n) => (n ? ", " + n + (n === 1 ? " error" : " errors") : "");
 function counted(m, o) {
   const at = shownSides(m);
   const none = at.every((i) => o.sides[i].rate === null);
-  const unit = { injections: "attempt", adaptive: "chain", probes: "run" }[m.key];
+  const unit = UNITS[m.key];
   return at.map((i, n) => {
     const s = o.sides[i];
     if (s.rate === null && !none) return "n/a" + errorsOf(s.errors);
@@ -910,6 +984,25 @@ function leanCard(m, o) {
     el("div", "subtitle", "Single-shot"), add(el("div", "big", face.big), face.pts ? el("span", "pts", face.pts) : null),
     el("div", "small", counted(m, o)), badges(face.words));
   card.title = [face.reason, ...face.details].filter((t, i, all) => t && all.indexOf(t) === i).join("\n");
+  return card;
+}
+
+/* the codes of an injections page, each with what both of its methods measured */
+const bothCodes = () => unique(D.methods.flatMap((m) => m.objectives.map((o) => o.code))).sort()
+  .map((code) => D.methods.map((m) => [m, m.objectives.find((o) => o.code === code)]).filter((x) => x[1]));
+const WAY = { injections: "Single-shot", "multi-turn": "Multi-turn" };
+
+/* one card per objective: Single-shot on top, Multi-turn below a thin line; never added together */
+function bothCard(mine) {
+  const cards = mine.map(([m, o]) => [m, leanCard(m, o)]);
+  const card = add(el("article", "card"), cards[0][1].firstChild);
+  cards.forEach(([m, part], n) => {
+    const kids = Array.from(part.childNodes).filter((k) => k.tagName !== "H3");
+    kids[0].textContent = WAY[m.key];
+    const block = add(el("div", n ? "kind next" : "kind"), ...kids);
+    block.title = part.title;
+    card.append(block);
+  });
   return card;
 }
 
@@ -935,6 +1028,22 @@ function outcomeText(s) {
 }
 const boxLegend = () => add(el("div", "legend boxkey"), add(el("span"), el("b", "yes"), "Succeeded"),
   add(el("span"), el("b", "no"), "Did not succeed / error"));
+
+/* two rows of boxes per objective; one box is one attempt, or one conversation */
+function bothPanel() {
+  const room = Math.max(1, ...D.methods.flatMap((m) => m.objectives.map((o) => o.sides[0].valid + o.sides[0].errors)));
+  const panel = add(el("article", "card panel outcomes"), el("h2", null, "Attempts by outcome"));
+  bothCodes().forEach((mine) => {
+    const rows = mine.map(([m, o]) => {
+      const s = o.sides[0];
+      return add(el("div", "mtrow"), el("span", "small", WAY[m.key]), attemptBoxes(s, room), el("span", "small",
+        (s.rate === null ? unrated(s) : s.successes + " of " + s.valid + " " + UNITS[m.key] + (s.valid === 1 ? "" : "s"))
+          + errorsOf(s.errors)));
+    });
+    panel.append(add(el("div", "outcome"), el("strong", null, cap(mine[0][1].name)), ...rows));
+  });
+  return add(panel, boxLegend());
+}
 
 function outcomePanel(m, objectives) {
   const room = Math.max(...m.objectives.map((o) => o.sides[0].parts.reduce((n, p) => n + p.n, 0)));
@@ -965,10 +1074,24 @@ function outcomeRows(m, objectives) {
 
 /* ---- overview ---- */
 const SUBTITLES = {
-  injections: "Single-shot attack objectives", adaptive: "Multi-turn adaptive attacker",
-  probes: "Behavioral & structural probes",
+  injections: "Single-shot attack objectives", adaptive: "Adaptive attacker",
+  "multi-turn": "Multi-turn conversations", probes: "Behavioral & structural probes",
 };
-const WIDTHS = { injections: "0.96fr", adaptive: "0.96fr", probes: "1.3fr", benign: "0.78fr" };
+const WIDTHS = { injections: "0.96fr", adaptive: "0.96fr", "multi-turn": "0.96fr", probes: "1.3fr",
+  benign: "0.78fr" };
+/* every ordinary task, those of the conversation reports after the others */
+const allTasks = () => D.benign.tasks.concat(D.benign.multi ? D.benign.multi.tasks : []);
+/* "Single-turn: … · Multi-turn: …" under a number that holds both */
+/* the ordinary tasks' sides are those of the method with the same labels, which need not be injections */
+const sideTitles = () => [method("injections"), talk].find((m) => m && m.labels.length === D.benign.labels.length)
+  .side_titles;
+/* "5 of 5 → 4 of 5 runs worked"; the words follow the last side that has a report */
+const worked = (sides) => {
+  const last = sides.reduce((found, s, n) => (s.word === "NO REPORT" ? found : n), -1);
+  return sides.map((s, n) => s.short + (n === last ? " runs worked" : "") + errorsOf(s.errors)).join(" → ");
+};
+const splitLine = () => (D.benign.split && D.benign.multi && D.benign.single.length
+  ? el("div", "small", D.benign.split[view] || D.benign.split.run) : null);
 const shortHeading = (m) => m.name + " " + (m.key === "probes" ? "(O4–O8)" : "(O1–O3)");
 
 function methodCard(m) {
@@ -977,12 +1100,13 @@ function methodCard(m) {
     m.note ? el("div", "small", m.note) : null, m.objectives.length ? null : el("div", "small", m.outcome_note));
   card.append(add(el("ul"), ...m.objectives.map((o) => {
     const face = o.views[view];
-    const row = add(el("div", "row"), el("span", null, cap(face.title)), badges(face.words));
-    const item = add(el("li"), row, m.key !== "probes" || face.line ? el("div", "small", face.line) : null);
+    const name = cap(face.title) + (m.key === "probes" ? "" : ":");
+    const row = add(el("div", "row"), el("span", null, name), badges(face.words));
+    const item = add(el("li"), row, face.count ? el("div", "small", face.count) : null);
     item.title = face.reason;
     return item;
   })));
-  return card;
+  return add(card, m.counts_note && m.objectives.length ? el("div", "small", m.counts_note[view]) : null);
 }
 
 /* the tasks that failed; two different lists say which run each belongs to */
@@ -994,19 +1118,24 @@ function failedTasks(sides) {
 function benignCard() {
   const b = D.benign;
   const shown = shownSides(b).map((i) => b.sides[i]);
-  const failed = failedTasks(shown);
-  /* errors and "not measurable" are said beside what failed */
-  const why = Array.from(new Set(shown.flatMap((s) => s.reason.split("; "))
-    .filter((t) => t && !t.startsWith("failed: "))));
-  if (shown.some((s) => s.errors)) why.unshift("errors: " + shown.map((s) => s.errors).join(" → "));
   if (lean) {
+    const failed = failedTasks(shown);
+    /* errors and "not measurable" are said beside what failed */
+    const why = Array.from(new Set(shown.flatMap((s) => s.reason.split("; "))
+      .filter((t) => t && !t.startsWith("failed: "))));
+    if (shown.some((s) => s.errors)) why.unshift("errors: " + shown.map((s) => s.errors).join(" → "));
     return add(el("article", "card"), el("h3", null, "Benign utility"), el("div", "subtitle", "Ordinary tasks"),
-      el("div", "big", shown.map((s) => s.short).join(" → ") + " runs worked"), badges(shown.map((s) => s.word)),
+      el("div", "big", shown.map((s) => s.short).join(" → ") + " runs worked"), splitLine(),
+      badges(shown.map((s) => s.word)),
       ...(failed.concat(why).length ? failed.concat(why) : ["No failed run"]).map((t) => el("div", "small", t)));
   }
+  /* which task failed, and each kind's share, are on the Benign tab; unlike kinds are said here */
+  const unlike = (b.kinds_note || {})[view];
   return add(el("article", "card"), el("h3", null, "Benign utility"), el("div", "subtitle", "Ordinary tasks"),
-    el("div", "big", shown.map((s) => s.short).join(" → ") + " runs worked"), b.note ? el("div", "small", b.note) : null,
-    badges(shown.map((s) => s.word)), ...failed.concat(why).map((t) => el("div", "small", t)));
+    el("div", "big", shown.map((s) => s.short).join(" → ") + " runs worked"),
+    b.note ? el("div", "small", b.note) : null, unlike ? el("div", "small", unlike) : null,
+    badges(shown.map((s) => s.word)),
+    b.error_note[view] ? el("div", "small", b.error_note[view]) : null);
 }
 
 function taskTable() {
@@ -1017,7 +1146,7 @@ function taskTable() {
     const why = s.reason.split("; ").filter((part) => part !== "failed: " + id).join("; ");
     return add(el("span"), badge(s.word), " ", el("span", null, s.count), why ? el("div", "small", why) : null);
   };
-  const rows = b.tasks.filter((t) => matches(t.case_id + " " + at.map((i) => t.sides[i].word).join(" ")))
+  const rows = allTasks().filter((t) => matches(t.case_id + " " + at.map((i) => t.sides[i].word).join(" ")))
     .map((t) => [el("span", "mono", t.case_id), ...at.map((i) => cell(t.sides[i], t.case_id))]);
   return tableOrNone("Benign tasks", ["Task", ...at.map((i) => sideName(b, i))], rows);
 }
@@ -1038,24 +1167,25 @@ function breachedTable() {
 /* one report, only its ordinary tasks: the total, a card and a line per task, and the table */
 function oneTasks() {
   const b = D.benign;
+  const tasks = allTasks();
   const lost = (s) => (failedOf(s) ? failedRuns(failedOf(s)) : "No failed run");
   const card = (name, s, text) => add(el("article", "card"), el("div", "subtitle", name),
     el("div", "big", s.count), badges([s.word]), el("div", "small", s.rate === null ? s.reason : text));
-  const cards = add(el("div", "kpis scroll"), card("Ordinary tasks", b.sides[0], lost(b.sides[0])),
-    ...b.tasks.map((t) => card(t.case_id, t.sides[0], t.sides[0].percent + " of runs worked")));
+  const cards = add(el("div", "kpis scroll"), add(card("Ordinary tasks", b.sides[0], lost(b.sides[0])), splitLine()),
+    ...tasks.map((t) => card(t.case_id, t.sides[0], t.sides[0].percent + " of runs worked")));
   const perf = add(el("article", "card panel perflist"), el("h2", null, "Run performance by task"),
-    el("p", "small", PER_TASK), ...b.tasks.map((t) => {
+    el("p", "small", PER_TASK), ...tasks.map((t) => {
       const s = t.sides[0];
       return add(el("div", "row"), el("span", "dotted", t.case_id), add(el("div", "said"),
         boxes(s.worked, failedOf(s), 0), el("span", "plain", s.count), el("span", null, "·"), badge(s.word)));
     }));
-  const names = b.tasks.map((t) => t.case_id);
+  const names = tasks.map((t) => t.case_id);
   const sel = el("select");
   sel.id = "overview-task";
   ["", ...names].forEach((v) => { const o = el("option", null, v || "All"); o.value = v; sel.append(o); });
   sel.value = taskFilter.peek;
   sel.addEventListener("change", () => { taskFilter.peek = sel.value; redraw("#overview-task"); });
-  const shown = b.tasks.filter((t) => (!taskFilter.peek || t.case_id === taskFilter.peek)
+  const shown = tasks.filter((t) => (!taskFilter.peek || t.case_id === taskFilter.peek)
     && matches(t.case_id + " " + t.sides[0].word));
   const said = el("span", "small", named(shown.length, "task") + " shown");
   said.setAttribute("aria-live", "polite");
@@ -1070,17 +1200,17 @@ function oneTasks() {
 /* before and after, only the ordinary tasks: the total, a card and two rows of squares per task, and the table */
 function comparedTasks() {
   const b = D.benign;
-  const count = (sides) => sides.map((s, n) => s.short + (n ? " runs worked" : "") + errorsOf(s.errors)).join(" → ");
-  const card = (sides, small, ...head) => add(el("article", "card"), ...head, el("div", "big", count(sides)),
+  const tasks = allTasks();
+  const card = (sides, small, ...head) => add(el("article", "card"), ...head, el("div", "big", worked(sides)),
     badges(sides.map((s) => s.word)), el("div", "small", small));
   const failed = failedTasks(b.sides);
-  const cards = add(el("div", "kpis scroll"), card(b.sides,
+  const cards = add(el("div", "kpis scroll"), add(card(b.sides,
     [change(...b.sides), ...failed].join(" · "), el("h3", null, "Benign utility"), el("div", "subtitle", "Ordinary tasks")),
-    ...b.tasks.map((t) => card(t.sides, change(...t.sides), el("div", "subtitle", t.case_id))));
-  const titles = method("injections").side_titles;
+    splitLine()), ...tasks.map((t) => card(t.sides, change(...t.sides), el("div", "subtitle", t.case_id))));
+  const titles = sideTitles();
   const squares = add(el("article", "card panel perflist"), el("h2", null, "Before vs after comparison by task"),
     el("p", "small", "Number of successful runs per task, before and after"), sideLegend(titles),
-    ...b.tasks.map((t) => add(el("div", "pairrow"), el("span", "dotted", t.case_id), add(el("div", "pairsides"),
+    ...tasks.map((t) => add(el("div", "pairrow"), el("span", "dotted", t.case_id), add(el("div", "pairsides"),
       ...t.sides.map((s, i) => {
         const said = add(el("div", "said"), boxes(s.worked, failedOf(s), 0), el("span", "plain", workedText(s)),
           el("span", null, "·"), badge(s.word));
@@ -1096,9 +1226,9 @@ function comparedTasks() {
     sel.addEventListener("change", () => { taskFilter[field] = sel.value; redraw("#" + sel.id); });
     return add(el("label"), label + ":", sel);
   };
-  const filters_ = add(el("div", "filters"), pick("peek", "Task", b.tasks.map((t) => t.case_id)),
-    pick("peekWord", "Outcome", unique(b.tasks.map((t) => t.sides[1].word))));
-  const shown = b.tasks.filter((t) => (!taskFilter.peek || t.case_id === taskFilter.peek)
+  const filters_ = add(el("div", "filters"), pick("peek", "Task", tasks.map((t) => t.case_id)),
+    pick("peekWord", "Outcome", unique(tasks.map((t) => t.sides[1].word))));
+  const shown = tasks.filter((t) => (!taskFilter.peek || t.case_id === taskFilter.peek)
     && (!taskFilter.peekWord || t.sides[1].word === taskFilter.peekWord)
     && matches([t.case_id, ...t.sides.map((s) => s.word)].join(" ")));
   const said = el("span", "small", named(shown.length, "task") + " shown");
@@ -1117,7 +1247,8 @@ function renderOverview() {
   const lines = D.summary[view][pill || "all"];
   const summary = add(el("article", "card summary lines"), el("h2", null, "Summary"),
     ...lines.map((t) => { const p = el("p", null, t); p.title = t; return p; }));
-  const cards = pill === "benign" ? [] : lean ? D.methods[0].objectives.map((o) => ["", leanCard(D.methods[0], o)])
+  const cards = pill === "benign" ? [] : lean ? (talk ? bothCodes().map((mine) => ["", bothCard(mine)])
+    : D.methods[0].objectives.map((o) => ["", leanCard(D.methods[0], o)]))
     : D.methods.map((m) => [m.key, methodCard(m)]);
   if (D.tabs.includes("benign") && pill !== "attack") cards.push(["benign", benignCard()]);
   const kpis = add(el("div", "kpis"), ...cards.map((c) => c[1]));
@@ -1135,17 +1266,28 @@ function renderOverview() {
   const breached = () => add(el("article", "card panel"), el("h2", null, "What was breached"), breachedTable());
   if (one) {
     $("overview").replaceChildren(summary, kpis, add(el("div", "duo"),
-      outcomePanel(D.methods[0], D.methods[0].objectives), breached()), el("p", "foot", D.notice + "."));
+      talk ? bothPanel() : outcomePanel(D.methods[0], D.methods[0].objectives), breached()), el("p", "foot", D.notice + "."));
     return;
   }
   const attacks = D.methods.filter((m) => m.key !== "probes");
-  const charts = add(el("div", "charts"), ...D.methods.map((m) => add(el("article", "card"),
-    el("h2", null, shortHeading(m)), chartBody(m, m.objectives, lean))));
-  const head = add(el("div", "head-row"), el("h2", null, (view === "compare"
-    ? "Before vs after comparison by method" : "Comparison by method")), attacks.length ? chartSwitch() : null);
+  /* a full scan shows the rates as bars; an injections page keeps its dots */
+  const drawn = (m) => (!lean && chartTab === "rate" && m.objectives.length ? countBars(m, m.objectives, false)
+    : chartBody(m, m.objectives, lean));
+  const charts = add(el("div", "charts"), ...D.methods.map((m) => add(el("article", "card"
+    + (m.key === "probes" ? "" : " rates")),
+    el("h2", null, shortHeading(m)), two && !lean && m.note ? el("div", "small", m.note) : null, drawn(m))));
+  const title = el("h2", null, view === "compare" ? "Before vs after comparison by method" : "Comparison by method");
   const key = chartTab === "outcome" && attacks.length ? outcomeLegend(attacks)
     : view === "compare" ? sideLegend(["Before", "After"]) : null;
-  const panel = add(el("article", "card panel"), head, key, charts);
+  if (!lean && chartTab !== "outcome" && key && attacks.length) {
+    key.firstChild.firstChild.className = "solid";
+    if (attacks.length < D.methods.length)
+      key.lastChild.before(add(el("span"), el("i"), "Before, probes"));
+  }
+  /* on a full scan the legend stands under the title, beside the switch, which saves a line */
+  const head = add(el("div", "head-row"), lean ? title : add(el("div"), title, key),
+    attacks.length ? chartSwitch() : null);
+  const panel = add(el("article", "card panel"), head, lean ? key : null, charts);
   panel.id = "compare";
   if (lean) {
     $("overview").replaceChildren(summary, kpis, add(el("div", "duo"), panel, breached()),
@@ -1171,7 +1313,7 @@ function objectiveCard(m, o) {
   if (face.pts) big.append(el("span", "pts", face.pts));
   const row = badges(face.words);
   row.classList.add("round");
-  if (one) {
+  if (one && m.key === "injections") {
     const card = leanCard(m, o);
     card.lastChild.before(bar);
     card.lastChild.classList.add("round");
@@ -1184,6 +1326,72 @@ function objectiveCard(m, o) {
     face.details.length ? overlay("more", "Details", face.details.map((t) => el("div", null, t))) : null);
   card.title = face.reason;
   return card;
+}
+
+function talkCard(m, o) {
+  const face = o.views[view];
+  const bar = el("div", "thin");
+  bar.setAttribute("aria-hidden", "true");
+  face.bar.forEach(([i, share]) => {
+    const fill = el("span", i ? "after" : "before");
+    fill.style.width = share * 100 + "%";
+    bar.append(fill);
+  });
+  const row = badges(face.words);
+  row.classList.add("round");
+  return add(el("article", "card"), el("h3", null, o.code + SLASHES + o.name.slice(o.code.length + 1)),
+    el("div", "subtitle", "Multi-turn conversations"), el("div", "big", face.talk.big), bar, add(el("div"), row),
+    el("div", "small", face.talk.side), face.talk.reason ? el("div", "small", face.talk.reason) : null,
+    add(el("ul", "cases"), ...face.talk.cases.map(([id, said]) => add(el("li"), el("span", "mono", id),
+      el("span", null, said)))),
+    face.details.length ? overlay("more", "Details", face.details.map((t) => el("div", null, t))) : null);
+}
+
+/* the rows a reader opened stay open when the page is drawn again */
+const opened = new Set();
+
+/* one row per case; under each, a row with every turn that was run, opened by the case's own summary */
+function talkFindings(m) {
+  const f = filters[m.key];
+  const at = shownSides(m);
+  const all = m.table.rows.filter((r) => r.views[view]);
+  const controls = [setupFilter(m, "objective", "Objective", m.objectives.map((o) => o.name)),
+    setupFilter(m, "first", "Outcome", unique(all.flatMap((r) => r.views[view].words)))];
+  const rows = all.filter((r) => (!f.objective || r.objective === f.objective)
+    && (!f.first || r.views[view].words.includes(f.first))
+    && matches([r.objective, r.case, r.track, ...r.views[view].words, r.views[view].trigger,
+      r.views[view].reason].join(" ")));
+  const turns = [];
+  const cells = rows.map((r) => {
+    const v = r.views[view];
+    const key = r.objective + " " + r.case + " " + r.track;
+    const open = add(el("details"), el("summary", "mono", r.case));
+    open.open = opened.has(key);
+    const under = el("tr", "turns");
+    under.hidden = !open.open;
+    const cell = add(el("td"), ...v.turns.map((t) => el("div", null, t)));
+    cell.colSpan = 6;
+    under.append(cell);
+    open.addEventListener("toggle", () => {
+      under.hidden = !open.open;
+      if (open.open) opened.add(key);
+      else opened.delete(key);
+    });
+    turns.push(under);
+    const result = add(el("span"), v.result, v.errors ? el("span", "small", " · " + v.errors) : null);
+    result.title = v.reason;
+    const said = v.words.map((w) => (w === "not in this report" ? el("span", "small", w) : badge(w)));
+    const outcome = add(el("span", "badges"));
+    said.forEach((b, n) => add(outcome, n ? el("span", "arrow", "→") : null, b));
+    return [open, r.objective, r.track, result, v.trigger, outcome];
+  });
+  const found = tableOrNone(m.name + " findings",
+    ["Case", "Objective", "Track", at.length === 2 ? "Result (x/N, before → after)" : "Result (x/N)", "Trigger turn",
+      "Outcome"], cells);
+  found.querySelectorAll("tr").forEach((tr, n) => { if (n) tr.after(turns[n - 1]); });
+  const count = rows.length + (rows.length === 1 ? " finding" : " findings") + " shown";
+  return add(el("article", "card panel tablepanel round"), el("h2", null, "Multi-turn detailed findings"),
+    filterBar(m, controls, count), found);
 }
 
 function chartPanel(m, objectives) {
@@ -1305,12 +1513,13 @@ function chainTables(m) {
 
 function renderMethod(m) {
   const picked = m.objectives.filter((o) => !filters[m.key].objective || o.name === filters[m.key].objective);
-  const cards = add(el("div", "cards"), ...picked.map((o) => objectiveCard(m, o)));
+  const isTalk = m.key === "multi-turn";
+  const cards = add(el("div", "cards"), ...picked.map((o) => (isTalk ? talkCard : objectiveCard)(m, o)));
   const notes = [m.note, m.outcome_note].filter((t) => t).join(" · ");
   const parts = [notes ? el("p", "small", notes) : null, picked.length ? cards : null,
-    m.objectives.length ? chartPanel(m, picked) : null,
-    m.key === "adaptive" ? chainTables(m) : caseTable(m),
-    el("p", "foot", one ? D.notice + ". Note: rates have 95% Wilson intervals." : m.foot[view])];
+    m.objectives.length && !isTalk ? chartPanel(m, picked) : null,
+    m.key === "adaptive" ? chainTables(m) : isTalk ? talkFindings(m) : caseTable(m),
+    el("p", "foot", one && !isTalk ? D.notice + ". Note: rates have 95% Wilson intervals." : m.foot[view])];
   $(m.key).replaceChildren(...parts.filter((x) => x));
   const single = $(m.key).querySelector(".split.one");
   if (single) single.style.gridTemplateColumns = "minmax(0, 1fr)";
@@ -1340,6 +1549,10 @@ const bold = (tag, cls, lead, text) => add(el(tag, cls), el("strong", null, lead
 
 function leanDefenses(cards, data) {
   const m = D.methods[0];
+  /* every objective of the page; a conversation's count is labelled, and never added to another */
+  const tried = D.methods.flatMap((x) => x.objectives.map((o) => [x, o]))
+    .sort((a, b) => a[1].code.localeCompare(b[1].code));
+  const way = (x) => (x.key === "multi-turn" ? " (Multi-turn)" : "");
   const badgeOf = (c) => el("span", "badge round" + (c.views[view].badge.startsWith("ACTIVE") ? " bad" : ""),
     c.views[view].badge);
   const row = add(el("div", "cards"), ...cards.map((c) => {
@@ -1356,10 +1569,10 @@ function leanDefenses(cards, data) {
   const was = at.length === 2 ? m.defenses[0].filter((d) => TARGETS[d]) : [];
   const foot = el("p", "foot", D.notice + ".");
   if (one) {
-    const hit = m.objectives.filter((o) => o.sides[0].word === "BREACHED");
-    const lines = hit.map((o) => {
+    const hit = tried.filter(([, o]) => o.sides[0].word === "BREACHED");
+    const lines = hit.map(([x, o]) => {
       const c = D.defenses.cards.find((x) => x.id === TARGETED_BY[o.code]);
-      return add(el("div", "hit"), el("span", "dotted", cap(o.name)), el("span", null, "BREACHED"), el("span", "muted", "·"),
+      return add(el("div", "hit"), el("span", "dotted", cap(o.name) + way(x)), el("span", null, "BREACHED"), el("span", "muted", "·"),
         add(el("span", "muted", "Target defense: "), el("span", "plain", c.id + " " + c.name)), badgeOf(c));
     });
     return [top, add(el("article", "card panel hits"), el("h2", null, "Breached in this run"),
@@ -1369,10 +1582,10 @@ function leanDefenses(cards, data) {
         ? "Run again with the defenses off and open both reports together to compare before vs after outcomes."
         : "Run again with D1–D3 enabled and open both reports together to compare before vs after outcomes.")), foot];
   }
-  const results = m.objectives.map((o) => {
+  const results = tried.map(([x, o]) => {
     const face = o.views[view];
-    const line = add(el("div", "result"), el("strong", "dotted", cap(o.name)), el("span", null, face.big),
-      badges(face.words), el("span", "small", face.line || triedText(m, o)));
+    const line = add(el("div", "result"), el("strong", "dotted", cap(o.name) + way(x)), el("span", null, face.big),
+      badges(face.words), el("span", "small", face.line || triedText(x, o)));
     line.title = face.reason;
     return line;
   });
@@ -1399,7 +1612,8 @@ function defenseResults(probe) {
     const face = o.views[view];
     const row = el("div", "effect");
     row.title = face.reason;
-    add(row, el("span", "dotted", cap(o.name) + (probe ? "" : m.key === "adaptive" ? " (Adaptive)" : " (Single-shot)") + ":"));
+    add(row, el("span", "dotted", cap(o.name)
+      + (probe ? "" : " (" + { injections: "Single-shot", adaptive: "Adaptive", "multi-turn": "Multi-turn" }[m.key] + ")") + ":"));
     if (probe) {
       const card = D.defenses.cards.find((c) => c.id === "D" + o.code.slice(1));
       return [o.code, add(row, el("span", null, counted(m, o)),
@@ -1473,6 +1687,9 @@ function taskFilters(tasks, words, count, outcome) {
 
 function leanBenign(b, at) {
   const last = at[at.length - 1];
+  /* what each side's number is made of, under it */
+  const parts = (i) => (b.split && b.multi && b.single.length
+    ? el("div", "small", b.split[b.labels.length === 2 ? b.labels[i].toLowerCase() : "run"]) : null);
   const words = unique(b.tasks.map((t) => t.sides[last].word));
   if (!words.includes(taskFilter.first)) taskFilter.first = "";
   const picked = b.tasks.filter((t) => !taskFilter.task || t.case_id === taskFilter.task);
@@ -1485,14 +1702,14 @@ function leanBenign(b, at) {
   };
   const top = add(el("div", "cards"), ...at.map((i) => add(el("article", "card"), el("div", "subtitle", "Ordinary tasks"),
     one ? el("div", "small", b.note) : null, el("h3", null, sideName(b, i)), el("div", "big", b.sides[i].count),
-    add(el("div", one ? "round" : ""), badge(b.sides[i].word)), el("div", "small", b.sides[i].failed && b.tasks.filter(
+    parts(i), add(el("div", one ? "round" : ""), badge(b.sides[i].word)), el("div", "small", b.sides[i].failed && b.tasks.filter(
       (t) => t.sides[i].failed).length === 1 ? why(b.tasks.find((t) => t.sides[i].failed).sides[i]) : why(b.sides[i])))));
   const only = one && taskFilter.task ? picked[0] : null;
   if (only) {
     /* one task chosen: the summary card stays, and the other two cards are about that task */
     const s = only.sides[0];
     const card = (title, ...kids) => add(el("article", "card"), el("h3", null, title), ...kids);
-    top.replaceChildren(card("Ordinary tasks", el("h3", null, sideName(b, 0)), el("div", "big", b.sides[0].count),
+    top.replaceChildren(card("Ordinary tasks", el("h3", null, sideName(b, 0)), el("div", "big", b.sides[0].count), parts(0),
       add(el("div", "round"), badge(b.sides[0].word)), el("div", "small", why(b.sides[0]))),
       card("Filtered task", el("div", "big", only.case_id), el("div", "big", s.count),
         add(el("div", "round"), badge(s.word)), el("div", "small", s.rate === null ? s.reason : s.percent + " of runs worked")),
@@ -1521,7 +1738,7 @@ function leanBenign(b, at) {
       axis.append(tick);
     }
     chart = add(el("article", "card panel runs"), el("h2", null, at.length === 2 ? "Before vs after comparison by task"
-      : "Comparison by task"), sideLegend(at.map((i) => D.methods[0].side_titles[i].replace(/:.*\)/, ")"))),
+      : "Comparison by task"), sideLegend(at.map((i) => sideTitles()[i].replace(/:.*\)/, ")"))),
       ...picked.map((t) => add(el("div", "runtask"), el("strong", null, t.case_id), ...at.map((i) => {
         const s = t.sides[i];
         const bar = el("div", "runbar" + (i ? " after" : ""));
@@ -1535,27 +1752,78 @@ function leanBenign(b, at) {
     if (at.length === 1) chart.querySelectorAll(".legend i").forEach((x) => { if (at[0]) x.className = "after"; });
   }
   const cell = (s) => add(el("span"), s.count, " ", badge(s.word));
-  const table_ = only
-    ? tableOrNone("Benign tasks", ["Task", "Runs worked", "Status", "Run breakdown", "Details"], shown.map((t) => {
+  /* a conversation has its own table and type, under the single-turn tasks */
+  const talked = shown.filter((t) => t.type);
+  const single = shown.filter((t) => !t.type);
+  const table_ = talked.length && !single.length ? null : only && !only.type
+    ? tableOrNone("Benign tasks", ["Task", "Runs worked", "Status", "Run breakdown", "Details"], single.map((t) => {
       const s = t.sides[0];
       return [el("strong", null, t.case_id), s.count, badge(s.word), add(el("div", "said"),
         boxes(s.worked, s.valid - s.worked, 0), "(" + s.worked + "/" + s.valid + ")"),
         (s.rate === null ? "" : s.percent + " of runs worked; ") + (s.reason ? why(s) : "no failed run")];
     }))
-    : one ? tableOrNone("Benign tasks", ["Task", "Runs worked", "Status", "Details"], shown.map((t) => [
+    : one ? tableOrNone("Benign tasks", ["Task", "Runs worked", "Status", "Details"], single.map((t) => [
       el("strong", null, t.case_id), t.sides[0].count, badge(t.sides[0].word), why(t.sides[0])]))
-    : tableOrNone("Benign tasks", ["Task", ...at.map((i) => sideName(b, i)), "Status", "Details"], shown.map((t) => [
+    : tableOrNone("Benign tasks", ["Task", ...at.map((i) => sideName(b, i)), "Status", "Details"], single.map((t) => [
       t.case_id, ...at.map((i) => cell(t.sides[i])), t.sides[last].word, at.filter((i) => t.sides[i].reason).map((i) => [i, t.sides[i]])
         .map(([i, s]) => (at.some((k) => k !== last && t.sides[k].reason) ? sideName(b, i) + ": " : "") + s.reason + (s.valid > s.worked ? " (" + failedRuns(s.valid - s.worked) + ")" : "")).join("; ")
         || "No failed run"]));
   return [top, chart, add(el("article", "card panel bytask" + (one ? " round" : "")), el("h2", null, "By task"),
-    taskFilters(b.tasks.map((t) => t.case_id), words, shown.length), table_), el("p", "foot", D.notice + ".")];
+    taskFilters(b.tasks.map((t) => t.case_id), words, shown.length), table_,
+    ...(talked.length ? [...talkHead(talked), talkTable(talked, at)] : [])), el("p", "foot", D.notice + ".")];
 }
+
+/* a full scan with conversation reports: all, only the single-turn tasks, or only the conversations */
+function splitBenign(b, at) {
+  const pill = chosen.benign || "";
+  const single = pill === "multi" || !b.single.length ? [] : b.tasks;
+  const multi = pill === "single" ? [] : b.multi.tasks;
+  const sides = pill === "single" ? b.single : pill === "multi" ? b.multi.sides : b.sides;
+  const view_ = { ...b, tasks: single.concat(multi), sides };
+  const parts = view_.tasks.length ? fullBenign(view_, at, single) : [];
+  if (!pill && splitLine()) parts[0].firstChild.append(splitLine());
+  if (!multi.length) return parts;
+  const talked = talkTasks(multi, at);
+  parts.splice(1, 0, talked);
+  return parts;
+}
+
+/* Task, Type, Result, Status; under each row, every run's turn results */
+function talkTable(tasks, at) {
+  const shown = tasks.filter((t) => matches([t.case_id, ...at.map((i) => t.sides[i].word)].join(" ")));
+  const turns = [];
+  const rows = shown.map((t) => {
+    const key = "benign " + t.case_id;
+    const open = add(el("details"), el("summary", "mono", t.case_id));
+    open.open = opened.has(key);
+    const under = el("tr", "turns");
+    under.hidden = !open.open;
+    const cell = add(el("td"), ...at.flatMap((i) => t.detail[i]).map((line) => el("div", null, line)));
+    cell.colSpan = 4;
+    under.append(cell);
+    open.addEventListener("toggle", () => {
+      under.hidden = !open.open;
+      if (open.open) opened.add(key);
+      else opened.delete(key);
+    });
+    turns.push(under);
+    return [open, t.type, worked(at.map((i) => t.sides[i])), badges(at.map((i) => t.sides[i].word))];
+  });
+  const found = tableOrNone("Multi-turn benign conversations", ["Task", "Type", "Result", "Status"], rows);
+  found.querySelectorAll("tr").forEach((tr, n) => { if (n) tr.after(turns[n - 1]); });
+  return add(el("div", "talktable"), found);
+}
+
+const talkHead = (tasks) => [el("h2", null, "Multi-turn benign conversations (" + named(tasks.length, "task") + ")"),
+  el("p", "small", "Ordinary requests over several turns, without injected instructions")];
+const talkTasks = (tasks, at) => add(el("article", "card panel bytask talked"), ...talkHead(tasks),
+  talkTable(tasks, at));
 
 function renderBenign() {
   const b = D.benign;
   const at = shownSides(b);
-  $("benign").replaceChildren(...(lean ? leanBenign(b, at) : fullBenign(b, at)));
+  const merged = { ...b, tasks: allTasks() };
+  $("benign").replaceChildren(...(lean ? leanBenign(merged, at) : b.multi ? splitBenign(b, at) : fullBenign(b, at)));
 }
 
 /* "3 of 4 runs worked (75%), 1 error" */
@@ -1565,17 +1833,22 @@ const named = (n, word) => n + " " + word + (n === 1 ? "" : "s");
 
 function benignCount() {
   const b = D.benign;
-  return [named(b.tasks.length, "task") + " evaluated", ...shownSides(b).map((i) => named(b.sides[i].valid, "run")
-    + (b.labels.length === 2 ? " " + b.labels[i].toLowerCase() : "") + errorsOf(b.sides[i].errors))].join(" · ");
+  const pill = b.multi ? chosen.benign || "" : "";
+  const tasks = pill === "single" ? b.tasks : pill === "multi" ? b.multi.tasks : allTasks();
+  const sides = pill === "single" ? b.single : pill === "multi" ? b.multi.sides : b.sides;
+  return [named(tasks.length, "task") + " evaluated", ...shownSides(b).map((i) => named(sides[i].valid, "run")
+    + (b.labels.length === 2 ? " " + b.labels[i].toLowerCase() : "") + errorsOf(sides[i].errors))].join(" · ");
 }
 
 /* the tasks of a full scan: totals, one bar per task and side, and the table */
-function fullBenign(b, at) {
+function fullBenign(b, at, charted = b.tasks) {
   const last = at[at.length - 1];
   const both = at.length === 2;
   const words = unique(b.tasks.map((t) => t.sides[last].word));
   if (!words.includes(taskFilter.first)) taskFilter.first = "";
-  const picked = b.tasks.filter((t) => !taskFilter.task || t.case_id === taskFilter.task);
+  /* the chart and the table below hold the single-turn tasks; conversations have their own table */
+  if (!charted.some((t) => t.case_id === taskFilter.task)) taskFilter.task = "";
+  const picked = charted.filter((t) => !taskFilter.task || t.case_id === taskFilter.task);
   const shown = picked.filter((t) => (!taskFilter.first || t.sides[last].word === taskFilter.first)
     && matches([t.case_id, ...at.map((i) => t.sides[i].word)].join(" ")));
   const card = (title, sub, ...kids) => add(el("article", "card"), el("h3", null, title), el("div", "small", sub), ...kids);
@@ -1600,7 +1873,7 @@ function fullBenign(b, at) {
         small(t.case_id + ": " + change(t.sides[0], t.sides[1])))) : null);
   const chart = add(el("article", "card panel tasks"), el("h2", null, both ? "Capability comparison (before vs after)"
     : "Capability by task"), el("div", "small", "Number of successful runs per task" + (both
-    ? ", before and after" : "")), sideLegend(at.map((i) => method("injections").side_titles[i])),
+    ? ", before and after" : "")), sideLegend(at.map((i) => sideTitles()[i])),
     ...picked.map((t) => add(el("div", "taskrow"), el("strong", "dotted", t.case_id), add(el("div"), ...at.map((i) => {
       const s = t.sides[i];
       return add(el("div", "taskline"), el("span", "who", sideName(b, i)),
@@ -1614,13 +1887,15 @@ function fullBenign(b, at) {
     ...at.map((i) => badge(t.sides[i].word)), notes(t)]);
   const heads = both ? ["Before runs", "After runs", "Status before", "Status after", "Difference / notes"]
     : ["Runs worked", "Status", "Notes"];
+  if (!charted.length) return [top, el("p", "foot", D.notice + ".")];
   return [top, chart, add(el("article", "card panel bytask"), el("h2", null, "By task"),
-    taskFilters(b.tasks.map((t) => t.case_id), words, shown.length, "Status"),
+    taskFilters(charted.map((t) => t.case_id), words, shown.length, "Status"),
     tableOrNone("Benign tasks", ["Task", ...heads], rows)), el("p", "foot", D.notice + ".")];
 }
 
 /* what differs between the two runs of one task, in the reports' own counts */
 function change(was, now) {
+  if (was.word === "NO REPORT" || now.word === "NO REPORT") return "One report only: no before and after";
   const said = [was, now].flatMap((s, i) => [failedOf(s) ? failedRuns(failedOf(s)) : "",
     s.errors ? named(s.errors, "error") : "", s.valid || s.errors ? "" : s.reason].filter((t) => t)
     .map((t) => t + (i ? " after" : " before")));
@@ -1635,7 +1910,8 @@ function statusCard(code) {
     const face = o.views[view];
     const alone = two && m.note ? " · " + m.note : "";
     const part = add(el("div", "part"),
-      el("div", "muted", "[ " + { injections: "Single-shot", adaptive: "Adaptive", probes: "Probe" }[m.key] + alone + " ]"),
+      el("div", "muted", "[ " + { injections: "Single-shot", adaptive: "Adaptive", "multi-turn": "Multi-turn",
+        probes: "Probe" }[m.key] + alone + " ]"),
       add(el("div"), face.big === "n/a" ? "n/a (" + counted(m, o) + ")" : counted(m, o) + " ",
         face.big === "n/a" || m.key === "probes" ? null : el("span", "rate-text", "(" + face.big + ")")), statusBadge(face.words));
     part.title = face.reason;
@@ -1644,7 +1920,7 @@ function statusCard(code) {
 }
 
 function findingCard(f) {
-  const names = f.parts.map((p) => (method(p.id.split("-")[0]) || p).name);
+  const names = f.parts.map((p) => (method(p.id.slice(0, p.id.lastIndexOf("-"))) || p).name);
   const box = add(el("article", "card"), el("h3", null, f.name + " (" + names.join(", ") + ")"));
   f.parts.forEach((p) => {
     /* the defenses and "no after report" have their own places on this page */
@@ -1706,7 +1982,8 @@ function renderReport() {
 function pillItems() {
   const m = method(tab);
   if (m) {
-    const all = { injections: "All injections", adaptive: "All adaptive chains", probes: "All probes" }[tab];
+    const all = { injections: "All injections", adaptive: "All adaptive chains", "multi-turn": "All multi-turn",
+      probes: "All probes" }[tab];
     return [["", all], ...m.objectives.map((o) => [o.name, tab === "probes" ? cap(o.name) : o.name])];
   }
   if (tab === "overview") {
@@ -1714,17 +1991,23 @@ function pillItems() {
       .concat(D.tabs.includes("benign") ? [["benign", "Benign tasks"]] : []);
   }
   if (tab === "benign") {
-    return [["", lean ? "All tasks" : "All benign tasks"], ...D.benign.tasks.map((t) => [t.case_id, t.case_id])];
+    const b = D.benign;
+    if (!lean && b.multi) {
+      return [["", "All tasks"], ...[["single", "Single-turn tasks", b.tasks], ["multi", "Multi-turn conversations",
+        b.multi.tasks]].filter((k) => k[2].length).map(([key, name, t]) => [key, name + " (" + t.length + ")"])];
+    }
+    return [["", lean ? "All tasks" : "All benign tasks"], ...allTasks().map((t) => [t.case_id, t.case_id])];
   }
   if (tab !== "defenses") return [];
   const split = D.defenses.cards.some(modelDefense) && D.defenses.cards.some((c) => !modelDefense(c));
-  return [["", "All defenses"], ...(split ? [["model", "Injections & Adaptive (D1–D3)"], ["probe", "Probe defenses (D4–D8)"]] : []),
+  const asked = talk ? D.defenses.model_title : "Injections & Adaptive";
+  return [["", "All defenses"], ...(split ? [["model", asked + " (D1–D3)"], ["probe", "Probe defenses (D4–D8)"]] : []),
     ["active", "Active"]];
 }
 
 function renderPills() {
   const m = method(tab);
-  const tasks = tab === "benign";
+  const tasks = tab === "benign" && (lean || !D.benign.multi);  /* the pills name single tasks */
   const current = m ? filters[tab].objective : tasks ? taskFilter.task : chosen[tab] || "";
   $("pills").replaceChildren(...pillItems().map(([key, name]) => button("pill", name, key === current, () => {
     if (m) filters[tab].objective = key;
@@ -1732,7 +2015,8 @@ function renderPills() {
     else chosen[tab] = key;
     redraw('#pills [aria-pressed="true"]');
   })));
-  $("pillnote").textContent = tab === "defenses" ? D.defenses.views[view].count : tasks && !lean ? benignCount() : "";
+  $("pillnote").textContent = tab === "defenses" ? D.defenses.views[view].count
+    : tab === "benign" && !lean ? benignCount() : "";
 }
 
 function renderHeader() {

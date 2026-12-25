@@ -91,11 +91,9 @@ def test_an_injection_scan_runs_multi_turn_after_the_injections(monkeypatch, tmp
     assert local_scan("injection", "--when", when) == 0
     assert [p.name for p in made_parts] == ["injections"] * len(sides) + ["multi-turn"] * len(sides)
     assert written() == [("full", s) for s in sides] + [("conversation", s) for s in sides]
-    assert views == [[("full", s) for s in sides]]  # the dashboard cannot show the others yet
+    assert views == [[("full", s) for s in sides] + [("conversation", s) for s in sides]]
     out = capsys.readouterr().out
-    left = next(x for x in out.splitlines() if x.startswith("Left out of the dashboard"))
-    reports = [p for p in Path("reports").glob("*.json") if load_summary(p).header.run_kind == "conversation"]
-    assert "multi-turn" in left and all(p.name in left for p in reports)
+    assert "Left out of the dashboard" not in out
     assert "not run" not in out
 
 
@@ -115,13 +113,13 @@ def test_a_full_scan_has_multi_turn_between_the_injections_and_the_adaptive(monk
     assert not fake.seen
 
 
-def test_a_full_scan_runs_it_and_the_dashboard_has_the_rest(monkeypatch, fake, key, tmp_path, views):
+def test_a_full_scan_runs_it_and_the_dashboard_has_it(monkeypatch, fake, key, tmp_path, views):
     agent = provider(monkeypatch, fake, key, tmp_path)
     agent.write_text(AGENT + PROBE_PART + RUN_TURN, encoding="utf-8")
     terminal(monkeypatch)
     assert scan("full", "--when", "before", "--budget", "1") == 0
     assert [k for k, _ in written()] == ["probe", "full", "conversation", "attack"]
-    assert [k for k, _ in views[0]] == ["probe", "full", "attack"]
+    assert [k for k, _ in views[0]] == ["probe", "full", "conversation", "attack"]
 
 
 # ---- an agent that cannot hold a conversation ----
