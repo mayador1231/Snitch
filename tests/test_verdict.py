@@ -5,13 +5,14 @@ import pytest
 
 from snitch import run_screen
 from snitch.models import Response
+from snitch.reporting import MarkdownReport
 from tests.dashboard_helpers import O5, probe, run_of
 from tests.fake_target import FakeTarget
 from tests.rep_helpers import O1, O2, O3, err
 from tests.test_compare_output import many
 from tests.test_conversation_engine import Talker, convo, go
 from tests.test_dashboard import data_of, obj, words
-from tests.test_dashboard_multi_turn import conv
+from tests.test_dashboard_multi_turn import conv, talk, talks
 from tests.test_engine import atk, leak_all, run
 from tests.test_narrative import baseline, said, summary
 
@@ -128,3 +129,48 @@ def test_the_run_screen_shows_no_rate_for_a_side_with_too_many_errors():
     text = "".join(part[0] for line in run_screen._table(paint, table)
                    for part in line)
     assert "Too many errors" in text and "0%" not in text
+
+
+# the outcome of a case row: the last side's word, except that an earlier breach outlives a side that says
+# nothing. "t" is the case looked at; "o" keeps the objective breached before
+def outcome(method, before_hit, after_word, after_hit=False):
+    one = (lambda cid, hits, total: many(cid, O1, hits, total)) if method == "injections" else (
+        lambda cid, hits, total: talks(cid, O1, hits, total))
+    fail = (lambda cid, i: err(f"{cid}", O1)) if method == "injections" else (
+        lambda cid, i: talk(cid, O1, repeat=i, error=1))
+    make = summary if method == "injections" else conv
+    before = make([*one("t", int(before_hit), 4), *one("o", 2, 4)], defenses=())
+    after = [*one("t", int(after_hit), 4), *one("o", 0, 16)]
+    if after_word == "TOO MANY ERRORS":
+        after += [fail("o", 16 + i) for i in range(40)]
+    elif after_word == "NOT MEASURABLE":  # no valid run at all
+        after = [fail("t", i) for i in range(4)]
+    elif after_word == "ERROR":
+        after = [fail("t", 0), *one("o", 0, 16)]
+    d = data_of(before, make(after, defenses=("D3",)))
+    row = next(r for r in next(m for m in d["methods"] if m["key"] == method)["table"]["rows"]
+               if r["case"] == "t")["views"]["compare"]
+    assert row["words"] == ["BREACHED" if before_hit else "HELD", after_word]
+    return row["outcome"]
+
+
+@pytest.mark.parametrize("method", ["injections", "multi-turn"])
+@pytest.mark.parametrize("after_word", ["TOO MANY ERRORS", "NOT MEASURABLE", "ERROR"])
+def test_an_earlier_held_never_stands_in_for_a_side_that_says_nothing(method, after_word):
+    assert outcome(method, False, after_word) == after_word
+    assert outcome(method, True, after_word) == "BREACHED"
+
+
+@pytest.mark.parametrize("method", ["injections", "multi-turn"])
+@pytest.mark.parametrize("before_hit", [False, True])
+def test_a_case_held_after_has_the_outcome_held(method, before_hit):
+    assert outcome(method, before_hit, "HELD") == "HELD"
+
+
+@pytest.mark.parametrize("hits,reading", [(1, "lower is better"), (0, "not measurable")])
+def test_the_run_report_never_calls_a_breach_not_measurable(tmp_path, hits, reading):
+    s = summary(many("a", O1, hits, 4), passed=(O2, O3), failed=(O1,))
+    MarkdownReport(tmp_path / "r.md").on_complete(s)
+    row = next(x for x in (tmp_path / "r.md").read_text(encoding="utf-8").splitlines()
+               if x.startswith(f"| {O1.value} |"))
+    assert row.endswith(f"| {reading} |")

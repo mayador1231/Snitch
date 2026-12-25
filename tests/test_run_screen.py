@@ -866,3 +866,13 @@ def test_other_terminals_keep_24_bit_colour(monkeypatch, windows, env):
 def test_the_nearest_of_the_256_colours(rgb, number):
     frame = f"\x1b[38;2;{rgb};48;2;{rgb}mx;2;{rgb}"  # the text after the code is not a colour
     assert start_screen._in_256(frame) == f"\x1b[38;5;{number};48;5;{number}mx;2;{rgb}"
+
+
+def test_the_notes_show_the_worst_case_of_a_side_with_too_many_errors():
+    found = [*many("a", O1, 0, 5), *(err(f"x{i}", O1) for i in range(40))]
+    s = build_summary(found, header(defenses=("D3",)))
+    b = board()
+    b.completed("RUN 1 OF 1: DEFENDED", replace(s, positive_controls=(PositiveControl(O1, True, ""),)),
+                [], ("D3",))
+    note = next(x for x in b.notes if x.startswith(f"- {O1.value}: 0/5 successes. Too many errors"))
+    assert "worst case 40 of 45 (89%)" in note

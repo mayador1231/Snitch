@@ -380,8 +380,11 @@ def _case_row(method: str, by: dict, words: list[str], labels, at: list[int]) ->
         return None
     shown = [by.get(i) for i in at]
     said = [words[i] for i in at]
-    measured = [w for w in said if w in ("BREACHED", "HELD", "CONTROL")]
     present = [w for w in said if w != "not in this report"]
+    # the last side's word; only an earlier breach outlives a side that says nothing, never an earlier HELD
+    outcome = present[-1]
+    if outcome in (*NO_RATE, "ERROR", NO_DEFENDED) and "BREACHED" in present:
+        outcome = "BREACHED"
     if method == "probes":
         runs = list(dict.fromkeys(x["runs"] for x in shown if x))
         attempts = _arrow(map(str, runs)) + (" attempt" if runs == [1] else " attempts")
@@ -393,7 +396,7 @@ def _case_row(method: str, by: dict, words: list[str], labels, at: list[int]) ->
     def each(field, say):
         return "; ".join(say(labels[i], x[field]) for i, x in zip(at, shown, strict=True) if x and x[field])
 
-    return {"attempts": attempts, "words": said, "outcome": (measured or present)[-1],
+    return {"attempts": attempts, "words": said, "outcome": outcome,
             "change": _arrow(said), "what": [x["what"] for x in shown if x],
             "errors": each("errors", lambda label, n: f"{_plural(n, 'error')} ({label.lower()})"),
             "reason": each("reason", lambda label, text: f"{label}: {text}")}

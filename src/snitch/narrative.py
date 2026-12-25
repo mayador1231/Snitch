@@ -265,6 +265,11 @@ def _strengthen(summaries, rows, quote) -> list[str]:
             a, b = summaries[0].results[o], side.results[o]
             say("Spotlighting showed no clear effect here. Do not rely on it.", name,
                 f"{a.successes} of {a.valid} → {_counts(b.successes, b.valid, unit=unit)}")
+        first = summaries[0].results.get(o)
+        # only the before run had nothing to judge (a control that differs would make the pair incomparable)
+        if now.word != UNRATED and not (first and first.valid):
+            say(f"Fix the test before drawing conclusions about {name}: in the before run, "
+                f"{judged[0].reason}.", name, _counts(0, 0, first.errors if first else 0, unit=unit))
         if now.word == UNRATED:
             r = side.results[o]
             say(f"Fix the test before drawing conclusions about {name}: {now.reason}.", name,

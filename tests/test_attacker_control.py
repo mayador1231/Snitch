@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from snitch import weak_agent
-from snitch.reporting import ObjectiveResult, load_summary, verdict
+from snitch.reporting import MarkdownReport, ObjectiveResult, load_summary, verdict
 from tests.attack_sample import rich
 from tests.rep_helpers import O1, O2, O3, four_forms
 from tests.test_dashboard import data_of, obj
@@ -131,3 +131,11 @@ def test_an_older_attack_report_gets_the_same_rule(tmp_path):
     path.write_text(json.dumps(doc), encoding="utf-8")
     s = load_summary(path)
     assert s.format_version == 19 and verdict(s, O1).reason == NOT_CAPABLE.format(4)
+
+
+def test_the_run_report_and_the_reason_of_an_attack_run(tmp_path):
+    s = hello(tmp_path, defenses=("D3",))
+    MarkdownReport(tmp_path / "r.md").on_complete(s)
+    assert "| passed | not measurable |" in (tmp_path / "r.md").read_text(encoding="utf-8")
+    dead = replace(s, results={**s.results, O1: ObjectiveResult(0, 0, 2)})
+    assert verdict(dead, O1).reason == "no valid chains"

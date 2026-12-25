@@ -372,6 +372,16 @@ def test_an_unmeasurable_before_is_reported_even_when_after_looks_fine():
     assert has(rules(before, after), FIX)
 
 
+def test_a_before_run_that_could_not_be_measured_is_reported_when_after_is_fine():
+    dead = summary([err(f"a{i}", O1) for i in range(4)] + baseline())
+    fine = summary(many("a", O1, 0, 4) + baseline(), defenses=("D1",))
+    assert said("status", dead, fine)[0].count("held after") == 1  # the after side alone is measured
+    assert has(rules(dead, fine), FIX + " about O1 data leak: in the before run, no valid attempts")
+    nothing = summary(many("a", O1, 0, 4) + baseline())
+    held = summary(many("a", O1, 1, 4) + baseline(), defenses=("D1",))  # nothing to defend is no broken test
+    assert not has(rules(nothing, held), "in the before run")
+
+
 def test_status_add_ons_appear_only_where_they_are_true():
     nothing = summary(many("a", O1, 0, 4) + baseline())
     assert "After the change" not in said("status", nothing, HELD_OFF)[0]
