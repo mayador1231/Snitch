@@ -32,15 +32,17 @@ both = pytest.mark.parametrize("fail, said", [(redirect, REDIRECT), (too_large, 
 
 
 # ---- what ollama_request raises: a run's error finding is "Type: message" ----
-def test_a_redirect_says_what_to_do_and_repeats_nothing_the_server_sent(no_proxies):  # noqa: F811
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_a_redirect_says_what_to_do_and_repeats_nothing_the_server_sent(no_proxies, code):  # noqa: F811
     headers = [("Location", f"http://{SECRET}.test/x")]
-    with answering(302, SECRET.encode(), headers) as (url, _):
+    with answering(code, SECRET.encode(), headers) as (url, _):
         with pytest.raises(urllib.error.HTTPError) as e:
             targets.ollama_request(url + "/api/tags", 5)
     assert f"{type(e.value).__name__}: {e.value}" == (
-        "HTTPError: HTTP Error 302: redirects are not followed; set SNITCH_OLLAMA_URL to Ollama's own "
+        f"HTTPError: HTTP Error {code}: redirects are not followed; set SNITCH_OLLAMA_URL to Ollama's own "
         "address")
-    assert e.value.code == 302 and not _transient(e.value)
+    assert e.value.code == code and not _transient(e.value)
+    assert targets.ollama_advice(e.value) == REDIRECT.replace("302", str(code))
 
 
 def test_another_error_status_keeps_its_reason(no_proxies):  # noqa: F811
@@ -102,6 +104,19 @@ def test_the_attacker_preflight(monkeypatch, fail, said):
 
 
 # ---- the status line and the menu ----
+def test_a_refusal_names_the_address_the_user_set(capsys, monkeypatch):
+    monkeypatch.setenv("SNITCH_MODEL", MODEL)
+    monkeypatch.setenv("SNITCH_AGENT_FILE", str(TINY))
+
+    def closed(url, timeout, body=None):
+        raise ConnectionRefusedError()
+
+    hint = status(closed).hint
+    menu = drive(capsys, "m", "q", "q", fetch=closed).out.split("Provider and model")[-1]
+    for text in (hint, menu):  # the request itself goes to 127.0.0.1
+        assert f"Nothing is listening at {OLLAMA_URL}." in text and "127.0.0.1" not in text
+
+
 @both
 def test_the_status_line_and_the_provider_menu(capsys, monkeypatch, fail, said):
     monkeypatch.setenv("SNITCH_MODEL", MODEL)

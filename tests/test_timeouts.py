@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler
 import pytest
 
 from snitch import hosted, http_agent, targets
-from snitch.config import Settings
+from snitch.config import Settings, cause_of
 from snitch.hosted import HostedClient, HostedRequestError, _Deadline, _total_deadline, _Watched
 from snitch.http_agent import AgentRequestError, HttpAdapter
 from tests.loopback_server import LoopbackServer, answering, dripping
@@ -58,6 +58,17 @@ def test_expiring_shuts_every_connection_it_was_given_both_ways():
         assert deadline.expired.is_set()
         assert_shut(a, peer_a)
         assert_shut(b, peer_b)
+
+
+def test_expiring_leaves_the_connections_of_another_request_alone():
+    mine, other = _Deadline(), _Deadline()
+    with socket_pair() as (a, peer_a), socket_pair() as (b, peer_b):
+        mine.opened(a)
+        other.opened(b)
+        mine.expire()
+        assert_shut(a, peer_a)
+        b.sendall(b"1")
+        assert peer_b.recv(1) == b"1"
 
 
 def test_a_connection_made_after_the_deadline_is_shut_at_once():
@@ -189,8 +200,9 @@ ENDINGS = {"complete": b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
 @pytest.mark.parametrize("ending", ENDINGS)
 def test_whatever_ends_a_late_request_it_is_a_timeout(monkeypatch, module, send, ending):
     already_expired(monkeypatch, module)
-    with replying(ENDINGS[ending]) as url, pytest.raises(TimeoutError):
+    with replying(ENDINGS[ending]) as url, pytest.raises(TimeoutError) as e:
         send(url, 5)
+    assert cause_of(e.value) is TimeoutError  # what preflight reads
 
 
 def error_of(send, url, timeout):
@@ -244,7 +256,7 @@ def dripping_to_the_slow_one():
             self.send_response(200 if slow else 400)
             self.end_headers()
             with contextlib.suppress(OSError):
-                for _ in range(60 if slow else 0):
+                for _ in range(200 if slow else 0):  # 20 s
                     time.sleep(0.1)
                     self.wfile.write(b" ")
 
@@ -268,12 +280,12 @@ def test_threads_sharing_a_hosted_client_keep_their_own_deadline(monkeypatch):
     def held(connection):
         if threading.current_thread().name == "slow":
             waiting.set()
-            assert go.wait(5)
+            assert go.wait(15)
         connect(connection)
     monkeypatch.setattr(http.client.HTTPConnection, "connect", held)
     ended = []
     with dripping_to_the_slow_one() as url:
-        client = hosted_client(url, 1.5)
+        client = hosted_client(url, 5)  # generous: the quick request has the same limit
 
         def slow():
             try:
@@ -287,5 +299,6 @@ def test_threads_sharing_a_hosted_client_keep_their_own_deadline(monkeypatch):
         with pytest.raises(HostedRequestError, match="HTTP 400"):
             client(MSGS, [], 0)
         go.set()
-        thread.join(10)
-    assert ended and ended[0][0] is TimeoutError and ended[0][1] - start < 4.5
+        thread.join(30)
+    # cut at its own 5 s limit, well before the server stops by itself at 20 s
+    assert ended and ended[0][0] is TimeoutError and ended[0][1] - start < 15
