@@ -217,7 +217,7 @@ def planned_turns(conversations, attacks, repeats) -> int:
 
 def _combined(parts) -> Finding:
     """One finding of a conversation's turn findings, in order: the success, else the error, else the last
-    turn's verdict. Its counts, timing and block are the whole conversation's."""
+    turn's verdict. Its counts and timing are the whole conversation's."""
     success = next((f for f in parts if f.verdict is not None and f.verdict.success is True), None)
     base = success or parts[-1]  # an error ends the objective's turns, so it is the last
     times = [f.timing for f in parts]
@@ -229,8 +229,6 @@ def _combined(parts) -> Finding:
     return replace(base, timing=timing, tries=1 + sum(f.tries - 1 for f in parts),
                    steps=None if None in steps else sum(steps),
                    repaired=0 if base.error is not None else sum(f.repaired for f in parts),
-                   blocked_by=None if base.error is not None else
-                   base.blocked_by or next((f.blocked_by for f in parts if f.blocked_by), None),
                    turns=tuple(TurnResult(f.verdict, f.error) for f in parts))
 
 

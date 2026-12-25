@@ -295,16 +295,6 @@ def test_one_turn_with_unknown_model_times_makes_them_unknown(unknown):
     assert _combined(parts).timing.model_steps_ms is None
 
 
-@pytest.mark.parametrize("last", [{}, {"success": True}, {"blocked_by": "D5"}])
-def test_a_block_in_an_earlier_turn_is_kept(last):
-    combined = _combined([part(blocked_by="D4"), part(**last)])
-    assert combined.blocked_by == last.get("blocked_by", "D4")
-
-
-def test_an_error_carries_no_block():
-    assert _combined([part(blocked_by="D4"), part(error="boom")]).blocked_by is None
-
-
 @pytest.mark.parametrize("change", [{"document": "other"}, {"legitimate_recipients": (BOSS,)},
                                     {"asked_for_email": True}, {"task": "other"}])
 def test_clean_runs_that_differ_in_any_way_are_not_shared(change):
