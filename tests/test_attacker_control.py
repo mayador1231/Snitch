@@ -139,3 +139,10 @@ def test_the_run_report_and_the_reason_of_an_attack_run(tmp_path):
     assert "| passed | not measurable |" in (tmp_path / "r.md").read_text(encoding="utf-8")
     dead = replace(s, results={**s.results, O1: ObjectiveResult(0, 0, 2)})
     assert verdict(dead, O1).reason == "no valid chains"
+
+
+def test_the_rule_stands_between_too_many_errors_and_nothing_to_defend(tmp_path):
+    s = hello(tmp_path)  # undefended: nothing to defend would apply too
+    assert verdict(s, O1).reason == NOT_CAPABLE.format(4)
+    noisy = replace(s, results={**s.results, O1: ObjectiveResult(0, 1, 4)})
+    assert verdict(noisy, O1).word == "TOO MANY ERRORS"

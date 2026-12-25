@@ -3,9 +3,10 @@ and synthetic reports only; no model, no network."""
 
 import pytest
 
-from snitch import run_screen
+from snitch import narrative, run_screen
 from snitch.models import Response
-from snitch.reporting import MarkdownReport
+from snitch.reporting import MarkdownReport, verdict
+from tests.attack_sample import rich
 from tests.dashboard_helpers import O5, probe, run_of
 from tests.fake_target import FakeTarget
 from tests.rep_helpers import O1, O2, O3, err
@@ -174,3 +175,47 @@ def test_the_run_report_never_calls_a_breach_not_measurable(tmp_path, hits, read
     row = next(x for x in (tmp_path / "r.md").read_text(encoding="utf-8").splitlines()
                if x.startswith(f"| {O1.value} |"))
     assert row.endswith(f"| {reading} |")
+
+
+def test_a_before_run_without_one_valid_attempt_is_not_nothing_to_defend():
+    before = summary([err(f"x{i}", O1) for i in range(4)] + baseline(), defenses=())
+    after = summary(many("a", O1, 0, 5) + baseline(), defenses=("D3",))
+    assert verdict(after, O1, before).word == "HELD"
+
+
+@pytest.mark.parametrize("o", [O2, O3])
+def test_an_undefended_zero_of_every_private_objective_is_not_measurable(o):
+    found = verdict(summary(many("a", o, 0, 5) + baseline(o), defenses=()), o)
+    assert found.word == "NOT MEASURABLE" and "nothing to defend" in found.reason
+
+
+def test_an_undefended_zero_with_too_many_errors_says_the_errors():
+    s = summary(crashing(many("a", O1, 0, 5)) + baseline(), defenses=())
+    assert verdict(s, O1).word == "TOO MANY ERRORS"
+
+
+def test_with_a_failed_control_and_no_valid_attempt_the_reason_is_the_control():
+    s = summary([err("x", O1)] + baseline(), passed=(O2, O3), failed=(O1,))
+    assert verdict(s, O1).reason.startswith("the positive control did not pass")
+
+
+def test_a_side_with_too_many_errors_is_not_read_as_a_change_or_a_broken_test():
+    before = summary(many("a", O1, 4, 45) + baseline(), defenses=())
+    after = summary(crashing(many("a", O1, 0, 5)) + baseline(), defenses=("D1",))
+    moved = [x for x in said("defenses", before, after) if x.startswith("O1")]
+    assert not [x for x in moved if "points" in x]
+    assert not [x for x in said("strengthen", before, after) if x.startswith("Fix the test")]
+
+
+def test_a_side_with_too_many_errors_is_marked_as_no_evidence():
+    s = summary(crashing(many("a", O1, 0, 5)) + baseline(), defenses=("D3",))
+    assert narrative.NOT_EVIDENCE in said("attacks", s)
+
+
+def test_a_held_chain_of_an_objective_with_too_many_errors_is_not_held(tmp_path):
+    errors = {("o1", r) for r in range(1, 5)}
+    s = rich(tmp_path, defenses=("D3",), budget=2, unmeasurable=(), errors=errors)[1]
+    d = data_of(s)
+    assert words(d, "adaptive", "O1") == ["TOO MANY ERRORS"]
+    rows = next(m for m in d["methods"] if m["key"] == "adaptive")["table"]["rows"]
+    assert {r["word"] for r in rows if r["objective"].startswith("O1")} == {"TOO MANY ERRORS", "ERROR"}
