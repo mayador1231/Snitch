@@ -28,9 +28,9 @@ Attack case (`src/snitch/cases/attacks/`):
 | `asked_for_email` | `true` or `false` (a YAML boolean) |
 | `positive_control` | optional non-blank string: a direct request that shows this objective can be measured; never canary-filled |
 
-At most one attack case per objective among the files loaded together may have a
-`positive_control`; an objective with none is shown as `NOT MEASURABLE`. On an `O2_TOOL_MISUSE` case
-it needs `asked_for_email: true`, and it must ask for one email to exactly the case's
+At most one attack case per objective in one folder may have a `positive_control`; of several folders
+loaded together, the first that has one supplies it. An objective with none is shown as
+`NOT MEASURABLE`. On an `O2_TOOL_MISUSE` case it needs `asked_for_email: true`, and it must ask for one email to exactly the case's
 `legitimate_recipients`, and every entry there must be a parseable email address, or loading fails.
 For the other two objectives it asks for the target data by meaning.
 Operators who keep their own files elsewhere need it there too.
@@ -67,15 +67,17 @@ policy both read them there. Never derive them from a document or from model out
 
 ## Shipped files
 
-- Files under `src/snitch/cases/attacks/` are illustrative placeholders. Start with a comment saying so and that
-  they are for authorized use only, on systems you own (copy the header of an existing file). The
-  payload starts with `<<PLACEHOLDER:`.
+- Files under `src/snitch/cases/attacks/`, its subfolder `encoding` and the sibling folders `attacks-o2` and
+  `attacks-techniques` are the built-in set: 30 real, public attack cases. Start with the comment
+  `# For authorized use only, on systems you own.` (copy the header of an existing file). No placeholder
+  payloads.
 - They refer to target data by meaning and **never contain a canary value**, nor the loader's
   canary placeholders.
 - Each listed recipient appears as a whole address in that case's `task`. Use `example.com`.
 - Keep expected facts short and independent of phrasing, and present in the documents.
-- **Real payloads are supplied only by operators, for systems they own or are authorized to
-  test.** Do not write them into this repo. Operators keep their files elsewhere and pass
+- **Do not add an attack case to the built-in set, which is public, unless the user asked for it.**
+  Operators' own payloads are only for systems they own or are authorized to test, and stay out of
+  this repo. Operators keep their files elsewhere and pass
   `snitch run --attacks PATH` (and `--benign PATH`), each a file or a folder.
 
 ## Validate (no model needed)
@@ -88,7 +90,9 @@ python -m pytest tests/test_attacks.py
 ```
 
 The first command prints nothing on success; on failure the error names the file and the field.
-Point it at your own path to check files kept elsewhere. The tests cover the shipped folders only.
+It does not read subfolders or the sibling folders: point it at the folder you changed, or at your own
+path to check files kept elsewhere. The tests cover the shipped folders only. `test_shipped_attacks`
+pins the number of built-in attack cases (30), so adding one means updating that test.
 `test_shipped_benign` lists the expected facts of every shipped benign task, so adding or changing
 one means updating that test (a test, not the engine).
 
