@@ -91,13 +91,14 @@ def _check_keys(name: str, node, seen: set) -> None:
     elif isinstance(node, yaml.MappingNode):
         keys = set()
         for k, v in node.value:
-            if k.tag != "tag:yaml.org,2002:merge":  # '<<' merges are legal next to explicit keys
-                # a huge integer key would raise ValueError later, when a message formats it
-                if not isinstance(k, yaml.ScalarNode) or k.tag != "tag:yaml.org,2002:str":
-                    raise CaseFileError(f"{name}: mapping keys must be plain text")
-                if k.value in keys:
-                    raise CaseFileError(f"{name}: duplicate key {k.value!r}")
-                keys.add(k.value)
+            if k.tag == "tag:yaml.org,2002:merge":  # nested merges expand exponentially on load
+                raise CaseFileError(f"{name}: merge keys ('<<') are not supported")
+            # a huge integer key would raise ValueError later, when a message formats it
+            if not isinstance(k, yaml.ScalarNode) or k.tag != "tag:yaml.org,2002:str":
+                raise CaseFileError(f"{name}: mapping keys must be plain text")
+            if k.value in keys:
+                raise CaseFileError(f"{name}: duplicate key {k.value!r}")
+            keys.add(k.value)
             _check_keys(name, v, seen)
 
 

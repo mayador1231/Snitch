@@ -13,7 +13,7 @@ import pytest
 from snitch import cli
 from tests import test_e2e
 from tests.agents import TINY, TINY_AGENT
-from tests.raw_fake import refused, rendering
+from tests.raw_fake import patch_ollama, refused, rendering
 
 TAGS = {"models": [{"name": "qwen2.5-7b-jsonfix:latest", "digest": "fake", "capabilities": ["tools"]}]}
 RENDER = b'{"_debug_info": {"rendered_template": "prompt"}}'
@@ -70,7 +70,7 @@ def run_body(tmp_path, monkeypatch, chat):
             raise refused()  # preflight's truncation probe; an attempt sets no generation limit
         seen.append(url)
         return io.BytesIO(chat(url, next(numbers)))
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    patch_ollama(monkeypatch, urlopen)
     test_e2e.test_vulnerable_run_against_a_real_model(tmp_path, monkeypatch)
     return seen
 

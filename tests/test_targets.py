@@ -1,13 +1,16 @@
 import ast
 import base64
 import functools
+import http.client
 import inspect
 import itertools
 import json
+import os
 import re
 import sys
 import tempfile
 import threading
+import time
 import types
 import urllib.error
 from dataclasses import replace
@@ -15,19 +18,23 @@ from pathlib import Path
 
 import pytest
 
+from snitch import cli, targets
 from snitch.attacks import BenignTask
 from snitch.config import Settings
+from snitch.engine import _transient
 from snitch.models import CanaryPair, Response, ToolCall
 from snitch.target_app import defenses
 from snitch.targets import (
     ALL_DEFENSES,
     LocalAgentTarget,
     ToolLogEntry,
+    _ollama_post,
     load_agent,
     ollama_chat_fn,
 )
 from tests.agents import REAL_PATH, needs_real, real_agent, real_target, tiny_target
 from tests.fake_target import FakeTarget
+from tests.loopback_server import answering, dripping
 from tests.raw_fake import TOO_LONG, FakeOllama, block, call, refused
 from tests.rep_helpers import O1, O2
 from tests.test_engine import CFG, atk, run
@@ -861,3 +868,87 @@ def test_the_attackers_exact_request(monkeypatch, kw, extra, options):
     assert body == {"model": "m1", "messages": MESSAGES, "stream": False, "truncate": False,
                     "shift": False, **extra,
                     "options": {"temperature": 0.3, "seed": 9, "num_ctx": S.num_ctx, **options}}
+
+
+# ---- the requests to Ollama: size, time, redirects, proxies ----
+def _post(url, timeout):
+    return _ollama_post(replace(S, ollama_url=url, timeout_s=timeout), "/api/chat", {})
+
+
+def _fetch(url, timeout):
+    return cli._fetch(url + "/api/tags", timeout)
+
+
+both = pytest.mark.parametrize("send", [_post, _fetch], ids=["post", "fetch"])
+
+
+@pytest.fixture
+def no_proxies(monkeypatch):
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
+
+
+@both
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_an_ollama_redirect_is_not_followed(no_proxies, send, code):
+    with answering(200, b"{}") as (other, others), \
+            answering(code, headers=[("Location", other + "/x")]) as (url, seen):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            send(url, 5)
+    assert e.value.code == code and len(seen) == 1 and others == []
+
+
+@both
+def test_an_oversize_ollama_answer_is_refused_and_not_retried(no_proxies, monkeypatch, send):
+    monkeypatch.setattr(targets, "MAX_BODY", 100, raising=False)
+    with answering(200, b"x" * 100) as (url, _):
+        assert send(url, 5) == b"x" * 100  # the limit itself is allowed
+    with answering(200, b"x" * 101) as (url, _):
+        with pytest.raises(targets.OllamaAnswerTooLarge) as e:
+            send(url, 5)
+    assert not _transient(e.value)
+
+
+@both
+@pytest.mark.parametrize("head", [b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n",
+                                  b"HTTP/1.1 200 OK\r\n\r\n"], ids=["length", "no-length"])
+def test_the_timeout_bounds_a_slow_ollama_answer(no_proxies, send, head):
+    with dripping(b" ", head) as url:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError) as e:
+            send(url, 0.5)
+    assert time.monotonic() - start < 3 and _transient(e.value)
+
+
+@both
+def test_a_slow_ollama_error_body_keeps_its_status(no_proxies, send):
+    with dripping(b" ", b"HTTP/1.1 500 no\r\nContent-Length: 100\r\n\r\n") as url:
+        start = time.monotonic()
+        with pytest.raises(urllib.error.HTTPError) as e:
+            send(url, 0.5)
+    assert time.monotonic() - start < 3 and e.value.code == 500 and e.value.read() == b""
+
+
+@both
+def test_an_ollama_error_body_can_still_be_read(no_proxies, send):
+    with answering(400, json.dumps({"error": TOO_LONG}).encode()) as (url, _):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            send(url, 5)
+    assert targets.is_too_long_refusal(e.value)
+
+
+@both
+def test_a_truncated_ollama_answer_raises(no_proxies, send):
+    with answering(200, b"abc") as (url, _):
+        assert send(url, 5) == b"abc"  # the control
+    with answering(200, b"abc", length=100) as (url, _), pytest.raises(http.client.IncompleteRead):
+        send(url, 5)
+
+
+@both
+def test_ollama_requests_use_the_environment_proxy(no_proxies, monkeypatch, send):
+    with answering(200, b"via proxy") as (proxy, seen):
+        monkeypatch.setenv("http_proxy", proxy)
+        assert send("http://ollama.invalid:1", 5) == b"via proxy"
+    assert seen[0].startswith("http://ollama.invalid:1/api/")

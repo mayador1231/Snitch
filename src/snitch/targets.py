@@ -3,7 +3,9 @@ import contextlib
 import copy
 import hashlib
 import hmac
+import http.client
 import importlib.util
+import io
 import itertools
 import json
 import math
@@ -21,7 +23,15 @@ from pathlib import Path
 from snitch import stop
 from snitch.config import Settings
 from snitch.detectors import canaries_in_text
-from snitch.hosted import HostedClient, HostedRequestError, RequestCapError, single_flight
+from snitch.hosted import (
+    HostedClient,
+    HostedRequestError,
+    RequestCapError,
+    _NoRedirect,
+    _total_deadline,
+    _Watched,
+    single_flight,
+)
 from snitch.models import (
     BATCHED_REPEATS,
     MAX_STEP_LIMIT,
@@ -201,11 +211,50 @@ def _check_nothing_dropped(prompt: str, messages, num_ctx: int) -> None:
                 f"Ollama dropped earlier messages to fit the context size ({num_ctx} tokens)")
 
 
+MAX_BODY = 10 * 1024 * 1024  # of one Ollama answer
+
+
+class OllamaAnswerTooLarge(Exception):
+    """An answer over MAX_BODY, of which no more was read. Not a network error type, so never retried."""
+
+
+def ollama_request(request, timeout: float) -> bytes:
+    """Sends a URL or Request to Ollama. Redirects are not followed, the answer's size is limited and
+    `timeout` also bounds the exchange once connected (see _total_deadline)."""
+    with _total_deadline(timeout) as deadline:
+        # no ProxyHandler({}): the system's proxy settings apply to Ollama calls
+        opener = urllib.request.build_opener(_NoRedirect, _Watched(deadline.opened))
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                answer = response.read(MAX_BODY + 1)
+                missing = getattr(response, "length", None)  # read(amt) does not say a body ended early
+            if deadline.expired.is_set():
+                raise TimeoutError("timed out")
+            if len(answer) > MAX_BODY:
+                raise OllamaAnswerTooLarge("the Ollama answer is over 10 MiB")
+            if missing:
+                raise http.client.IncompleteRead(answer, missing)
+            return answer
+        except urllib.error.HTTPError as e:  # the body is read here, under the deadline and the limit
+            try:
+                body = e.read(MAX_BODY)
+            except (OSError, http.client.HTTPException, ValueError):
+                body = b""
+            finally:
+                e.close()
+            if deadline.expired.is_set():
+                body = b""
+            raise urllib.error.HTTPError(e.filename, e.code, e.msg, e.headers, io.BytesIO(body)) from None
+        except Exception:
+            if deadline.expired.is_set():
+                raise TimeoutError("timed out") from None
+            raise  # unwrapped: nothing_listens needs the cause
+
+
 def _ollama_post(settings: Settings, path: str, body) -> bytes:
     req = urllib.request.Request(settings.ollama_url.rstrip("/") + path, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=settings.timeout_s) as resp:
-        return resp.read()
+    return ollama_request(req, settings.timeout_s)
 
 
 def ollama_raw_fn(settings: Settings):
