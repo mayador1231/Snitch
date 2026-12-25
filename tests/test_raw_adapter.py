@@ -11,7 +11,7 @@ from snitch.models import CanaryPair
 from snitch.target_app import defenses
 from snitch.targets import RenderOnlyError, ollama_raw_fn
 from tests.agents import needs_real, real_agent, real_target, tiny_target
-from tests.raw_fake import PROMPT, TOO_LONG, FakeOllama, block, call, refused
+from tests.raw_fake import PROMPT, TOO_LONG, FakeOllama, block, call, patch_ollama, refused
 from tests.test_engine import CFG, O1, atk, res, run
 
 S = Settings(model="m1", temperature=0.3, seed=7, max_workers=1, repeats=1, timeout_s=12.5,
@@ -87,7 +87,7 @@ def test_a_transient_failure_on_either_request_redoes_both(monkeypatch, failure,
         if pending and req.full_url.endswith("/api/" + where):
             raise pending.pop()
         return answer
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    patch_ollama(monkeypatch, urlopen)
     s = run(tiny_target(cfg), [atk("a1")], cfg=cfg)
     assert res(s, O1) == (0, 2, 0) and s.total_retries == 1
     first = ["chat"] if where == "chat" else ["chat", "generate"]

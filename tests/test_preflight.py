@@ -11,11 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from snitch import cli
+from snitch import cli, targets
 from snitch.config import Settings
 from snitch.reporting import load_summary
 from tests.agents import TINY, TINY_AGENT, tiny_target
-from tests.raw_fake import TOO_LONG, refused, rendering
+from tests.loopback_server import answering
+from tests.raw_fake import TOO_LONG, patch_ollama, refused, rendering
 from tests.test_raw_adapter import BAD_RENDERS, MARK
 
 MODEL = "qwen2.5-7b-jsonfix"
@@ -333,7 +334,7 @@ def test_the_default_fetch_sends_a_get_or_a_json_post_with_the_timeout(monkeypat
                          req.get_header("Content-type"), timeout))
         server.answers["/api/generate"] = refused()  # a body can be read only once
         return io.BytesIO(server(seen[-1][0], timeout))
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    patch_ollama(monkeypatch, urlopen)
     assert cli.preflight(S, TOOLS) == ("d1", "0.40.19")
     assert [(s[0], s[1], s[3], s[4]) for s in seen] == [
         (BASE + "/api/tags", "GET", None, 5), (BASE + "/api/version", "GET", None, 5),
@@ -427,3 +428,16 @@ def test_the_attacker_preflight_needs_an_installed_model_with_a_digest(tags, mat
 
 def test_an_unreadable_version_makes_the_attacker_version_unknown():
     assert cli.ollama_attacker_preflight(ATTACKER, chat_server(version={"nope": 1})) == "unknown"
+
+
+def test_an_oversize_ollama_answer_is_a_one_line_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(targets, "MAX_BODY", 100, raising=False)
+    monkeypatch.setenv("SNITCH_MODEL", MODEL)
+    monkeypatch.setenv("SNITCH_AGENT_FILE", str(TINY))
+    with answering(200, json.dumps(TAGS).encode() + b" " * 100) as (url, seen):
+        monkeypatch.setenv("SNITCH_OLLAMA_URL", url)
+        code = cli.main(["run", "--mode", "vulnerable"], make_target=no_target)
+    out, err = capsys.readouterr()
+    assert code == 1 and seen == ["/api/tags"] and not (tmp_path / "reports").exists()
+    assert out == "" and len(err.splitlines()) == 1 and "Cannot reach Ollama at" in err

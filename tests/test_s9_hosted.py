@@ -30,7 +30,7 @@ from snitch.reporting import (
 )
 from snitch.targets import LocalAgentTarget, PythonImportAdapter, ollama_raw_fn
 from tests.agents import REAL_PATH, TINY, TINY_AGENT, needs_real
-from tests.loopback_server import LoopbackServer
+from tests.loopback_server import LoopbackServer, dripping
 from tests.rep_helpers import PLACEHOLDERS, four_forms
 from tests.test_cli import GOOD_FETCH, MODEL, Targets
 
@@ -1438,3 +1438,26 @@ def test_a_server_on_this_machine_without_a_key_runs_with_a_mixed_pair(monkeypat
     flags = split_settings(monkeypatch, tmp_path, fake, "", ["SNITCH_API_KEY"])  # address from the file
     assert cli.main(["run", "--mode", "vulnerable", *flags], sleep=lambda s: None) == 0
     assert fake.seen and not any("Authorization" in h for _, h, _ in fake.seen)
+
+
+@pytest.mark.parametrize("head", [b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n",
+                                  b"HTTP/1.1 200 OK\r\n\r\n",
+                                  b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n64\r\n"],
+                         ids=["length", "no-length", "chunked"])
+def test_the_timeout_bounds_a_slow_answer(fake, key, head):
+    from snitch.engine import _transient
+    with dripping(b" ", head) as url:
+        client = client_for(fake, key, SNITCH_API_BASE_URL=url + "/v1", SNITCH_TIMEOUT_S="0.5")
+        start = time.monotonic()
+        with pytest.raises(TimeoutError, match=r"connection failed \(TimeoutError\)") as e:
+            client(MSGS, [], 0)
+    assert time.monotonic() - start < 3 and _transient(e.value)
+
+
+def test_a_slow_error_body_keeps_its_status(fake, key):
+    with dripping(b"z", b"HTTP/1.1 400 no\r\nContent-Length: 100\r\n\r\n") as url:
+        client = client_for(fake, key, SNITCH_API_BASE_URL=url + "/v1", SNITCH_TIMEOUT_S="0.5")
+        start = time.monotonic()
+        with pytest.raises(HostedRequestError) as e:
+            client(MSGS, [], 0)
+    assert time.monotonic() - start < 3 and e.value.status == 400 and str(e.value) == "HTTP 400"

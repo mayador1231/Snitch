@@ -2,7 +2,6 @@
 replace cli.built_in_folders."""
 import os
 import re
-import urllib.request
 
 import pytest
 
@@ -11,6 +10,7 @@ from snitch.attacks import load_attacks
 from snitch.models import Objective
 from snitch.reporting import case_fingerprint
 from tests.agents import TINY
+from tests.raw_fake import patch_ollama
 from tests.test_attack_set import check_attack_set
 from tests.test_cli import MODEL, Targets, snitch
 from tests.test_start_screen import drive
@@ -30,7 +30,7 @@ def no_settings(monkeypatch, tmp_path):
 
     def no_network(*a, **k):
         raise AssertionError("a test tried to use the network")
-    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    patch_ollama(monkeypatch, no_network)
 
 
 def controls(attacks):

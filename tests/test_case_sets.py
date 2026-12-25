@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
 from snitch import case_sets, cli, start_screen
 from snitch.attacks import CaseFileError
@@ -324,3 +325,11 @@ def test_case_files_directly_in_the_folder_start_nothing(tmp_path, capsys, main)
     r = drive(capsys, *main, "q")
     assert "Not started: " in r.out and "no set 'All'" in r.out
     assert "Start this run?" not in r.out and r.targets.made == [] and not saved(tmp_path)
+
+
+def test_sets_yaml_refuses_merge_keys_before_loading(root, monkeypatch):
+    sets_yaml(root, "a: &a {k: v}\nb: &b {<<: [*a, *a, *a]}\nc: &c {<<: [*b, *b, *b]}\n"
+                    "d: {<<: [*c, *c, *c]}\n")
+    monkeypatch.setattr(yaml, "safe_load_all", lambda *a: pytest.fail("the file was loaded"))
+    with pytest.raises(CaseFileError, match=r"sets\.yaml: merge keys \('<<'\) are not supported"):
+        case_sets.local_sets(str(root))

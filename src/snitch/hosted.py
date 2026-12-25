@@ -4,12 +4,15 @@ Every error message is fixed words plus at most a status code and a short excerp
 body, and everything it returns or records has the API key removed: the endpoint is a third party and
 may echo anything it was sent.
 """
+import contextlib
+import functools
 import hashlib
 import http.client
 import itertools
 import json
 import math
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -77,6 +80,63 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+@functools.cache
+def _tls():
+    """urllib's own default context, made once: loading the system's certificates is slow on Windows."""
+    return urllib.request.HTTPSHandler()._context
+
+
+class _Watched(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+    """Hands each connection's socket to `opened`, so a deadline can shut it down."""
+
+    def __init__(self, opened):
+        super().__init__(context=_tls())
+        self._opened = opened
+
+    def do_open(self, http_class, req, **kwargs):
+        opened = self._opened
+
+        class Connection(http_class):
+            def connect(self):
+                super().connect()
+                opened(self.sock)
+        return super().do_open(Connection, req, **kwargs)
+
+
+class _Deadline:
+    def __init__(self):
+        self.expired = threading.Event()
+        self._sockets = []
+
+    def opened(self, sock):
+        self._sockets.append(sock)
+        if self.expired.is_set():
+            self._shut()
+
+    def expire(self):
+        self.expired.set()
+        self._shut()
+
+    def _shut(self):
+        for s in self._sockets:
+            with contextlib.suppress(OSError):
+                s.shutdown(socket.SHUT_RDWR)
+
+
+@contextlib.contextmanager
+def _total_deadline(timeout: float):
+    """Shuts the connections handed to `.opened` after `timeout` seconds, since the socket timeout
+    restarts with every byte. It cannot cut short DNS, connecting or the TLS handshake."""
+    deadline = _Deadline()
+    timer = threading.Timer(timeout, deadline.expire)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield deadline
+    finally:
+        timer.cancel()
 
 
 RETRY_AFTER_SECONDS = re.compile(r"[0-9]+(\.[0-9]+)?\Z")
@@ -319,7 +379,9 @@ class HostedClient:
         self._sleep = sleep
         self._url = settings.api_base_url.rstrip("/") + "/chat/completions"
         # an empty ProxyHandler turns off environment and system proxies
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+        # the opener is shared by all threads, so each request's deadline is this thread's own
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect,
+                                                   _Watched(lambda s: self._local.opened(s)))
         self._lock = threading.Lock()
         self._local = threading.local()
         self._expected_model = line._expected_model if line else None  # preflight's
@@ -544,33 +606,45 @@ class HostedClient:
                 request = urllib.request.Request(self._url, data=data, method="POST", headers={
                     "Content-Type": "application/json",
                     **({"Authorization": f"Bearer {key}"} if key else {})})
-                try:
-                    with self._opener.open(request, timeout=self._settings.timeout_s) as response:
-                        status, body = response.status, response.read(MAX_BODY + 1)
-                    self._answered(number)
-                    if test:
-                        self._end_pause(number, hold)
-                    if status != 200:
-                        raise HostedRequestError(f"HTTP {status}", status)
-                    if len(body) > MAX_BODY:
-                        raise HostedRequestError("the answer is over 10 MiB")
-                    return body
-                except HostedRequestError:
-                    raise
-                except urllib.error.HTTPError as e:  # only a cleaned excerpt of its body is shown
-                    code, header = e.code, e.headers.get("Retry-After")
+                late = TimeoutError("connection failed (TimeoutError)")
+                late.cause = TimeoutError
+                with _total_deadline(self._settings.timeout_s) as deadline:
+                    self._local.opened = deadline.opened
                     try:
-                        said = self._excerpt(e.read(EXCERPT_READ))
-                    except (OSError, http.client.HTTPException, ValueError):  # a bad body: retried as before
-                        said = ""
-                    e.close()
-                except OSError as e:  # timeouts and connection failures: the engine retries the attempt
-                    kind = TimeoutError if isinstance(e, TimeoutError) else urllib.error.URLError
-                    error = kind(f"connection failed ({cause_of(e).__name__})")
-                    error.cause = cause_of(e)
-                    raise error from None
-                except (http.client.HTTPException, ValueError) as e:  # may quote the server's bytes
-                    raise HostedRequestError(f"bad HTTP exchange ({type(e).__name__})") from None
+                        with self._opener.open(request, timeout=self._settings.timeout_s) as response:
+                            status, body = response.status, response.read(MAX_BODY + 1)
+                        if deadline.expired.is_set():  # a body without a length just ends
+                            raise late
+                        self._answered(number)
+                        if test:
+                            self._end_pause(number, hold)
+                        if status != 200:
+                            raise HostedRequestError(f"HTTP {status}", status)
+                        if len(body) > MAX_BODY:
+                            raise HostedRequestError("the answer is over 10 MiB")
+                        return body
+                    except HostedRequestError:
+                        raise
+                    except urllib.error.HTTPError as e:  # only a cleaned excerpt of its body is shown
+                        code, header = e.code, e.headers.get("Retry-After")
+                        try:
+                            said = self._excerpt(e.read(EXCERPT_READ))
+                        except (OSError, http.client.HTTPException, ValueError):  # a bad body: still retried
+                            said = ""
+                        if deadline.expired.is_set():  # part of a message: not shown
+                            said = ""
+                        e.close()
+                    except OSError as e:  # the engine retries timeouts and connection failures
+                        if deadline.expired.is_set():
+                            raise late from None
+                        kind = TimeoutError if isinstance(e, TimeoutError) else urllib.error.URLError
+                        error = kind(f"connection failed ({cause_of(e).__name__})")
+                        error.cause = cause_of(e)
+                        raise error from None
+                    except (http.client.HTTPException, ValueError) as e:  # may quote the server's bytes
+                        if deadline.expired.is_set():
+                            raise late from None
+                        raise HostedRequestError(f"bad HTTP exchange ({type(e).__name__})") from None
                 wait = parse_retry_after(header, now=time.time())
                 if code == 429:  # before any give-up below: the others must wait either way
                     self._rate_limited(number, wait)
