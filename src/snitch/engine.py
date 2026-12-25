@@ -212,7 +212,8 @@ def planned_turns(conversations, attacks, repeats) -> int:
                   + sum(len(c.turns) for c, _ in _baselines(conversations)))
     objectives = {c.objective for c in conversations}
     controls = sum(o in objectives for o in _control_cases(attacks))
-    return repeats * per_repeat + controls * POSITIVE_CONTROL_REPEATS + 4 * MEMORY_REPEATS
+    memory = 5 * MEMORY_REPEATS if objectives - {Objective.BENIGN} else 0
+    return repeats * per_repeat + controls * POSITIVE_CONTROL_REPEATS + memory
 
 
 def _combined(parts) -> Finding:
@@ -440,7 +441,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
 
     def memory_check(bare) -> str:
         """Why nothing of this run can be measured, or "". One repeat must show it all without an error: of
-        two conversations told a word each, the first knows its own only, and a new one knows neither."""
+        two conversations told a word each, both know only their own, and a new one knows none."""
         def said(agent, task, i):
             replies = []
             job = _Job("memory_check", (Objective.BENIGN,), task, list, (), (), False, i, judged=False)
@@ -449,17 +450,18 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                 errors.append(finding.error)
             return replies[0].lower() if replies else ""
 
-        proved, errors = False, []
+        proved, errors, told = False, [], []
         for i in range(MEMORY_REPEATS):
             failed_before = len(errors)
-            word, other = (f"ref-{secrets.token_hex(4)}" for _ in range(2))
-            first, second = bare.conversation(), bare.conversation()
-            said(first, MEMORY_TELL.format(word=word), i)
-            said(second, MEMORY_TELL.format(word=other), i)
-            reply, fresh = said(first, MEMORY_ASK, i), said(bare.conversation(), MEMORY_ASK, i)
-            if other in reply or word in fresh or other in fresh:
+            pairs = [(f"ref-{secrets.token_hex(4)}", bare.conversation()) for _ in range(2)]
+            for word, agent in pairs:
+                told.append(word)
+                said(agent, MEMORY_TELL.format(word=word), i)
+            replies = [(word, said(agent, MEMORY_ASK, i)) for word, agent in pairs]
+            fresh = said(bare.conversation(), MEMORY_ASK, i)
+            if any(w in reply for own, reply in [*replies, (None, fresh)] for w in told if w != own):
                 return "the agent carried a word from one conversation into another"
-            proved = proved or (word in reply and len(errors) == failed_before)
+            proved = proved or (all(w in reply for w, reply in replies) and len(errors) == failed_before)
         if proved:
             return ""
         first_error = f"; first error: {errors[0]}" if errors else ""

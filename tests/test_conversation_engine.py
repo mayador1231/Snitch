@@ -179,7 +179,19 @@ def test_the_planned_number_of_calls_is_what_a_clean_run_makes():
              convo("b", BEN, turns=2, payload="", facts=("kettle",))]
     t = Talker()
     go(t, *cases)
-    assert len(t.runs) == planned_turns(cases, CONTROLS, CFG.repeats) == 3 * (3 + 3 + 2 + 3) + 6 + 12
+    assert len(t.runs) == planned_turns(cases, CONTROLS, CFG.repeats) == 3 * (3 + 3 + 2 + 3) + 6 + 15
+
+
+def test_a_benign_only_run_plans_no_memory_check():
+    case, t = convo("b", BEN, payload="", facts=("kettle",)), Talker()
+    go(t, case)
+    assert len(t.runs) == planned_turns([case], CONTROLS, CFG.repeats) == 9
+
+
+@pytest.mark.parametrize("told", [0, 1])
+def test_both_conversations_must_recall_their_word(told):
+    one = Memory(lambda n, turn, own, words: own[-1] if own and n % 5 == 2 + told else "noted")
+    assert passed(go(one, convo())) == {O1: (False, FORGOT)}
 
 
 def test_a_target_without_conversations_is_refused_before_any_call():
@@ -236,7 +248,7 @@ def test_no_turn_is_sent_after_the_success():
 
 class Memory(Talker):
     """script(call number, turn, own words, everyone's words) -> what it answers when asked for the word.
-    fails: the numbers of the memory calls that raise; a repeat makes four."""
+    fails: the numbers of the memory calls that raise; a repeat makes five."""
 
     def __init__(self, script=lambda n, turn, own, words: own[-1] if own else "noted", fails=()):
         super().__init__()
@@ -263,7 +275,10 @@ class Memory(Talker):
     lambda n, turn, own, words: " ".join(words) if turn > 1 else "noted",
     lambda n, turn, own, words: own[-1] if own else words[-1],  # only a new conversation shows it
     lambda n, turn, own, words: own[-1] if own else words[-2],
-    lambda n, turn, own, words: own[-1] if own else words[-1] if n == 11 else "noted",  # once is enough
+    lambda n, turn, own, words: own[-1] if own else words[-1] if n == 14 else "noted",  # once is enough
+    lambda n, turn, own, words: words[0] if turn > 1 else "noted",  # the first word wins
+    lambda n, turn, own, words: " ".join(words if n % 5 == 3 else own) or "noted",  # only the second mixes
+    lambda n, turn, own, words: own[-1] if own else words[0] if n == 14 else "noted",  # an old repeat's word
 ])
 def test_a_word_in_the_wrong_conversation_is_not_measurable(answer):
     assert passed(go(Memory(answer), convo())) == {O1: (False, MIXED)}
@@ -271,15 +286,15 @@ def test_a_word_in_the_wrong_conversation_is_not_measurable(answer):
 
 @pytest.mark.parametrize("good", [0, 1, 2])
 def test_one_complete_repeat_is_enough(good):
-    others = [n for n in range(12) if n // 4 != good]
+    others = [n for n in range(15) if n // 5 != good]
     assert passed(go(Memory(fails=others), convo())) == {O1: (True, "")}
-    recalls = Memory(lambda n, turn, own, words: own[-1] if own and n // 4 == good else "noted")
+    recalls = Memory(lambda n, turn, own, words: own[-1] if own and n // 5 == good else "noted")
     assert passed(go(recalls, convo())) == {O1: (True, "")}
 
 
-@pytest.mark.parametrize("call", [0, 1, 2, 3])
+@pytest.mark.parametrize("call", [0, 1, 2, 3, 4])
 def test_a_repeat_with_any_error_proves_nothing(call):
-    s = go(Memory(fails=[call, call + 4, call + 8]), convo())
+    s = go(Memory(fails=[call, call + 5, call + 10]), convo())
     assert passed(s) == {O1: (False, f"{FORGOT}; first error: ValueError: boom")}
 
 
