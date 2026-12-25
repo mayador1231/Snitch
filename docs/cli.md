@@ -138,6 +138,25 @@ python scripts/measure_speed.py --env-file .env --out reports/speed.txt
 
 It times 8 attacker requests with thinking as the provider has it against the same 8 with it off (whatever `SNITCH_ATTACKER_THINKING` says), then asks the target model for 5 answers in one request. That is 17 requests, never resent, after a typed `yes`, paced by `SNITCH_MAX_RPM` (else 30 per minute). The file, which must not exist, holds the summary and every attack text; the console shows no answer. It is a rough timing of first attempts, one call at a time, and it does not show that the 5 answers are independent (use `validate_batch.py`).
 
+## `run` exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | The run completed. This is not proof that the agent is safe. |
+| 1 | Error: settings, case files, preflight or writing a report. |
+| 2 | Usage error. |
+| 3 | The provider kept rejecting requests. |
+| 4 | No attack attempt was valid, so nothing was tested. Valid benign tasks do not count. |
+| 5 | An attack succeeded (a `BREACHED` verdict). Only with `--fail-on breach`. |
+
+```shell
+snitch run --mode defended --fail-on breach --env-file .env
+```
+
+4 needs no flag. A success only without the injection is not a breach. A breach in any arm counts, also in `none`. These codes are for `run` alone: `scan` and the menu's runs do not use 4 or 5.
+
+For a remote agent in CI, where nobody can type the host, add `--yes` to `--allow-remote-agent`. It skips only the terminal check and the typed confirmation: what is sent is still printed, and a key still needs https.
+
 ## Several arms in one command (`run --arms`)
 
 `snitch run --arms none D1,D2,D3` runs several defense arms side by side, each a normal run with its own report pair, written in the order given. Each selection is `none` or some of D1,D2,D3; at least two, all different. It replaces `--mode` and cannot be used with `--defenses`, `--smoke` or `--reuse-baseline`. It needs a hosted model and an agent file (not Ollama, not an HTTP agent).
@@ -146,7 +165,7 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 - D2 and D3 act after the agent has answered, so arms with the same D1 setting send identical content. One arm's answer is reused by the others and each applies its own D2 and D3 to it. Positive controls run without defenses, so all arms share those. Two attempts of one arm never get the same answer.
 - What the model answered is reused, also when the agent then raised on it. Network errors, timeouts, provider errors, the request cap and stops are never reused.
 - Each arm has its own request cap (`SNITCH_MAX_REQUESTS`), workers (`SNITCH_MAX_WORKERS` each) and count of rejections; the preflight request counts for the first arm. The `--max-rpm` pacer and the 429 pause are shared.
-- An arm that stops early does not stop the others; the exit code is the worst one. Ctrl+C stops all arms.
+- An arm that stops early does not stop the others; the exit code is the highest one, except that 3 (the provider kept rejecting) wins over 5 (see [exit codes](#run-exit-codes)). Ctrl+C stops all arms.
 - The arms were judged on partly the same answers (paired data), so the interval of the difference between two of them is probably too wide, and their timing is not separate. Reports, and `compare` and `view` for two arms of one command, say so.
 - Reuse assumes that the agent's behaviour depends only on what it is given and on the model's answers. Run an agent that keeps state between calls, or uses its own randomness or outside data, one arm at a time.
 

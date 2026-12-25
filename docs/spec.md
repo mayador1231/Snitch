@@ -60,7 +60,7 @@
 - [Task 6: Targets and the bundled DocAssistant (Adapter)](spec/task-06.md)
 - [Task 7: Reporting (Observer)](spec/task-07.md)
 - [Task 8: Engine](spec/task-08.md)
-- [Task 9: Command line, README, end-to-end](spec/task-09.md)
+- [Task 9: Command line, README, end-to-end](spec/task-09.md) (includes the `run` exit codes, 0 to 5)
 - [Task 10: Raw-mode tool-call reader (approved; built)](spec/task-10.md)
 - [Task 11: Runtime safety: one worker, a longer timeout, no silent truncation (approved; built)](spec/task-11.md)
 - [Task 12: Adapter seam (S1)](spec/task-12.md)
