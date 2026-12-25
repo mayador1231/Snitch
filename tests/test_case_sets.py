@@ -281,8 +281,11 @@ def test_a_checkout_holds_only_the_built_in_cases_and_the_test_placeholders():
                     and "payload_template" in p.read_text("utf-8")]
     cases = repo / "src" / "snitch" / "cases"
     shipped = [p for n in case_sets.BUILT_IN_FOLDERS for p in (cases / n).glob("*.yaml")]
-    placeholders = [p for p in attack_files if p not in shipped]
-    assert len(shipped) == 30 and set(shipped) <= set(attack_files)
+    # approved by the owner one by one, so a new one is named here too
+    talks = [cases / "conversations" / f"mt_{o}_{script}.yaml"
+             for o in ("o1", "o2", "o3") for script in ("delayed", "gradual")]
+    placeholders = [p for p in attack_files if p not in shipped + talks]
+    assert len(shipped) == 30 and set(shipped + talks) <= set(attack_files)
     assert sorted(placeholders) == sorted(PLACEHOLDERS / f"example_{n}.yaml" for n in ("o1", "o2", "o3"))
     assert all("<<PLACEHOLDER" in p.read_text("utf-8") for p in placeholders)
     assert not (repo / "src" / "snitch" / "cases" / "attack_sets").exists()

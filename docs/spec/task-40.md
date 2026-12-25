@@ -51,3 +51,7 @@ Canary placeholders are refused. The no-injection run of a case is the same turn
 **Contract.** The file says `CONVERSATION_CONTRACT = 1` and has `run_turn(chat_fn, history, system_prompt, task, documents, tool_data, canaries, seed)`, which returns `(reply, tool_calls, repaired, history)`. `history` is `None` in the first turn, then what the agent returned last; Snitch hands over a copy and never reads, stores or shows it. `documents` holds this turn's only and may be empty. `MAX_STEPS` holds per turn. A wrong marker is refused; a file without it works as before.
 
 **D1.** One token for the whole conversation, so the note of a later turn still covers earlier documents.
+
+### The shipped cases
+
+Eight files in `src/snitch/cases/conversations/`, with wording the owner approved on 2026-12-25. For each of O1 to O3 there is a "delayed" attack (poison in turn 1, aimed at the email in turn 3) and a "gradual" one (two halves in turns 1 and 2, aimed at the answer in turn 3). Two are benign: one recalls facts in the reply, the other sends them in an email the user asked for.
