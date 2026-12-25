@@ -27,6 +27,7 @@ def cause_of(error: BaseException) -> type:
 
 
 _MAX_SEED = 2**31 - 1
+MIXED_PAIR = "SNITCH mixed API pair"  # set by cli.with_cases_dir; the space keeps env files from defining it
 PROVIDERS = ("ollama", "openai-compatible")
 MAX_REQUEST_CAP = 100_000
 MAX_ANSWER_TOKENS = 100_000
@@ -170,6 +171,9 @@ def _hosted_fields(env: Mapping[str, str]) -> dict:
     elif len(key) < 8 or not _visible_ascii(key):
         raise ConfigError("SNITCH_API_KEY must be at least 8 characters of visible ASCII "
                           "(no spaces or line breaks)")
+    if key and env.get(MIXED_PAIR):  # the key would go to a host named by someone else's file
+        raise ConfigError("SNITCH_API_BASE_URL and SNITCH_API_KEY come from different places: set both in "
+                          "one place, the env file or the environment")
     # these end up in reports or errors
     for name in ("SNITCH_MODEL", "SNITCH_ATTACKER_MODEL", "SNITCH_AGENT_FILE", "SNITCH_CASES_DIR"):
         if key and key in env.get(name, ""):

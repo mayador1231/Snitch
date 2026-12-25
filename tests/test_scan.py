@@ -19,6 +19,7 @@ from snitch import cli, start_screen
 from snitch.config import Settings
 from snitch.http_agent import make_agent_target
 from snitch.reporting import load_summary
+from snitch.targets import load_agent
 from tests.loopback_server import LoopbackServer
 from tests.raw_fake import TOO_LONG, rendering
 from tests.test_arms import AGENT, leaky
@@ -1051,3 +1052,49 @@ def test_each_report_records_and_sends_its_own_extra(monkeypatch, fake, key, tmp
     bodies = [body for _, _, body in fake.seen]
     assert {(b["who"], "tools" in b, "seed" in b) for b in bodies} == \
         {("target", True, True), ("attacker", False, False)}
+
+
+# ---- the key and the address must come from one place ----
+DEAD_OLLAMA = "http://127.0.0.1:9"  # nothing listens: no test here may reach a real Ollama
+
+
+def ollama_fetch(agent):
+    return fetch_of({"models": [entry()]}, tools=load_agent(str(agent)).TOOLS)
+
+
+def split(monkeypatch, tmp_path, fake, key, name):
+    """An Ollama target and a hosted attacker: `name` in the environment, the rest in ./.env."""
+    agent = provider(monkeypatch, fake, key, tmp_path)
+    env = env_for(fake, key, SNITCH_AGENT_FILE=str(agent), SNITCH_REPEATS="2",
+                  SNITCH_PROVIDER="ollama", SNITCH_MODEL=MODEL,
+                  SNITCH_OLLAMA_URL=DEAD_OLLAMA)
+    for k in env:
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv(name, env.pop(name))
+    path = tmp_path / ".env"
+    path.write_text("".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8")
+    return str(path), ollama_fetch(agent)
+
+
+@pytest.mark.parametrize("name", ["SNITCH_API_KEY", "SNITCH_API_BASE_URL"])
+@pytest.mark.parametrize("argv", [["scan", "full", "--when", "before"],
+                                  ["attack", "--attacker", "hosted", "--mode", "vulnerable"]],
+                         ids=["scan", "attack"])
+def test_a_hosted_attacker_is_not_sent_a_key_from_another_place(monkeypatch, fake, key, tmp_path, capsys,
+                                                                name, argv):
+    path, fetch = split(monkeypatch, tmp_path, fake, key, name)
+    terminal(monkeypatch)
+    assert cli.main([*argv, "--env-file", path], fetch=fetch, make_target=Targets(),
+                    sleep=lambda s: None) == 1
+    out, err = capsys.readouterr()
+    assert not fake.seen and key not in out + err
+    assert "SNITCH_API_BASE_URL and SNITCH_API_KEY" in err
+
+
+@pytest.mark.parametrize("name", ["SNITCH_API_KEY", "SNITCH_API_BASE_URL"])
+def test_the_menu_full_scan_does_not_send_a_key_from_another_place(monkeypatch, fake, key, tmp_path, capsys,
+                                                                   name):
+    _, fetch = split(monkeypatch, tmp_path, fake, key, name)
+    r = drive(capsys, "1", "2", "1", "1", "q", fetch=fetch, targets=Targets())
+    assert not fake.seen and key not in r.out + r.err
+    assert "Not started:" in r.out and "SNITCH_API_BASE_URL and SNITCH_API_KEY" in r.out

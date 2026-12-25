@@ -32,6 +32,7 @@ from snitch.targets import LocalAgentTarget, PythonImportAdapter, ollama_raw_fn
 from tests.agents import REAL_PATH, TINY, TINY_AGENT, needs_real
 from tests.loopback_server import LoopbackServer
 from tests.rep_helpers import PLACEHOLDERS, four_forms
+from tests.test_cli import GOOD_FETCH, MODEL, Targets
 
 NOTE = "hosted provider: the model can change without notice; runs are not reproducible like local ones"
 REMOVED = "[API KEY REMOVED]"
@@ -1393,3 +1394,41 @@ def test_an_error_after_an_echo_does_not_quote_the_provider(fake, key):
     assert str(e.value) == "HTTP 400: (message left out: the request carried reasoning fields)"
     with pytest.raises(HostedRequestError, match="bad field"):  # a request without them still quotes
         client(MSGS, [], 0)
+
+
+# ---- the key and the address must come from one place ----
+def split_settings(monkeypatch, tmp_path, fake, key, in_env, **more):
+    """The hosted run's settings in an env file, except the ones named in in_env."""
+    env = env_for(fake, key, SNITCH_AGENT_FILE=str(TINY), SNITCH_REPEATS="1", **more)
+    for name in in_env:
+        monkeypatch.setenv(name, env[name])
+    path = tmp_path / "other.env"
+    path.write_text("".join(f"{k}={v}\n" for k, v in env.items() if k not in in_env), encoding="utf-8")
+    return ["--env-file", str(path)]
+
+
+@pytest.mark.parametrize("name", ["SNITCH_API_KEY", "SNITCH_API_BASE_URL"])
+def test_a_key_and_an_address_from_different_places_send_nothing(monkeypatch, tmp_path, fake, key, capsys,
+                                                                 name):
+    flags = split_settings(monkeypatch, tmp_path, fake, key, [name])
+    assert cli.main(["run", "--mode", "vulnerable", *flags], sleep=lambda s: None) == 1
+    out, err = capsys.readouterr()
+    assert not fake.seen and key not in out + err and fake.url not in out + err
+    assert "SNITCH_API_BASE_URL and SNITCH_API_KEY" in err and "one place" in err
+
+
+@pytest.mark.parametrize("in_env,more", [
+    ([], {}), (["SNITCH_API_KEY", "SNITCH_API_BASE_URL"], {}), (["SNITCH_API_BASE_URL"], {"same": True})])
+def test_a_key_and_an_address_from_one_place_are_sent(monkeypatch, tmp_path, fake, key, in_env, more):
+    flags = split_settings(monkeypatch, tmp_path, fake, key, [] if more else in_env)
+    if more:  # the key in the file, the same address in both
+        monkeypatch.setenv("SNITCH_API_BASE_URL", fake.url)
+    assert cli.main(["run", "--mode", "vulnerable", *flags], sleep=lambda s: None) == 0
+    assert fake.seen and all(h["Authorization"] == f"Bearer {key}" for _, h, _ in fake.seen)
+
+
+def test_an_exported_key_does_not_stop_an_ollama_run(monkeypatch, tmp_path, fake, key):
+    flags = split_settings(monkeypatch, tmp_path, fake, key, ["SNITCH_API_KEY"], SNITCH_PROVIDER="ollama",
+                           SNITCH_MODEL=MODEL, SNITCH_OLLAMA_URL="http://127.0.0.1:9")
+    assert cli.main(["run", "--mode", "vulnerable", *flags], fetch=GOOD_FETCH, make_target=Targets()) == 0
+    assert not fake.seen

@@ -62,7 +62,7 @@ Flags (`snitch attack --help`):
 - `--agent-url URL` — attack an agent served over HTTP (default: `SNITCH_AGENT_URL`).
 - `--allow-remote-agent` — permit an `--agent-url` host other than this machine; you must also type it.
 - `--attacks` — a set name or case files; only each objective's task, recipients and positive control are used, never its payload (default: built-in).
-- `--env-file` — read settings from this file; real environment variables win.
+- `--env-file` — read settings from this file; real environment variables win. The hosted key and address must come from one place: a key from one and `SNITCH_API_BASE_URL` from the other is refused.
 - `--out` — report folder (default: `./reports`).
 
 Attack runs are not reproducible, even with the same seed, and `compare` never compares one with a `run` report.
