@@ -125,6 +125,12 @@ def test_a_breach_in_one_arm(monkeypatch, fake, key, tmp_path, capsys):
     assert not any(r.successes for o, r in got["D2,D3"].results.items() if o.name != "BENIGN")
 
 
+def test_a_breach_in_a_later_arm(monkeypatch, fake, key, tmp_path, capsys):
+    setup(monkeypatch, fake, key, tmp_path)
+    assert arms("o", "D2,D3", "none") == 5
+    assert "[none] exit 5" in capsys.readouterr().err
+
+
 def test_clean_arms(monkeypatch, fake, key, tmp_path):
     setup(monkeypatch, fake, key, tmp_path)
     fake.reply = lambda n, body: answer()
@@ -141,6 +147,17 @@ def test_a_rejecting_provider_wins_over_a_breach(monkeypatch, fake, key, tmp_pat
     fake.reply = reply
     assert arms("o", "none", "D1") == 3
     assert "[none] exit 5" in capsys.readouterr().err  # the other arm did breach
+
+
+def test_an_arm_without_a_valid_attack_wins_over_a_rejecting_provider(monkeypatch, fake, key, tmp_path):
+    setup(monkeypatch, fake, key, tmp_path, SNITCH_MAX_RETRIES="0")
+
+    def reply(n, body):
+        if len(body["messages"]) != 4:  # the preflight probe and each first call
+            return leaky(n, body)
+        return (503 if "UNTRUSTED_DOCUMENT" in body["messages"][0]["content"] else 400), {}, {}
+    fake.reply = reply
+    assert arms("o", "none", "D1") == 4
 
 
 # ---- scan and the start menu keep their exit codes ----

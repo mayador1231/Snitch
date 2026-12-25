@@ -153,7 +153,7 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 snitch run --mode defended --fail-on breach --env-file .env
 ```
 
-4 needs no flag. A success only without the injection is not a breach. A breach in any arm counts, also in `none`. These codes are for `run` alone: `scan` and the menu's runs do not use 4 or 5.
+4 needs no flag. In a single run 4 and 5 outrank 1 when a report could not be written. With `--fail-on breach`, a `NOT MEASURABLE` or `TOO MANY ERRORS` verdict with no successful attack still exits 0. A success only without the injection is not a breach. A breach in any arm counts, also in `none`. These codes are for `run` alone: `scan` and the menu's runs do not use 4 or 5.
 
 For a remote agent in CI, where nobody can type the host, add `--yes` to `--allow-remote-agent`. It skips only the terminal check and the typed confirmation: what is sent is still printed, and a key still needs https.
 
