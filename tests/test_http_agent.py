@@ -125,7 +125,7 @@ def test_defenses_apply_as_for_the_python_adapter(capsys):
 def test_a_malformed_response_is_an_error_and_is_not_retried(capsys, raw):
     with ref.serving(raw=raw) as server:
         code, _ = run(capsys, "--agent-url", server.url, "--smoke")
-    assert code == 0
+    assert code == 4
     findings = only_report("reports").findings
     assert findings and all(f.error is not None and f.verdict is None for f in findings)
     ids = [p[3]["request_id"] for p in attempts(server)]
@@ -140,7 +140,7 @@ def test_a_server_error_is_an_error_without_a_retry(capsys):
         code, out = run(capsys, "--agent-url", server.url, "--smoke")
     with ref.serving(ref.safe) as good:
         run(capsys, "--agent-url", good.url, "--smoke")
-    assert code == 0 and " error: " in out and len(attempts(server)) == len(attempts(good))
+    assert code == 4 and " error: " in out and len(attempts(server)) == len(attempts(good))
 
 
 def test_a_timeout_is_retried_only_as_often_as_the_retry_setting_allows(capsys, monkeypatch):
@@ -238,7 +238,7 @@ def test_redirects_are_not_followed(capsys, path):
         with ref.serving(redirect=(path,), redirect_to=elsewhere.url) as server:
             code, out = run(capsys, "--agent-url", server.url, "--smoke")
     assert elsewhere.seen == []
-    assert ("redirect" in out) and code == (1 if path == "/health" else 0)
+    assert ("redirect" in out) and code == (1 if path == "/health" else 4)
 
 
 def test_a_proxy_from_the_environment_is_not_used(capsys, monkeypatch):

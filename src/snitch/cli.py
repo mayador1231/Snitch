@@ -86,6 +86,7 @@ from snitch.reporting import (
     printable,
     reuse_problems,
     same_command,
+    verdict_summary,
 )
 from snitch.stop import ProviderRejecting, RunStopped
 from snitch.targets import (
@@ -473,8 +474,8 @@ def _agent_key(file_env: dict, settings: Settings) -> str:
     return key
 
 
-def _confirm_remote(settings: Settings, allowed: bool) -> None:
-    """A host other than this machine needs the flag and then its name typed."""
+def _confirm_remote(settings: Settings, allowed: bool, yes: bool = False) -> None:
+    """A host other than this machine needs the flag, and its name typed unless --yes."""
     url = parse_agent_url(settings.agent_url)
     if url.local:
         return
@@ -483,13 +484,15 @@ def _confirm_remote(settings: Settings, allowed: bool) -> None:
                        "server you own there, add --allow-remote-agent.")
     if settings.agent_key and not url.https:
         raise CliError("SNITCH_AGENT_KEY is sent to a remote host only over https")
-    if not sys.stdin.isatty():
+    if not yes and not sys.stdin.isatty():
         raise CliError("a remote agent must be confirmed by typing, so run this in a terminal")
     print(f"HTTP agent at {url.host_port}\n"
           f"Sent to {url.host_port}: the attack texts, documents, fake canaries, the agent's instructions,\n"
           "private notes and tool definitions" + (", with your key as authorization.\n"
                                                   if settings.agent_key else ".\n")
           + "Only attack a system you own or may test.")
+    if yes:
+        return
     try:
         typed = input(f"Type {url.host_port} to continue: ")
     except (EOFError, KeyboardInterrupt):
@@ -507,9 +510,9 @@ def _health(agent: HttpAdapter, timeout: float) -> dict:
             f"{e}.",)) from None
 
 
-def _http_agent(settings: Settings, allow_remote: bool) -> HttpAdapter:
+def _http_agent(settings: Settings, allow_remote: bool, yes: bool = False) -> HttpAdapter:
     """Confirmed and answering its health request."""
-    _confirm_remote(settings, allow_remote)
+    _confirm_remote(settings, allow_remote, yes)
     agent = HttpAdapter(settings.agent_url, settings.agent_key, settings.timeout_s)
     _health(agent, min(PREFLIGHT_TIMEOUT_S, settings.timeout_s))
     return agent
@@ -663,7 +666,7 @@ def _connect(args, settings: Settings, agent, defenses, fetch, make_target, slee
     client, fingerprint = None, "not used"
     if settings.agent_url:
         digest = ollama_version = fingerprint = "not used"
-        server = _http_agent(settings, args.allow_remote_agent)
+        server = _http_agent(settings, args.allow_remote_agent, getattr(args, "yes", False))
         if getattr(args, "multi_turn", False) and not server.holds_conversations:
             raise ConversationsUnsupported(
                 f"the agent at {server.agent_id} cannot hold a conversation: its health answer must state "
@@ -730,17 +733,18 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
             if client is not None:
                 print(f"Hosted requests: {client.requests_sent} of cap {settings.max_requests} "
                       "(this run's probe)")
+            summary = reused
             hub = ReportHub(listeners)
             hub.publish(reused)
             pair.failures.extend(hub.failures)
         else:
             try:
-                run_engine(target, attacks, benign, default_detectors(), listeners,
-                           settings, base_document, digest, sorted(defenses), sleep=sleep,
-                           listener_failures=pair.failures, ollama_version=ollama_version,
-                           run_kind="smoke" if args.smoke else "full", system_fingerprint=fingerprint,
-                           hosted_usage=None if client is None else client.usage,
-                           control=getattr(progress, "control", None), conversations=conversations)
+                summary = run_engine(
+                    target, attacks, benign, default_detectors(), listeners, settings, base_document, digest,
+                    sorted(defenses), sleep=sleep, listener_failures=pair.failures,
+                    ollama_version=ollama_version, run_kind="smoke" if args.smoke else "full",
+                    system_fingerprint=fingerprint, hosted_usage=None if client is None else client.usage,
+                    control=getattr(progress, "control", None), conversations=conversations)
             except ProviderRejecting as rejected:
                 return _provider_rejecting(rejected, pair.paths[1])
             except RunStopped as stopped:  # the reserved pair is removed below; only this name is offered
@@ -754,12 +758,27 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     finally:
         pair.discard()
     _note_written(args, pair.written)
-    return pair.announce(progress=progress)
+    return max(pair.announce(progress=progress), _outcome_code(args, summary, progress))
 
 
 def _note_written(args, paths) -> None:
     """`scan` collects the reports each part wrote."""
     getattr(args, "written", []).extend(paths)
+
+
+def _outcome_code(args, summary, progress, mark: str = "") -> int:
+    """4: no valid attack attempt; 5: a breach with --fail-on breach; else 0. A scan's parts and a run the
+    start screen started keep 0."""
+    if getattr(args, "scan", False) or progress is not None:
+        return 0
+    breached, any_valid = verdict_summary(summary)
+    if not any_valid:
+        print(f"{mark}exit 4: no attack attempt was valid, so this run tested nothing", file=sys.stderr)
+        return 4
+    if breached and args.fail_on == "breach":
+        print(f"{mark}exit 5: an attack succeeded (--fail-on breach)", file=sys.stderr)
+        return 5
+    return 0
 
 
 # ---- run --arms ----
@@ -808,7 +827,7 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
     clients = [first, *(HostedClient(settings, sleep=sleep, line=first) for _ in names[1:])]
     controls = [stop.Control(getattr(progress, "control", None)) for _ in names]
     ended = [threading.Event() for _ in names]
-    pairs, outcomes = [], {}
+    pairs, outcomes, summaries = [], {}, {}
 
     def run_one(n):
         name, client, pair, reuse = names[n], clients[n], pairs[n], store.arm()
@@ -819,12 +838,13 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
                                                "reused": reuse.reused}}
         try:
             client.share_first, client.batch = True, settings.batch_repeats
-            run_engine(base.arm(args.arms[n], client, reuse), attacks, benign, default_detectors(),
-                       [ConsoleProgress(arm=name, lock=console) if progress is None
-                        else progress.arm(n, args.arms[n]), *pair.writers], settings, base_document,
-                       digest, sorted(args.arms[n]), sleep=sleep, listener_failures=pair.failures,
-                       ollama_version=ollama_version, system_fingerprint=fingerprint, canaries=canaries,
-                       hosted_usage=usage, control=controls[n])
+            summaries[n] = run_engine(
+                base.arm(args.arms[n], client, reuse), attacks, benign, default_detectors(),
+                [ConsoleProgress(arm=name, lock=console) if progress is None
+                 else progress.arm(n, args.arms[n]), *pair.writers],
+                settings, base_document, digest, sorted(args.arms[n]), sleep=sleep,
+                listener_failures=pair.failures, ollama_version=ollama_version,
+                system_fingerprint=fingerprint, canaries=canaries, hosted_usage=usage, control=controls[n])
             if first.unsupported:
                 raise CliError(first.unsupported)
             pair.done()
@@ -848,11 +868,12 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
     finally:
         for pair in pairs:
             pair.discard()
-    code, halted = 0, []
+    code, halted, rejected = 0, [], False
     for n, (name, pair) in enumerate(zip(names, pairs, strict=True)):
         e = outcomes.get(n)
         if e is None:
-            code = max(code, pair.announce(f"[{name}] ", progress))
+            code = max(code, pair.announce(f"[{name}] ", progress),
+                       _outcome_code(args, summaries[n], progress, f"[{name}] "))
             continue
         if (progress is not None and isinstance(e, RunStopped) and not isinstance(e, ProviderRejecting)
                 and not first.unsupported):  # that stop is the provider's, not a hand's
@@ -863,7 +884,7 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
         if first.unsupported:  # said once, below
             code = max(code, 1)
         elif isinstance(e, ProviderRejecting):
-            code = max(code, _provider_rejecting(e, pair.paths[1]))
+            code, rejected = max(code, _provider_rejecting(e, pair.paths[1])), True
         else:
             print(f"error: Arm {name}: {type(e).__name__}: {printable(e)}", file=sys.stderr)
             code = max(code, 1)
@@ -872,7 +893,7 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
     if halted:
         halted[0].others = halted[1:]
         raise halted[0]
-    return code
+    return 3 if rejected and code == 5 else code  # a rejecting provider outranks a breach
 
 
 # ---- attack ----
@@ -1683,13 +1704,24 @@ def _budget(value: str) -> int:
     return int(value)
 
 
+RUN_EXIT_CODES = """exit codes:
+  0  the run completed (not proof that the agent is safe)
+  1  error: settings, case files, preflight or writing a report
+  2  usage error
+  3  the provider kept rejecting requests
+  4  no attack attempt was valid, so nothing was tested
+  5  an attack succeeded (only with --fail-on breach)
+With --arms the highest code wins, except that 3 wins over 5."""
+
+
 def _parser():
     """The parser and each command's own."""
     parser = argparse.ArgumentParser(prog="snitch", allow_abbrev=False,
                                      description="Test an LLM agent against indirect prompt injection.")
     parser.add_argument("--version", action="version", version=f"snitch {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
-    run = sub.add_parser("run", allow_abbrev=False, help="run the attack and benign cases")
+    run = sub.add_parser("run", allow_abbrev=False, help="run the attack and benign cases",
+                         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=RUN_EXIT_CODES)
     what = run.add_mutually_exclusive_group(required=True)
     what.add_argument("--mode", choices=("vulnerable", "defended"))
     what.add_argument("--arms", nargs="+", metavar="SEL",
@@ -1724,7 +1756,12 @@ def _parser():
                      help="attack an agent served over HTTP (docs/http-agent.md) instead of an agent file "
                           "(default: SNITCH_AGENT_URL)")
     run.add_argument("--allow-remote-agent", action="store_true",
-                     help="permit an --agent-url host other than this machine; you must also type it")
+                     help="permit an --agent-url host other than this machine; you must also type it, "
+                          "or pass --yes")
+    run.add_argument("--yes", action="store_true",
+                     help="with --allow-remote-agent: do not ask to type the host (for CI)")
+    run.add_argument("--fail-on", choices=("breach",),
+                     help="exit 5 if an attack succeeded, also one in any arm")
     run.add_argument("--attacks", type=_path_arg,
                      help="a set name (built-in, or one from SNITCH_CASES_DIR) or an attack case file or "
                           "folder (default: built-in); for authorized use only")

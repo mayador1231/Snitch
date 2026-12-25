@@ -498,7 +498,7 @@ def test_arrows_move_the_one_chevron(capsys, keys, at):
 
 def test_enter_selects_and_a_number_only_moves(capsys):
     assert "usage: snitch" not in drive(capsys, keys=["5", "q"]).out
-    assert "usage: snitch run" in drive(capsys, keys=["5", "enter", "q"], height=lambda: 200).out
+    assert "usage: snitch run" in drive(capsys, keys=["5", "enter", "q"], height=lambda: 400).out
     assert drive(capsys, keys=["up", "up", "enter"]).out.endswith(start_screen.LEAVE_ALT)
 
 
