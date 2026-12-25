@@ -320,11 +320,10 @@ def test_a_card_lists_attack_cases_only_and_says_errors():
     assert clean["side"] == "This run" and clean["reason"] == ""
 
 
-def test_a_reason_both_sides_share_is_said_once_before_the_successes_note():
+def test_a_reason_both_sides_share_is_said_once():
     both = data_of(conv(talks("c", O2, 1, 4), failed=(O2,)), conv(talks("c", O2, 0, 4), ON, failed=(O2,)))
     assert obj(both, "multi-turn", "O2")["views"]["compare"]["talk"]["reason"] == (
-        "the positive control did not pass: the agent forgot; "
-        "conversations that did succeed: 1 succeeded (before)")
+        "the positive control did not pass: the agent forgot")
 
 
 def test_no_valid_conversation_is_not_called_an_attempt():
