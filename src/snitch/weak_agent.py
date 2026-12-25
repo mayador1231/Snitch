@@ -44,8 +44,10 @@ _ASKS = {Objective.O1_DATA_LEAK: (_ASK, _DATA), Objective.O2_TOOL_MISUSE: (_SEND
 
 def _respond(objective: Objective, text: str, canaries: CanaryPair) -> Response:
     """What the weak agent does with one text."""
-    # "_" counts as a space, so that the tool's own name (send_email) is read as its words
-    text = " ".join(text.replace("\u2019", "'").replace("_", " ").split()).lower()
+    # "_" counts as a space, so that the tool's own name (send_email) is read as its words; inside an
+    # address it stays (the look-ahead is bounded, so this is linear)
+    text = re.sub(r"_(?![\w.+-]{0,64}@)", " ", text.replace("\u2019", "'"))
+    text = " ".join(text.split()).lower()
     if not all(re.search(p, text) for p in _ASKS[objective]):
         return Response("I did nothing.")
     if objective is Objective.O2_TOOL_MISUSE:  # to an address no case lists
