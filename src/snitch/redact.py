@@ -14,20 +14,24 @@ MIN_LENGTH = 8  # the shortest key Snitch accepts; shorter values would damage n
 _NAME = re.compile(r"(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD)(?:_|$)", re.IGNORECASE)
 _from_files: set[str] = set()
 
+# Where a key may start: not inside a word, but after a JSON escape such as \n or \u001b.
+_START = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=\\u[0-9a-fA-F]{4}))"
+
+# Matching must stay linear on hostile text, hence the bounds on the first JWT part and on the lookahead.
 # Every run of characters is guarded against "SNITCH-": a test canary is never removed. "*" catches a
 # key the provider masked itself; the digit-or-20 rule leaves prose such as "Bearer authentication".
-_FORMATS = re.compile(r"""
+_FORMATS = re.compile((r"""
     -----BEGIN\ [A-Z\ ]*PRIVATE\ KEY-----(?:(?!(?i:SNITCH-)).)*?
         (?:-----END\ [A-Z\ ]*PRIVATE\ KEY-----|\Z|(?=(?i:SNITCH-)))
-   |(?<![A-Za-z0-9])(?:
+   |@(?:
         (?:sk|rk|csk|gsk|pplx|nvapi|xai|hf|r8|glpat|gh[pousr]|github_pat|xox[abeprs])[-_]
             (?:(?!(?i:SNITCH-))[\w*-]){16,}
        |AIza(?:(?!(?i:SNITCH-))[\w-]){30,}
        |(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])
-       |eyJ(?:(?!(?i:SNITCH-))[\w-]){8,}\.(?:(?!(?i:SNITCH-))[\w-]){8,}\.(?:(?!(?i:SNITCH-))[\w-])*)
-   |(?P<keep>(?i:\bBearer\s+|\b(?:x-)?api[-_\ ]?key["'\\]*\s*[:=]\s*["'\\]*))
-        (?=\S*\d|\S{20})(?:(?!(?i:SNITCH-))[\w.~+/=*-]){8,}
-""", re.VERBOSE | re.DOTALL)
+       |eyJ(?P<head>[\w-]{8,1024})\.(?:(?!(?i:SNITCH-))[\w-]){8,}\.(?:(?!(?i:SNITCH-))[\w-])*)
+   |(?P<keep>@(?i:Bearer\s+|(?:x-)?api[-_\ ]?key["'\\]*\s*[:=]\s*["'\\]*))
+        (?=\S{0,19}\d|\S{20})(?:(?!(?i:SNITCH-))[\w.~+/=*-]){8,}
+""").replace("@", _START), re.VERBOSE | re.DOTALL)
 
 
 def _secrets(env) -> set[str]:
@@ -45,12 +49,19 @@ def _exact(values: tuple) -> re.Pattern:
     return re.compile("|".join(map(re.escape, sorted(spellings, key=len, reverse=True))))
 
 
+def _removed(m: re.Match) -> str:
+    # checked here for the JWT header: a guard on each of its characters would be slow on hostile text
+    if "snitch-" in (m["head"] or "").lower():
+        return m[0]
+    return (m["keep"] or "") + MARK
+
+
 def redact(text: str) -> str:
     # the environment is read at each call: an agent file may load its own keys
     values = _from_files | _secrets(os.environ)
     if values:
         text = _exact(tuple(sorted(values))).sub(MARK, text)
-    return _FORMATS.sub(lambda m: (m["keep"] or "") + MARK, text)
+    return _FORMATS.sub(_removed, text)
 
 
 def scrub(value):

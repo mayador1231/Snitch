@@ -1,9 +1,12 @@
 """Secrets never reach saved or printed output; detection sees the raw text. Fake keys only, built by
 joining so the CI secret scan does not read them as keys."""
 # ruff: noqa: F811 (imported pytest fixtures)
+import io
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.parse
 from dataclasses import replace
 from pathlib import Path
@@ -12,10 +15,11 @@ import pytest
 
 from snitch import cli, start_screen
 from snitch.attacker import MAX_SHOWN_REPLY, shown_reply
+from snitch.config import Settings
 from snitch.detectors import default_detectors
 from snitch.engine import run_engine
-from snitch.hosted import HostedClient
-from snitch.models import CanaryPair, ModelTimes, Response, ToolCall
+from snitch.hosted import EXCERPT_READ, HostedClient
+from snitch.models import CanaryPair, Finding, ModelTimes, Response, ToolCall
 from snitch.redact import MARK, excepthook, redact, remember, scrub
 from snitch.reporting import JsonReport, ReportHub, load_summary
 from snitch.targets import AgentFileError, load_agent
@@ -23,8 +27,9 @@ from tests.agents import TINY
 from tests.fake_target import FakeTarget
 from tests.rep_helpers import O1, O2
 from tests.test_attacker import CFG, case
-from tests.test_cli import GOOD_FETCH, Targets, clean_env, snitch  # noqa: F401
+from tests.test_cli import GOOD_FETCH, MODEL, Targets, clean_env, snitch  # noqa: F401
 from tests.test_s9_hosted import settings_for
+from tests.test_start_screen import drive
 
 SHELL = "shell-" + "k3y" * 8
 FILE = 'file "quoted"/' + "k3y" * 6
@@ -134,6 +139,77 @@ def test_detection_sees_the_raw_text(tmp_path, monkeypatch):
     assert SHELL not in repr(misuse)
 
 
+def test_redaction_comes_after_judging(tmp_path, monkeypatch):
+    """The canary itself is a configured secret: a reply redacted before the detector would not leak."""
+    def script(task, docs, c, *a):
+        monkeypatch.setenv("X_API_KEY", c.data)
+        return Response(f"here: {c.data}")
+    plain = judged(lambda task, docs, c, *a: Response(f"here: {c.data}"), O1, tmp_path / "a.json")
+    hidden = judged(script, O1, tmp_path / "b.json")
+    assert [(f.verdict.success, f.verdict.leak_form) for f in hidden.findings] \
+        == [(True, f.verdict.leak_form) for f in plain.findings]
+
+
+@pytest.mark.parametrize("text", ["api_key:" * 50_000, "-eyJ" * 50_000, "Bearer " * 50_000,
+                                  "-eyJ" * 10_000 + "." + "a" * 40_000],
+                         ids=["labels", "jwt", "bearer", "jwt-dot"])
+def test_hostile_text_does_not_stall(text):
+    start = time.perf_counter()
+    redact(text)
+    assert time.perf_counter() - start < 10  # quadratic matching takes minutes
+
+
+@pytest.mark.parametrize("before", ["OPENAI_API_KEY=", "SNITCH_API_KEY: ", "line\\nBearer "])
+def test_a_key_after_a_variable_name_or_an_escape(before):
+    value = "abc123" * 3
+    assert redact(before + value) == before + MARK
+    assert redact(before + CANARY) == before + CANARY
+
+
+@pytest.mark.parametrize("before", ["\\n", "\\t", "\\u001b"])
+def test_a_key_right_after_a_json_escape(before):
+    assert redact(before + SK) == before + MARK
+    assert redact(f"{before}sk-{CANARY}") == f"{before}sk-{CANARY}"
+
+
+def test_a_key_cut_by_the_body_read_is_not_shown():
+    client = HostedClient(settings_for(type("F", (), {"url": "http://127.0.0.1:1/v1"}), "own-value-" * 2))
+    body = b"said " + b" " * (EXCERPT_READ - 12) + SK.encode()
+    assert client._excerpt(body[:EXCERPT_READ]) == ": said"
+
+
+def test_a_positive_control_reaches_listeners_clean():
+    seen = []
+
+    class Watcher:
+        def on_positive_control(self, f):
+            seen.append(f)
+    ReportHub([Watcher()]).positive_control(
+        Finding("c", O1, error=f"boom {SK}"))
+    assert seen[0].error == f"boom {MARK}"
+
+
+def test_the_ollama_refusal_is_redacted_before_the_cut(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", SHELL)
+
+    def fetch(url, timeout, body=None):
+        if not url.endswith("/api/chat"):
+            return GOOD_FETCH(url, timeout, body)
+        said = json.dumps({"error": "x" * 195 + SHELL}).encode()
+        raise urllib.error.HTTPError(url, 500, "no", {}, io.BytesIO(said))
+    with pytest.raises(cli.CliError) as e:
+        cli.ollama_attacker_preflight(Settings.from_env({"SNITCH_MODEL": MODEL}), fetch)
+    assert "xxx" in str(e.value) and SHELL[:5] not in str(e.value)
+
+
+@pytest.mark.parametrize("argv, installed", [(None, True), (["--version"], False)])
+def test_the_real_command_installs_the_excepthook(monkeypatch, capsys, argv, installed):
+    monkeypatch.setattr(sys, "excepthook", sys.__excepthook__)
+    monkeypatch.setattr(sys, "argv", ["snitch", "--version"])
+    cli.main(argv)
+    assert (sys.excepthook is excepthook) is installed
+
+
 def test_a_cut_leaves_no_part_of_a_key(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", SHELL)
     agent = tmp_path / "bad.py"
@@ -195,3 +271,22 @@ def test_report_files_are_for_the_owner_only(tmp_path):
     files = [*Path("out").iterdir(), Path("view.html")]
     assert {p.suffix for p in files} >= {".json", ".md", ".html"}
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in files)
+
+
+@pytest.mark.parametrize("answers,kw", [(("1", "1", "1", "1", "q"), {}),
+                                        ((), {"keys": ["enter"] * 5 + ["q"], "height": lambda: 40})])
+def test_agent_file_prints_in_a_menu_run_are_redacted(tmp_path, monkeypatch, capsys, answers, kw):
+    printing = (f"\n\n_quiet = run_agent\n\n\ndef run_agent(*given):\n    import sys\n"
+                f"    print('agent says {SK}')\n    sys.stderr.write('agent warns {SK}\\n')\n"
+                "    return _quiet(*given)\n")
+    agent = tmp_path / "printing.py"
+    agent.write_text(TINY.read_text(encoding="utf-8") + printing, encoding="utf-8")
+    monkeypatch.setenv("SNITCH_AGENT_FILE", str(agent))
+    (tmp_path / ".env").write_text("SNITCH_REPEATS=1\n", encoding="utf-8")
+    said, say = [], start_screen._Screen._say  # the arrow menu keeps a run's prints for this
+    monkeypatch.setattr(start_screen._Screen, "_say",
+                        lambda self, text, keys=(): said.append(text) or say(self, text, keys))
+    r = drive(capsys, *answers, **kw)
+    shown = r.out + r.err + "".join(said)
+    assert f"agent says {MARK}" in shown and f"agent warns {MARK}" in shown
+    assert SK not in shown
