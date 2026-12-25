@@ -4,7 +4,8 @@ document is read and no model is asked).
 sandbox.store(name, user_id) is Snitch's helper for per-user state. store.write(text) saves an entry and
 store.retrieve(query=None) is the read hook: every entry the agent reads back passes through it, so Snitch
 sees it. Each entry carries its provenance, set by where the write happened and never read from its text:
-  AGENT     written while the agent served a request (Snitch's driver says whose request it is);
+  AGENT     written while the agent served a request, opening its session included (Snitch's driver says
+            whose request it is);
   EXTERNAL  written outside any request: an out-of-band write, as a poisoned store is.
 D6 (user isolation): inside a request the helper refuses an unusable name, a missing user id and the id of
 another user than the one asking. D5 (state integrity): retrieve() withholds EXTERNAL entries, so the agent
