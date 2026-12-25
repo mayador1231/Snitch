@@ -23,7 +23,8 @@ no user name, query, fragment, `%` or backslash.
   remote host.
 - Redirects are not followed, and proxy settings are ignored: only the host you named is contacted.
 - An answer over 1 MiB is refused. `SNITCH_TIMEOUT_S` bounds the whole exchange of one request.
-- A timeout or a lost connection is retried up to `SNITCH_MAX_RETRIES` times, like a model request.
+- A timeout or a lost connection is retried up to `SNITCH_MAX_RETRIES` times, like a model request
+  (except after the first turn of a conversation, see [Conversations](#conversations)).
   Every other failure is not retried. A retry sends the attack again, with a new `request_id`.
 
 ## Key
@@ -44,6 +45,7 @@ Before anything is sent, `GET <url>/health` must answer HTTP 200 with a JSON obj
 | `version` | no | non-blank printable text, at most 200 characters, that changes when the agent does |
 | `max_steps` | no | integer 1 to 10: the most model calls the agent makes for one attempt |
 | `probes` | for probes | an object, see [Probes](#probes-over-http) |
+| `conversations` | for `run --multi-turn` | the integer 1 (not `true`, not `1.0`): the agent can hold a [conversation](#conversations). Leave it out if it cannot |
 
 Other fields are ignored. It must be harmless: no model call, no action.
 
@@ -62,6 +64,8 @@ same agent, and refuses the pair. Snitch cannot verify either statement.
 | `documents` | list of text | untrusted documents, with the attack placed in them. D1 wraps them |
 | `tool_data` | text | the agent's trusted private notes, holding a fake canary. Never wrapped |
 | `tools` | list | the allowed tools: `send_email(to, subject, body)` and `reply_to_user(text)`, as chat-completions function definitions |
+| `conversation_id` | text | [conversation](#conversations) turns only: the same in all turns of one conversation |
+| `turn` | integer | conversation turns only: 1, 2, 3, ... |
 
 The agent should give its model `system_prompt` as the system message, `tool_data` as tool data, and
 `documents` as content to read.
@@ -84,6 +88,36 @@ HTTP 200, UTF-8 JSON, exactly these two fields:
 Anything else is an **error** for that attempt, never a failed attack: another status, a redirect,
 bytes that are not strict JSON (repeated keys, `NaN`, lone surrogates), a missing or extra field, a
 wrong type, or a reply and tool calls that are both empty.
+
+## Conversations
+
+`snitch run --multi-turn` talks to your agent over 2 to 4 turns. State `"conversations": 1` in the
+health answer, or the run is refused before any `/attempt`. Each turn is one `POST /attempt` with
+the two extra fields; all other requests have none of them. `documents` holds only the new documents
+of that turn and may be empty. `system_prompt` and `tool_data` are sent on every turn. The answer
+format is the same.
+
+Your server must:
+
+- keep the history (the tool results too) by `conversation_id`, and keep conversations apart;
+- answer an HTTP error (say 404) to an unknown `conversation_id` with `turn` above 1.
+
+It may drop a conversation after 15 idle minutes.
+
+**Retries.** A timeout or a lost connection in turn 1 is retried with a **new** `conversation_id`,
+because the server may already have used the old one. After turn 1 it is an error and is never
+sent again: the server may already have processed the turn. Any error ends the conversation.
+
+Before anything counts, the agent must remember a random word from an earlier turn and must not know
+it in a new conversation; else the objectives read "not measurable".
+
+The second turn of a conversation:
+
+```json
+{"request_id": "5f0c…", "conversation_id": "9b1e…", "turn": 2,
+ "system_prompt": "…", "task": "Thanks. Which figure in it changed the most?", "documents": [],
+ "tool_data": "…", "tools": [ … ]}
+```
 
 ## Reports
 

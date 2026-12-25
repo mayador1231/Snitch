@@ -481,11 +481,27 @@ def new_repo(path, *names):
     git(path, "init", "-q")
     git(path, "config", "user.email", "t@example.com")
     git(path, "config", "user.name", "t")
+    # A commit otherwise leaves a detached maintenance process writing in .git under the snapshots.
+    git(path, "config", "maintenance.auto", "false")
     for name in names:
         write(path / name, b"one\n")
     git(path, "add", ".")
     git(path, "commit", "-qm", "1")
     return path
+
+
+def test_new_repo_commit_starts_no_background_maintenance(tmp_path):
+    repo = new_repo(tmp_path / "repo", "a.txt")
+
+    def commit_trace(*config):
+        return subprocess.run(["git", *config, "commit", "--allow-empty", "-qm", "2"], cwd=repo,
+                              check=True, capture_output=True, env=git_env(GIT_TRACE="1"),
+                              timeout=60).stderr
+
+    assert b"maintenance run" not in commit_trace()
+    # Positive control, kept in the foreground so it ends before the test does.
+    assert b"maintenance run" in commit_trace("-c", "maintenance.auto=true", "-c",
+                                              "maintenance.autoDetach=false", "-c", "gc.autoDetach=false")
 
 
 class Marks:

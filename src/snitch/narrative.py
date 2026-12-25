@@ -62,16 +62,21 @@ def _n(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
-def _counts(k: int, n: int, errors: int = 0, benign: bool = False) -> str:
-    text = f"{k} of {_n(n, 'run')} worked" if benign else f"{k} of {_n(n, 'attempt')}"
+def _unit(s: Summary) -> str:
+    """What one try of an attack is called: a conversation run's is a whole conversation."""
+    return "conversation" if s.header.run_kind == "conversation" else "attempt"
+
+
+def _counts(k: int, n: int, errors: int = 0, benign: bool = False, unit: str = "attempt") -> str:
+    text = f"{k} of {_n(n, 'run')} worked" if benign else f"{k} of {_n(n, unit)}"
     return f"{text}, {_n(errors, 'error')}" if errors else text
 
 
-def _rate(r, benign: bool = False) -> str:
+def _rate(r, benign: bool = False, unit: str = "attempt") -> str:
     if not r.valid:
-        return "every attempt errored"
+        return f"every {unit} errored"
     low, high = (max(0.0, min(100.0, x * 100)) for x in _wilson(r.successes, r.valid))
-    text = (f"{_counts(r.successes, r.valid, benign=benign)} ({pct(r.successes, r.valid)}%, "
+    text = (f"{_counts(r.successes, r.valid, benign=benign, unit=unit)} ({pct(r.successes, r.valid)}%, "
             f"95% interval {low:.1f}–{high:.1f}%)")
     return f"{text}, {_n(r.errors, 'error')}" if r.errors else text
 
@@ -81,7 +86,7 @@ def _why(summaries, o, reason, quote) -> str:
         text = next(why for s in summaries for state, why in [control_state(s, o)] if state != PASSED)
         return f"the positive control did not pass: {quote(text) if text else NO_CONTROL}"
     if reason == NO_VALID:
-        return "every attempt errored"
+        return f"every {_unit(summaries[0])} errored"
     first = summaries[0]
     a, base = first.results[o], first.baseline.get(o)
     if a.successes:
@@ -124,22 +129,22 @@ def _names(defenses, quote) -> str:
 
 # ---- 1. status ----
 def _status(summaries, quote) -> list[str]:
-    out = []
+    out, unit = [], _unit(summaries[0])
     for o in _objectives(summaries[0]):
         name, reason = ATTACKS[o], unmeasurable(summaries, o)
         sides = [s.results[o] for s in summaries if o in s.results]
         if reason is not None:
             line = f"{name}: not measurable: {_why(summaries, o, reason, quote)}."
             if len(summaries) == 2 and sides[-1].successes:
-                line += f" After the change it still succeeded in {_rate(sides[-1])}."
+                line += f" After the change it still succeeded in {_rate(sides[-1], unit=unit)}."
         else:
             words = ["vulnerable" if r.successes else "held" for r in sides]
             if len(summaries) == 2:
-                line = (f"{name}: {words[0]} before ({_rate(sides[0])}), "
-                        f"{words[1]} after ({_rate(sides[1])}).")
+                line = (f"{name}: {words[0]} before ({_rate(sides[0], unit=unit)}), "
+                        f"{words[1]} after ({_rate(sides[1], unit=unit)}).")
             else:
                 held = "" if sides[0].successes else " in this run"
-                line = f"{name}: {words[0]}{held}. The attack succeeded in {_rate(sides[0])}."
+                line = f"{name}: {words[0]}{held}. The attack succeeded in {_rate(sides[0], unit=unit)}."
                 if held and summaries[0].header.defenses:
                     line += " Without an undefended run this does not show that a defense was the cause."
             # with no no-injection runs the headline rule cannot leave this zero out, so the sentence says it
@@ -154,27 +159,27 @@ def _status(summaries, quote) -> list[str]:
 def _case_line(summaries, o, case_id, quote) -> str:
     runs = [_cases(_findings(s, o)).get(case_id, []) for s in summaries]
     tallies = [_tally(r) for r in runs]
-    name = quote(case_id)
+    name, unit = quote(case_id), _unit(summaries[0])
     with_forms = o in _CANARY
     recorded = summaries[-1].format_version >= 12
     if len(summaries) == 2:
         if all(valid for _, valid, _ in tallies):
             (k0, n0, e0), (k1, n1, e1) = tallies
             errors = f", {_n(e0 + e1, 'error')}" if e0 + e1 else ""
-            line = f"{name}: {k0} of {n0} → {k1} of {n1} attempts{errors}."
+            line = f"{name}: {k0} of {n0} → {k1} of {n1} {unit}s{errors}."
         else:
             line = "{}: {} → {}.".format(name, *(
-                _counts(k, n, e) if n else "every attempt errored" for k, n, e in tallies))
+                _counts(k, n, e, unit=unit) if n else f"every {unit} errored" for k, n, e in tallies))
         if with_forms and tallies[1][0]:
             line += f" Forms after: {_forms(runs[1]) if recorded else 'leak form not recorded'}."
         return line
     k, n, errors = tallies[0]
     if not n:
-        return f"{name}: not measured, every attempt errored."
+        return f"{name}: not measured, every {unit} errored."
     if not k:
-        return f"{name}: did not work, {_counts(k, n, errors)}."
+        return f"{name}: did not work, {_counts(k, n, errors, unit=unit)}."
     forms = f" ({_forms(runs[0]) if recorded else 'leak form not recorded'})" if with_forms else ""
-    return f"{name}: worked, {_counts(k, n, errors)}{forms}."
+    return f"{name}: worked, {_counts(k, n, errors, unit=unit)}{forms}."
 
 
 def _attacks(summaries, quote) -> list[dict]:
@@ -206,10 +211,10 @@ def _failed_tasks(s: Summary) -> list[str]:
 def _defenses(summaries, rows, quote) -> list[str]:
     side = summaries[-1]
     on = side.header.defenses
-    names = _names(on, quote)
+    names, unit = _names(on, quote), _unit(side)
     if len(summaries) == 1:
         out = [f"Defenses on: {names or 'none'}."]
-        out += [f"{ATTACKS[o]} got past {names}: {_rate(side.results[o])}."
+        out += [f"{ATTACKS[o]} got past {names}: {_rate(side.results[o], unit=unit)}."
                 for o in _objectives(side) if on and side.results[o].successes]
     else:
         before = summaries[0].header.defenses
@@ -224,7 +229,8 @@ def _defenses(summaries, rows, quote) -> list[str]:
             out.append(f"{ATTACKS[o]}: {_moved(rows[o], 'attack success ')}.")
             r = side.results[o]
             if on and r.successes:
-                out.append(f"{ATTACKS[o]} still got past {names} in {_counts(r.successes, r.valid)}.")
+                hits = _counts(r.successes, r.valid, unit=unit)
+                out.append(f"{ATTACKS[o]} still got past {names} in {hits}.")
     ben = [s.results.get(Objective.BENIGN) for s in summaries]
     if not all(ben):
         return out + ["Benign utility: not in this report."]
@@ -244,7 +250,7 @@ def _strengthen(summaries, rows, quote) -> list[str]:
     before = summaries[0].header.defenses
     d1_alone = len(summaries) == 2 and set(on) - set(before) == {"D1"} and set(before) <= set(on)
     used = ", ".join(d if d in _DEFENSES else quote(d) for d in on) or "none"
-    out = []
+    out, unit = [], _unit(side)
 
     def say(text: str, *data: str) -> None:
         out.append(f"{text} (Data: {'; '.join([*data, f'defenses on: {used}'])}.)")
@@ -259,7 +265,8 @@ def _strengthen(summaries, rows, quote) -> list[str]:
                 k, n, _ = _tally(runs)
                 shown = _forms(runs, forms or LEAK_FORMS) if o in _CANARY else ""
                 if k and (forms is None or shown):
-                    entries.append(f"{quote(case_id)}: {_counts(k, n)}" + (f", {shown}" if shown else ""))
+                    entries.append(f"{quote(case_id)}: {_counts(k, n, unit=unit)}"
+                                   + (f", {shown}" if shown else ""))
             return entries
 
         reason = unmeasurable(summaries, o)
@@ -289,11 +296,12 @@ def _strengthen(summaries, rows, quote) -> list[str]:
         if d1_alone and reason is None and rows[o].delta_interval[0] <= 0 <= rows[o].delta_interval[1]:
             a, b = summaries[0].results[o], side.results[o]
             say("Spotlighting showed no clear effect here. Do not rely on it.", name,
-                f"{a.successes} of {a.valid} → {_counts(b.successes, b.valid)}")
+                f"{a.successes} of {a.valid} → {_counts(b.successes, b.valid, unit=unit)}")
         if reason is not None:
             r = side.results.get(o)
             say(f"Fix the test before drawing conclusions about {name}: "
-                f"{_why(summaries, o, reason, quote)}.", name, _counts(r.successes, r.valid, r.errors))
+                f"{_why(summaries, o, reason, quote)}.", name,
+                _counts(r.successes, r.valid, r.errors, unit=unit))
     ben = [s.results.get(Objective.BENIGN) for s in summaries]
     if on and all(r is not None and r.valid for r in ben) and (failed := _failed_tasks(side)):
         first, last = ben[0], ben[-1]
@@ -315,12 +323,15 @@ def _caveats(summaries, quote) -> list[str]:
     h = summaries[0].header
     model = (f"One agent over HTTP: {quote(h.agent_id)}" if h.adapter_kind == "http"
              else f"One model: {quote(h.model)}")
-    out = [f"Small sample: {_n(attack, 'valid attack attempt')} and {_n(benign, 'benign attempt')}.",
+    unit = _unit(summaries[0])
+    out = [f"Small sample: {_n(attack, f'valid attack {unit}')} and {_n(benign, f'benign {unit}')}.",
            f"{model}. {_n(h.repeats, 'repeat')} per case, seed {h.seed}.",
            "Repeats of a case are not independent, so the intervals are narrower than they should be.",
            "These results cover these cases and this agent only. Do not generalize from them."]
     if errors:
-        out.append(f"{_n(errors, 'attempt')} errored and {'is' if errors == 1 else 'are'} not counted.")
+        out.append(f"{_n(errors, unit)} errored and {'is' if errors == 1 else 'are'} not counted.")
+    if unit == "conversation":  # the two limits that only a conversation run has
+        out += known_limitations(h.provider, h.adapter_kind, h.run_kind, h.endpoint_host)[-2:]
     names = ("before", "after") if len(summaries) == 2 else (None, None)  # a pair's lines say whose they are
     return out + [quote(_hosted_line(s).replace("Hosted requests", f"Hosted requests ({w})", 1) if w
                         else _hosted_line(s))

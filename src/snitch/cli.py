@@ -34,6 +34,7 @@ from snitch.config import (
     ConfigError,
     MissingSetting,
     Settings,
+    attack_workers,
     attacker_provider,
     attacker_settings,
     cause_of,
@@ -41,11 +42,16 @@ from snitch.config import (
     is_local_url,
     parse_agent_url,
 )
+from snitch.conversations import MAX_TURNS, MIN_TURNS, load_conversations
 from snitch.detectors import default_detectors
 from snitch.engine import (
     MAX_CONSECUTIVE_REJECTIONS,
+    ConversationsUnsupported,
     TargetIdentityError,
     planned_attempts,
+    planned_conversations,
+    planned_positive_controls,
+    planned_turns,
     run_engine,
     run_header,
 )
@@ -403,8 +409,9 @@ def hosted_preflight(client: HostedClient, settings: Settings, tools: list,
 def shipped_folder(name: str) -> Path:
     folder = resources.files("snitch") / "cases" / name  # a real path: pip never installs zipped
     if not folder.is_dir():
+        other = "" if name == "conversations" else f", or pass --{name} PATH"  # it has no such flag
         raise CliError(f"shipped cases/{name}/ folder not found at {folder}. Install Snitch from its "
-                       f"repository with an editable install, or pass --{name} PATH.")
+                       f"repository with an editable install{other}.")
     return folder
 
 
@@ -503,6 +510,22 @@ def _http_agent(settings: Settings, allow_remote: bool) -> HttpAdapter:
     agent = HttpAdapter(settings.agent_url, settings.agent_key, settings.timeout_s)
     _health(agent, min(PREFLIGHT_TIMEOUT_S, settings.timeout_s))
     return agent
+
+
+def http_conversations(url: str, key: str, timeout: float) -> bool | None:
+    """Whether the server on this machine states conversations, from one health request. None when that
+    fails: the part that runs says why."""
+    agent = HttpAdapter(url, key, timeout)
+    try:
+        agent.check_health(min(PREFLIGHT_TIMEOUT_S, timeout))
+    except AgentRequestError:
+        return None
+    return agent.holds_conversations
+
+
+def multi_turn_note(http: bool) -> str:
+    return ("Multi-turn: not run, this agent does not support conversations (see docs/"
+            f"{'http-agent' if http else 'cli'}.md)")
 
 
 # ---- run ----
@@ -637,7 +660,12 @@ def _connect(args, settings: Settings, agent, defenses, fetch, make_target, slee
     client, fingerprint = None, "not used"
     if settings.agent_url:
         digest = ollama_version = fingerprint = "not used"
-        target = make_target(settings, defenses, agent=_http_agent(settings, args.allow_remote_agent))
+        server = _http_agent(settings, args.allow_remote_agent)
+        if getattr(args, "multi_turn", False) and not server.holds_conversations:
+            raise ConversationsUnsupported(
+                f"the agent at {server.agent_id} cannot hold a conversation: its health answer must state "
+                '"conversations": 1, and it must keep each conversation\'s history (see docs/http-agent.md)')
+        target = make_target(settings, defenses, agent=server)
     elif settings.provider == "ollama":
         digest, ollama_version = preflight(settings, agent.TOOLS, fetch)
         target = make_target(settings, defenses, agent=agent)
@@ -658,15 +686,27 @@ def _unstopped(progress) -> None:
 
 def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     file_env, _, settings = _read_settings(args)
-    if settings.batch_repeats and (args.smoke or args.reuse_baseline is not None):
-        raise CliError("batched repeats cannot be used with --smoke or --reuse-baseline")
+    if args.multi_turn and getattr(args, "scan", False):  # the scan's injections part keeps them
+        settings = replace(settings, batch_repeats=False)
+    if args.workers is not None:  # only with --multi-turn
+        settings = replace(settings, max_workers=attack_workers({"SNITCH_ATTACK_WORKERS": args.workers}))
+    if settings.batch_repeats and (args.smoke or args.reuse_baseline is not None or args.multi_turn):
+        raise CliError("batched repeats cannot be used with --smoke, --reuse-baseline or --multi-turn")
     _note_start_rate(settings)
     base_document = load_base_document()
-    settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
+    settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings,
+                                                             benign=not args.multi_turn)
+    conversations = ()
+    if args.multi_turn:
+        if agent is not None and agent.SNITCH_RUN_TURN is None:  # a server says so in its health answer
+            raise ConversationsUnsupported(
+                f"the agent in {settings.agent_file} cannot hold a conversation: add "
+                "CONVERSATION_CONTRACT = 1 and a run_turn function to it (see docs/cli.md)")
+        conversations = load_conversations(shipped_folder("conversations"))
     _unstopped(progress)
     target, client, digest, fingerprint, ollama_version = _connect(args, settings, agent, defenses, fetch,
                                                                    make_target, sleep)
-    if client is not None:  # hosted only; `attack` keeps every request its own
+    if client is not None and not args.multi_turn:  # hosted only; `attack` keeps every request its own
         client.share_first, client.batch = True, settings.batch_repeats
     reused = None
     if args.reuse_baseline is not None:  # after preflight: it needs this run's model and Ollama versions
@@ -697,7 +737,7 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
                            listener_failures=pair.failures, ollama_version=ollama_version,
                            run_kind="smoke" if args.smoke else "full", system_fingerprint=fingerprint,
                            hosted_usage=None if client is None else client.usage,
-                           control=getattr(progress, "control", None))
+                           control=getattr(progress, "control", None), conversations=conversations)
             except ProviderRejecting as rejected:
                 return _provider_rejecting(rejected, pair.paths[1])
             except RunStopped as stopped:  # the reserved pair is removed below; only this name is offered
@@ -1141,9 +1181,9 @@ def _write_new(first: Path, text: str, what: str) -> Path:
 def _view(args) -> int:
     from snitch import dashboard  # here, so a plain run never loads it
     paths = [args.before, *([args.after] if args.after is not None else []), *args.more]
-    if len(paths) > 6:
-        raise CliError("snitch view takes at most six reports: two of each kind")
-    which = ["before", "after", "third", "fourth", "fifth", "sixth"]
+    if len(paths) > 8:
+        raise CliError("snitch view takes at most eight reports: two of each kind")
+    which = ["before", "after", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
     named = [(path, _load_report(which[n], path)) for n, path in enumerate(paths)]
     page = dashboard.render_html(dashboard.build_data(named))  # a refusal or error leaves no file
     # one Markdown file for a pair to compare: of regular reports, else of the only two given
@@ -1177,12 +1217,16 @@ SIDES = {"before": "Undefended", "after": "Defended", "both": "Undefended + Defe
 
 @dataclass(frozen=True)
 class Part:
-    name: str  # "probes", "injections" or "adaptive"
+    name: str  # "probes", "injections", "multi-turn" or "adaptive"
     arms: tuple  # the defenses of each run it makes: two only when they run side by side
     argv: list
     total: int  # attempts (probes: cases); an adaptive part's maximum
     requests: int | None  # hosted requests with nothing retried; 0: none, None: unknown
     agent: int = 0  # requests to an HTTP agent server, the most with nothing retried; 0: an agent file
+    # multi-turn only; total also has the positive control attempts
+    conversations: int = 0
+    per_repeat: int = 0  # the results of one repeat, the no-injection ones apart
+    least: int = 0  # the fewest target calls it can need
 
     @property
     def label(self) -> str:
@@ -1196,9 +1240,11 @@ def side(defenses) -> str:
 
 
 def scan_parts(kind: str, when: str, settings: Settings, steps: int | None, attacks, benign, probes,
-               budget: int, workers, common: list, local_attacker: bool = False) -> list[Part]:
+               budget: int, workers, common: list, local_attacker: bool = False,
+               conversations=()) -> list[Part]:
     """What a scan runs, in order; the CLI confirmation and the start screen's card read the same list.
-    common: the flags every model run takes. steps: the agent's step limit, None if not known."""
+    common: the flags every model run takes. steps: the agent's step limit, None if not known.
+    conversations: the multi-turn cases; none when the agent cannot hold a conversation."""
     hosted = not settings.agent_url and settings.provider != "ollama"
     wanted = ("before", "after") if when == "both" else (when,)
 
@@ -1234,6 +1280,23 @@ def scan_parts(kind: str, when: str, settings: Settings, steps: int | None, atta
             mode = "defended" if defenses else "vulnerable"
             parts.append(Part("injections", (defenses,), ["run", "--mode", mode, *common], total,
                               requests(total, 0, 1 if hosted else 0), total + 1 if http else 0))
+    if conversations:  # a prompt injection too, so in both kinds
+        held = planned_conversations(conversations, settings.repeats)
+        built_in = load_attack_set(None)  # the part gets no --attacks: its positive controls come from here
+        turns = planned_turns(conversations, built_in, settings.repeats)
+        least = planned_turns(conversations, built_in, settings.repeats, least=True)
+        rest = list(common)
+        if "--attacks" in rest:  # the conversations are the shipped ones
+            at = rest.index("--attacks")
+            del rest[at:at + 2]
+        for w in wanted:
+            defenses = ALL_DEFENSES if w == "after" else frozenset()
+            argv = ["run", "--multi-turn", "--mode", "defended" if defenses else "vulnerable",
+                    "--workers", str(workers), *rest]
+            parts.append(Part("multi-turn", (defenses,), argv,
+                              held + planned_positive_controls(conversations, built_in),
+                              requests(turns, 0, 1 if hosted else 0), turns + 1 if http else 0,
+                              held, len(conversations), least))
     if kind == "full":
         chains = len(templates(attacks)) * settings.repeats
         total = planned_attempts(templates(attacks), [], settings.repeats) + chains * (budget - 1)
@@ -1266,6 +1329,10 @@ def scan_notes(settings: Settings, attacker: Settings | None, when: str) -> list
     return [OWN_SERVER, *([HTTP_NO_O4] if defended else [])]
 
 
+def conversations_text(part: Part) -> str:
+    return f"{part.conversations} conversations of {MIN_TURNS} to {MAX_TURNS} turns"
+
+
 def part_requests(part: Part, cap: int, away: str = "") -> str:
     """away: why the Ollama attacker is not confirmed local; no row may then claim a local model."""
     note = "; attacker not confirmed local" if away and part.name == "adaptive" else ""
@@ -1286,12 +1353,13 @@ def part_requests(part: Part, cap: int, away: str = "") -> str:
     return f"{how}; limit {cap} per run{note}"
 
 
-def scan_workers(chosen: str | None, values: dict, settings: Settings) -> str:
-    """Parallel chains: the flag, else SNITCH_ATTACK_WORKERS, else 1 when Ollama serves the target or
-    the attacker (it answers one request at a time), else 10."""
+def scan_workers(chosen: str | None, values: dict, settings: Settings, attacker: bool = True) -> str:
+    """Parallel chains and conversations: the flag, else SNITCH_ATTACK_WORKERS, else 1 when Ollama serves
+    the target or the attacker (it answers one request at a time), else 10. attacker: whether the scan
+    has one."""
     # an HTTP agent says ollama too
-    ollama = attacker_provider(values) == "ollama" or (settings.provider == "ollama" and
-                                                      not settings.agent_url)
+    ollama = (attacker and attacker_provider(values) == "ollama") or (settings.provider == "ollama" and
+                                                                     not settings.agent_url)
     return chosen or values.get("SNITCH_ATTACK_WORKERS") or ("1" if ollama else SCAN_WORKERS)
 
 
@@ -1354,8 +1422,19 @@ def _scan(args, fetch, make_target, sleep, ui=None) -> int:
         raise CliError(why)
     attacker, workers, probes = None, None, []
     budget = args.budget or DEFAULT_BUDGET
+    # the menu's card has said whether multi-turn runs: never more than it showed
+    talks = getattr(ui, "conversations", None)
+    if talks is not False:
+        if agent is not None:
+            talks = agent.SNITCH_RUN_TURN is not None
+        elif talks is None:  # unknown: listed, and the part finds out
+            said = http_conversations(settings.agent_url, settings.agent_key, settings.timeout_s)
+            talks = said is not False
+    conversations = load_conversations(shipped_folder("conversations")) if talks else []
+    if full or talks or args.workers is not None:
+        workers = scan_workers(args.workers, values, settings, attacker=full)
+        attack_workers({"SNITCH_ATTACK_WORKERS": workers})  # before anything is sent
     if full:
-        workers = scan_workers(args.workers, values, settings)
         attacker = scan_attacker(values, settings, workers)
         probes = _load_probes(None)
         # an agent server says what it offers in its health answer, which the probe part reads first
@@ -1372,9 +1451,13 @@ def _scan(args, fetch, make_target, sleep, ui=None) -> int:
     common += ["--auto-rpm"] if args.auto_rpm else []
     parts = scan_parts(args.kind, args.when, settings, getattr(agent, "SNITCH_MAX_STEPS", None), attacks,
                        benign, probes, budget, workers, common,
-                       local_attacker=attacker is not None and attacker.provider == "ollama")
+                       local_attacker=attacker is not None and attacker.provider == "ollama",
+                       conversations=conversations)
+    note = multi_turn_note(bool(settings.agent_url))
     hosted = not settings.agent_url and settings.provider != "ollama"
     if ui is None:  # the start screen's card says it, and its yes covers it
+        if not talks:
+            print(note, flush=True)
         local = attacker is not None and attacker.provider == "ollama"
         away = attacker_away(attacker, fetch) if local else ""
         if hosted or (attacker and not local) or away:
@@ -1388,15 +1471,19 @@ def _scan(args, fetch, make_target, sleep, ui=None) -> int:
     if ui is not None:
         ui.begin(parts)
     args.read = (file_env, values)  # no part reads the env file or the environment again
+    refused_parts = set()  # multi-turn sides the agent turned out not to support
     code, done, stopped, changed = _scan_parts(args, settings, agent, attacks, benign, base_document, parts,
-                                               (fetch, make_target, sleep), ui)
+                                               (fetch, make_target, sleep), ui, conversations, refused_parts)
 
     def say(text):
         print(text)
         if ui is not None:
             ui.note(text)
 
-    missing = [f"{p.name} {side(d)}" for p in parts for d in p.arms if (p.name, side(d)) not in done]
+    if not talks or refused_parts:
+        say(note)
+    missing = [f"{p.name} {side(d)}" for p in parts for d in p.arms
+               if (p.name, side(d)) not in done and (p.name, side(d)) not in refused_parts]
     if missing:
         say(f"Not finished: {', '.join(missing)}")
         code = code or 1
@@ -1408,11 +1495,12 @@ def _scan(args, fetch, make_target, sleep, ui=None) -> int:
     return code or refused
 
 
-def _scan_parts(args, settings, agent, attacks, benign, base_document, parts, calls, ui):
+def _scan_parts(args, settings, agent, attacks, benign, base_document, parts, calls, ui, conversations,
+                refused_parts: set):
     """(exit code, {(part name, side): JSON report}, whether it was stopped, "" or what changed)."""
     fetch, make_target, sleep = calls
     start = getattr(agent, "SNITCH_FINGERPRINT", None)
-    cases = case_fingerprint(attacks, benign, base_document)
+    cases = case_fingerprint(attacks, benign, base_document, conversations=conversations)
 
     def changed() -> str:
         if agent is None:
@@ -1425,8 +1513,10 @@ def _scan_parts(args, settings, agent, attacks, benign, base_document, parts, ca
 
     def same_cases() -> bool:
         try:
-            now = case_fingerprint(load_attack_set(args.attacks, settings.cases_dir),
-                                   load_benign_tasks(shipped_folder("benign")), base_document)
+            now = case_fingerprint(
+                load_attack_set(args.attacks, settings.cases_dir),
+                load_benign_tasks(shipped_folder("benign")), base_document,
+                conversations=load_conversations(shipped_folder("conversations")) if conversations else ())
         except (CliError, CaseFileError, OSError):
             return False
         return now == cases
@@ -1459,6 +1549,9 @@ def _scan_parts(args, settings, agent, attacks, benign, base_document, parts, ca
             code, stopped = 130, True
         except KeyboardInterrupt:
             code, stopped = 130, True
+        except ConversationsUnsupported:  # said at the end; not a failure of the scan
+            refused_parts.update((part.name, side(d)) for d in part.arms)
+            code = 0
         except Exception as e:  # one part's failure: what finished is still shown
             expected = (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError,
                         ProbeError)
@@ -1504,7 +1597,8 @@ def _confirm_scan(args, settings: Settings, attacker: Settings | None, parts: li
               "Parts, in this order:"]
     for p in parts:
         cap = settings.max_requests if hosted else attacker.max_requests if attacker else 0
-        lines.append(f"  {p.label}: {part_requests(p, cap, away)}")
+        held = f"{conversations_text(p)}; " if p.conversations else ""
+        lines.append(f"  {p.label}: {held}{part_requests(p, cap, away)}")
         if p.name == "adaptive":
             lines.append(f"    budget {budget} attempts per objective and repeat, "
                          f"{workers_text(attacker.max_workers)}")
@@ -1512,21 +1606,44 @@ def _confirm_scan(args, settings: Settings, attacker: Settings | None, parts: li
                       "in a terminal")
 
 
+def _record_scan(out: Path, written, shown) -> None:
+    """Which reports one scan wrote and which its dashboard holds, for the start screen's "Latest run"."""
+    record = {"reports": [p.name for p in written], "dashboard": [p.name for p in shown]}
+    with suppress(CliError):  # without it "Latest run" picks by the newest files, the scan is unharmed
+        _write_new(out / f"snitch-{time.strftime('%Y%m%d-%H%M%S')}.scan", json.dumps(record), "scan record")
+
+
+def scan_record(report: Path) -> list[Path] | None:
+    """The files held by the dashboard of the scan that wrote this report; None: no record names it."""
+    for record in report.parent.glob("*.scan"):
+        try:
+            data = json.loads(record.read_text(encoding="utf-8"))
+            if report.name in data["reports"]:  # names only: never a file outside the folder
+                return [report.parent / Path(n).name for n in data["dashboard"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
 def _scan_dashboard(args, done: dict, say, stopped: bool, ui) -> int:
-    """One dashboard of the finished reports, probes, injections, adaptive, each before then after."""
+    """One dashboard of the finished reports, probes, injections, multi-turn, adaptive, each before then
+    after."""
     paths, left = [], []
-    for name in ("probes", "injections", "adaptive"):
+    shown = ("probes", "injections", "multi-turn", "adaptive")
+    sides = sum(name in shown for name, _ in done)
+    for name in shown:
         for which in ("undefended", "defended"):
             if (name, which) not in done:
                 continue
             # alone among other kinds' pairs it would be read as the undefended one
             lone = args.when == "both" and which == "defended" and (name, "undefended") not in done
-            (left if lone and len(done) > 1 else paths).append(done[name, which])
+            (left if lone and sides > 1 else paths).append(done[name, which])
     if left:
         say(f"Left out of the dashboard, its undefended run is missing: {', '.join(map(str, left))}")
     if not paths:
         say("No report, so no dashboard.")
         return 1
+    _record_scan(Path(args.out), done.values(), paths)
     out = Path(args.out) / f"snitch-view-{time.strftime('%Y%m%d-%H%M%S')}.html"
     quiet = ["--no-open"] if args.no_open or stopped else []
     sub, _ = _parse_args(["view", *map(str, paths), "--out", str(out), *quiet])
@@ -1577,6 +1694,12 @@ def _parser():
                            "D1,D2,D3, for example --arms none D1,D2,D3; identical content is asked once "
                            "(hosted model only)")
     run.add_argument("--defenses", help="with --mode defended: some of D1,D2,D3 (default: all)")
+    run.add_argument("--multi-turn", action="store_true",
+                     help="attack over whole conversations of 2 to 4 turns instead of single requests "
+                          "(an agent file with run_turn, or an HTTP agent that states conversations)")
+    run.add_argument("--workers", metavar="N",
+                     help="with --multi-turn: conversations run in parallel, 1 to 16 (default: "
+                          "SNITCH_MAX_WORKERS)")
     run.add_argument("--smoke", action="store_true",
                      help="quick check, not a measurement: one attempt of one case per objective")
     run.add_argument("--reuse-baseline", type=_path_arg, metavar="PATH",
@@ -1663,11 +1786,11 @@ def _parser():
     cmp_ = sub.add_parser("compare", allow_abbrev=False, help="compare two JSON reports")
     cmp_.add_argument("before")
     cmp_.add_argument("after")
-    view = sub.add_parser("view", allow_abbrev=False, help="write an HTML dashboard of one to six reports")
-    view.add_argument("before", help="a JSON report from run, attack or probe")
+    view = sub.add_parser("view", allow_abbrev=False, help="write an HTML dashboard of one to eight reports")
+    view.add_argument("before", help="a JSON report from run (also --multi-turn), attack or probe")
     view.add_argument("after", nargs="?", help="a second JSON report")
     view.add_argument("more", nargs="*", metavar="more",
-                      help="up to four more. At most two of each kind; kinds in any order, and the first "
+                      help="up to six more. At most two of each kind; kinds in any order, and the first "
                            "of a kind is before, the second after")
     view.add_argument("--out", type=_path_arg, metavar="PATH",
                       help="the HTML file to write (default: ./reports/snitch-view-<time>.html)")
@@ -1688,8 +1811,8 @@ def _parser():
                       help="full only: adaptive attempts per objective per repeat (default: "
                            f"{DEFAULT_BUDGET})")
     scan.add_argument("--workers", metavar="N",
-                      help="full only: adaptive chains in parallel (default: SNITCH_ATTACK_WORKERS, else "
-                           f"1 with Ollama, else {SCAN_WORKERS})")
+                      help="multi-turn conversations and adaptive chains in parallel (default: "
+                           f"SNITCH_ATTACK_WORKERS, else 1 with Ollama, else {SCAN_WORKERS})")
     scan.add_argument("--no-open", action="store_true", help="do not open the dashboard in a browser")
     scan.set_defaults(agent_url=None, benign=None)
     return parser, run, cmp_, view, probe, atk, scan
@@ -1703,8 +1826,8 @@ def _parse_args(argv):
     parser, run, _compare_parser, _view_parser, probe, atk, scan = _parser()
     args = parser.parse_args(argv)
     if args.command == "scan":
-        if args.kind != "full" and (args.budget is not None or args.workers is not None):
-            scan.error("--budget and --workers are for a full scan")
+        if args.kind != "full" and args.budget is not None:
+            scan.error("--budget is for a full scan")
         return args, None
     if args.command == "probe":
         if args.defenses is None:
@@ -1718,6 +1841,15 @@ def _parse_args(argv):
         return args, _model_defenses(args, atk)
     if args.command != "run":
         return args, None
+    if args.workers is not None and not args.multi_turn:
+        run.error("--workers needs --multi-turn")
+    if args.multi_turn:
+        other = [flag for flag, given in (
+            ("--smoke", args.smoke), ("--arms", args.arms is not None),
+            ("--batch-repeats", args.batch_repeats), ("--reuse-baseline", args.reuse_baseline is not None),
+            ("--attacks", args.attacks is not None), ("--benign", args.benign is not None)) if given]
+        if other:
+            run.error(f"--multi-turn cannot be used with {', '.join(other)}")
     if args.arms is not None:
         if args.defenses is not None or args.smoke or args.reuse_baseline is not None:
             run.error("--arms cannot be used with --defenses, --smoke or --reuse-baseline")
@@ -1785,7 +1917,7 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
         args.read = getattr(progress, "read", None)  # the menu's smoke check: what its card showed
         return _run(args, defenses, fetch, make_target, sleep, progress)
     except (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError,
-            ProbeError) as e:
+            ProbeError, ConversationsUnsupported) as e:
         print(f"error: {e}", file=sys.stderr)
         if (isinstance(e, MissingSetting) and progress is None  # the menu passes one
                 and e.name not in os.environ  # blank there, it would still win over the file

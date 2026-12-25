@@ -248,6 +248,13 @@ def test_missing_shipped_folder(tmp_path, capsys, monkeypatch, name):
     assert_short_failure(capsys, f"shipped cases/{name}/ folder not found", f"--{name}")
 
 
+def test_a_missing_conversations_folder_suggests_no_flag(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.resources, "files", lambda package: tmp_path / "nowhere")
+    with pytest.raises(cli.CliError, match="folder not found") as refused:
+        cli.shipped_folder("conversations")
+    assert "--conversations" not in str(refused.value)
+
+
 def test_unimportable_test_data(tmp_path, capsys, monkeypatch):
     monkeypatch.setitem(sys.modules, "snitch.target_app", None)  # makes the import raise ImportError
     assert snitch("run", "--mode", "vulnerable") == 1

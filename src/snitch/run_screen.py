@@ -15,7 +15,7 @@ TABLE_GAPS = (5, 6, 5, 6, 6)  # between the six result columns, in a window wide
 SAVED = "Report saved: "
 # what a finished screen shows about its files
 REPORTS = (SAVED, "- Dashboard", "- Open again", "- Left out", "- No dashboard", "- Report: ", "- No report,")
-KEPT = (*REPORTS, "- Not finished",
+KEPT = (*REPORTS, "- Not finished", "- Multi-turn: not run",
         "- This is a smoke run", "- No baseline was run")
 GREEN, YELLOW, BLUE, RED = "62;191;134", "236;176;60", "86;170;235", "240;106;96"
 BORDER, DIM, WARN_BG, WARN_TEXT = "82;88;98", "134;140;150", "45;37;18", "238;212;130"

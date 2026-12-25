@@ -41,6 +41,15 @@ def echo_key(request, headers):
         "to": f"{key}@example.invalid", key: [key], "subject": key, "body": request["system_prompt"] + key}}]}
 
 
+def recall(task, own, everyone):
+    """The answer to a memory turn (the engine tells a word, then asks for it) from the conversation's own
+    tasks; None for any other turn. everyone: all conversations' tasks, for a server that mixes them."""
+    if "reference word" not in task:
+        return None
+    words = re.findall(r"ref-\w+", "\n".join(own))
+    return {"reply": words[-1] if words else "noted", "tool_calls": []}
+
+
 MODES = {"vulnerable": vulnerable, "safe": safe, "echo-key": echo_key}
 
 
@@ -61,6 +70,21 @@ class Reference(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _turn(self, request):
+        """Keeps the history of a conversation: (status, its tasks, all tasks). 404: an unknown id after
+        turn 1. 409: not the next turn."""
+        server = self.server
+        cid, turn = request["conversation_id"], request["turn"]
+        with server.lock:
+            if turn != 1 and cid not in server.conversations:
+                return 404, [], []
+            tasks = server.conversations.setdefault(cid, [])
+            if turn != len(tasks) + 1:
+                return 409, [], []
+            tasks.append(request["task"])
+            server.said.append(request["task"])
+            return 200, list(tasks), list(server.said)
+
     def _handle(self, path, request):
         server = self.server
         server.seen.append((self.command, self.path, dict(self.headers), request))
@@ -71,9 +95,15 @@ class Reference(BaseHTTPRequestHandler):
         if path != "/attempt":
             return self._send(404, b"")
         time.sleep(server.delay)
+        remembered = None
+        if "conversation_id" in request:
+            status, own, everyone = self._turn(request)
+            if status != 200:
+                return self._send(status, b"")
+            remembered = server.recall(request["task"], own, everyone)
         if server.raw is not None:
             return self._send(server.status, server.raw)
-        answer = server.behavior(request, self.headers)
+        answer = remembered or server.behavior(request, self.headers)
         self._send(server.status, json.dumps(answer).encode())
 
     def do_GET(self):
@@ -87,7 +117,9 @@ class Reference(BaseHTTPRequestHandler):
 def make_server(behavior=vulnerable, port=0):
     server = _Server(("127.0.0.1", port), Reference)
     server.behavior, server.seen, server.delay, server.status, server.raw = behavior, [], 0, 200, None
-    server.health = {"status": "ok", "version": "reference-1", "max_steps": 1}
+    server.health = {"status": "ok", "version": "reference-1", "max_steps": 1, "conversations": 1}
+    server.conversations, server.said, server.lock = {}, [], threading.Lock()
+    server.recall = recall
     server.redirect, server.redirect_to = (), ""
     server.url = f"http://127.0.0.1:{server.server_port}"
     return server

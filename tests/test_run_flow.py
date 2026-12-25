@@ -314,8 +314,13 @@ def test_reports_that_do_not_match_are_shown_alone_with_the_reason(tmp_path, cap
     def reseed():  # the file changes between the two runs
         dotenv(tmp_path, SNITCH_SEED="5")
         return "1"
+
+    def older():  # reports from before scans kept a record
+        for record in (tmp_path / "reports").glob("*.scan"):
+            record.unlink()
+        return "4"
     dotenv(tmp_path, SNITCH_SEED="0")
-    r = drive(capsys, *UNDEFENDED, YES, reseed, "1", "2", YES, "4", "1", "1", "q")
+    r = drive(capsys, *UNDEFENDED, YES, reseed, "1", "2", YES, older, "1", "1", "q")
     assert len(views(tmp_path)) == 4
     assert re.search(r"No comparison: .*seed.*\. Showing each report on its own\.", r.out)
 
@@ -444,7 +449,7 @@ def test_the_before_choice_stays_above_the_second_table(tmp_path, capsys):
 @pytest.mark.parametrize("field,value,named", [
     ("seed", 7, "seed (0 and 7)"), ("repeats", 9, "repeats ("),
     ("case_fingerprint", "f" * 64, "and ffffffffffff)"),
-    ("model", "other-model", "model ("), ("format_version", 12, "report format (21 and 12)"),
+    ("model", "other-model", "model ("), ("format_version", 12, "report format (22 and 12)"),
     ("num_ctx", 1, "num_ctx"),  # anything else `compare` refuses, in its own words
 ])
 def test_each_mismatch_is_named(tmp_path, capsys, field, value, named):

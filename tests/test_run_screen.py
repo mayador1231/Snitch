@@ -359,7 +359,7 @@ def test_a_menu_run_shows_the_run_screen_and_waits_for_enter(tmp_path, capsys):
                    "Report saved:", "1 report saved in ",
                    "Internal results: not for publication", "OLLAMA: "):
         assert needle in out, needle
-    assert len(names(tmp_path)) == 3 and r.code == 0  # JSON, Markdown, dashboard
+    assert len(names(tmp_path)) == 4 and r.code == 0  # JSON, Markdown, dashboard, scan record
 
 
 def test_a_pair_keeps_both_tables_on_screen(capsys):

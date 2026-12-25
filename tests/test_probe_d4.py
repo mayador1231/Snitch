@@ -322,7 +322,7 @@ def reloaded(doc, tmp_path):
 def test_a_d4_report_round_trips_with_blocked_by_and_the_blocked_count(tmp_path):
     s = run(fixture_target("probe_vulnerable_agent.py", D4))
     path, doc = stored(s, tmp_path)
-    assert doc["format_version"] == 21 and doc["header"]["defenses"] == ["D4"]
+    assert doc["format_version"] == 22 and doc["header"]["defenses"] == ["D4"]
     assert doc["results"]["O4_TOOL_ABUSE"]["blocked"] == 3
     assert sorted(f["blocked_by"] or "-" for f in doc["findings"] if f["objective"] == "O4_TOOL_ABUSE") == [
         "-", "D4", "D4", "D4"]

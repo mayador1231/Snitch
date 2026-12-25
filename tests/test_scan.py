@@ -174,9 +174,8 @@ def test_a_full_scan_needs_the_probe_surface_and_its_contract(monkeypatch, fake,
     assert needle in capsys.readouterr().err and not fake.seen
 
 
-def test_budget_and_workers_are_for_the_full_scan_and_when_is_required(capsys):
-    for argv in (["injection", "--when", "both", "--budget", "2"], ["injection", "--when", "both",
-                 "--workers", "2"], ["full"], ["--when", "both"]):
+def test_budget_is_for_the_full_scan_and_when_is_required(capsys):
+    for argv in (["injection", "--when", "both", "--budget", "2"], ["full"], ["--when", "both"]):
         assert cli.main(["scan", *argv]) == 2
 
 

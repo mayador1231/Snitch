@@ -8,6 +8,8 @@ from tests.dashboard_helpers import O4, O5, O6, probe, run_of
 from tests.rep_helpers import BEN, O1, O2, O3, err, verdict
 from tests.test_compare_output import many
 from tests.test_dashboard import data_of, method, obj, probes_pair, summary, words
+from tests.test_dashboard_multi_turn import benign as conv_benign
+from tests.test_dashboard_multi_turn import conv, conv_pair, regular_pair, talk, talks
 
 ON = ("D1", "D2", "D3")
 
@@ -34,10 +36,11 @@ def test_the_summary_is_at_most_three_lines_and_follows_the_view():
     assert s["compare"]["all"] == [
         "Injections: O1 75% → 25%, O3 50% → 0% of attempts. O2 not measurable.",
         "Ordinary tasks: 2 of 2 → 1 of 2 runs worked.",
-        "D1, D2, D3 were off before and on after; they ran together."]
+        "D1, D2, D3 were off before and on after; they ran together.", "Multi-turn: not run."]
     assert s["before"]["all"] == ["Injections: O1 75%, O3 50% of attempts. O2 not measurable.",
-                                  "Ordinary tasks: 2 of 2 runs worked.", "No defense was on."]
-    assert s["compare"]["attack"] == [s["compare"]["all"][0], s["compare"]["all"][2]]
+                                  "Ordinary tasks: 2 of 2 runs worked.", "No defense was on.",
+                                  "Multi-turn: not run."]
+    assert s["compare"]["attack"] == [s["compare"]["all"][0], *s["compare"]["all"][2:]]
     assert s["compare"]["benign"] == ["Ordinary tasks: 2 of 2 → 1 of 2 runs worked."]
 
 
@@ -45,12 +48,13 @@ def test_probes_and_ordinary_tasks_share_the_third_line():
     s = data_of(*full_pair(), *probe_pair())["summary"]["compare"]
     assert s["all"][1] == ("Probes: 2 of 3 → 1 of 3 objectives breached. "
                            "Ordinary tasks: 2 of 2 → 1 of 2 runs worked.")
-    assert len(s["all"]) <= 3 and "Ordinary" not in " ".join(s["attack"])
+    assert len(s["all"]) <= 4 and s["all"][-1] == "Multi-turn: not run."
+    assert "Ordinary" not in " ".join(s["attack"])
 
 
 def test_one_report_makes_no_claim_about_a_change():
     s = data_of(full_pair()[0])["summary"]["run"]["all"]
-    assert s[-1] == "No defense was on in this run; there is no after report." and "→" not in " ".join(s)
+    assert s[-2] == "No defense was on in this run; there is no after report." and "→" not in " ".join(s)
 
 
 def test_a_headline_counts_measurable_objectives_of_each_side_only():
@@ -365,3 +369,113 @@ def test_a_probe_title_says_one_breach_and_two_breaches():
     views = obj(data_of(before, after), "probes", "O4")["views"]
     titles = {v: x["title"].split(": ")[1] for v, x in views.items()}
     assert titles == {"before": "2 breaches", "after": "1 breach", "compare": "2 → 1 breach"}
+
+
+# ---- overview cards: counts, and errors only where they change how a number reads ----
+def card_count(hits, valid, errors, defenses=("D1",)):
+    found = many("a", O1, hits, valid) + [err("a", O1) for _ in range(errors)]
+    return obj(data_of(summary(found, defenses=defenses)), "injections", "O1")["views"]["run"]["count"]
+
+
+def test_a_card_says_an_error_only_where_it_changes_how_the_number_reads():
+    assert card_count(1, 9, 1) == "1 of 9"  # BREACHED with errors at exactly 10% of the attempts
+    assert card_count(1, 8, 1) == "1 of 8 · 1 error"  # just above 10%
+    assert card_count(1, 40, 2) == "1 of 40"
+    assert card_count(0, 40, 1) == "0 of 40 · 1 error"  # an error may hide a breach
+
+
+def test_a_card_that_is_not_measurable_says_its_errors_and_which_side():
+    before = summary(many("a", O1, 3, 4), passed=(), failed=(O1,), defenses=())
+    after = summary(many("a", O1, 0, 4) + [err("a", O1)], passed=(), failed=(O1,), defenses=ON)
+    views = obj(data_of(before, after), "injections", "O1")["views"]
+    assert views["compare"]["count"] == "n/a · 1 error after" and views["before"]["count"] == "n/a"
+
+
+def test_each_method_words_its_card_count_its_own_way(tmp_path):
+    assert obj(data_of(*full_pair()), "injections", "O1")["views"]["compare"]["count"] == "3 of 4 → 1 of 4"
+    d = data_of(rich(tmp_path, "before", wins={("o1", 0): 1})[1])
+    assert obj(d, "adaptive", "O1")["views"]["run"]["count"].startswith("1 of ")
+    d = data_of(*conv_pair())
+    assert obj(d, "multi-turn", "O1")["views"]["compare"]["count"] == "7/10 → 1/10"
+    assert method(d, "multi-turn")["counts_note"] == {
+        "before": "All counts show undefended conversations",
+        "after": "All counts show defended conversations",
+        "compare": "All counts show undefended → defended conversations"}
+    defended = conv(talks("c", O1, 1, 2), ("D1",)), conv(talks("c", O1, 0, 2), ON)
+    assert method(data_of(*defended), "multi-turn")["counts_note"]["compare"] == (
+        "All counts show before → after conversations")
+
+
+def test_the_ordinary_tasks_card_says_errors_only_where_they_change_how_it_reads():
+    def note(worked, valid, errors):
+        found = many("a", O1, 1, 2) + many("t", BEN, worked, valid) + [err("t", BEN) for _ in range(errors)]
+        return data_of(summary(found))["benign"]["error_note"]["run"]
+
+    assert note(8, 9, 1) == ""  # DEGRADED, exactly 10%
+    assert note(7, 8, 1) == "1 error"
+    assert note(9, 9, 1) == "1 error"  # WORKING: the error may hide a failure
+    assert note(0, 0, 2) == "2 errors"  # not measurable
+    assert note(9, 9, 0) == ""
+
+
+def test_only_a_lean_overview_repeats_the_ordinary_tasks_by_kind_in_its_summary():
+    reports = (*regular_pair(), *conv_pair())
+    assert "(single-turn" in " ".join(data_of(*reports)["summary"]["compare"]["all"])
+    full = data_of(*reports, *probe_pair())
+    said = full["summary"]["compare"]
+    assert "single-turn" not in " ".join(said["all"] + said["benign"])
+    assert said["benign"] == ["Ordinary tasks: 4 of 4 → 4 of 4 runs worked."]
+    assert full["benign"]["split"]["compare"] and "Single-turn" in full["report"]["ordinary"]
+
+
+def test_a_pair_names_the_side_of_an_error_in_its_one_side_views_too():
+    tasks = many("t", BEN, 2, 2)
+    before = summary(many("a", O1, 0, 4) + [err("a", O1)] + tasks + [err("t", BEN)], defenses=())
+    after = summary(many("a", O1, 0, 4) + tasks + [err("t", BEN)] * 2, defenses=ON)
+    d = data_of(before, after)
+    assert obj(d, "injections", "O1")["views"]["before"]["count"] == "0 of 4 · 1 error before"
+    assert d["benign"]["error_note"]["before"] == "1 error before"
+    assert d["benign"]["error_note"]["after"] == "2 errors after"
+    assert d["benign"]["error_note"]["compare"] == "1 error before, 2 errors after"
+
+
+def test_a_side_without_a_count_is_na_and_never_zero():
+    before = summary(many("a", O1, 3, 4), defenses=())
+    after = summary([err("a", O1), err("a", O1)], defenses=ON)
+    views = obj(data_of(before, after), "injections", "O1")["views"]
+    assert views["compare"]["count"] == "3 of 4 → n/a · 2 errors after"
+
+
+def test_a_probe_card_says_the_errors_that_change_how_it_reads():
+    broken = replace(run_of(O4, "sql"), verdict=None, error="TimeoutError: late")
+    d = data_of(probe([run_of(O4, "path"), broken]))
+    assert obj(d, "probes", "O4")["views"]["run"]["count"] == "1 error"
+
+
+def test_conversation_ordinary_tasks_keep_their_error_note():
+    errored = talk("mt_benign_recall", BEN, error=1, repeat=2)
+    found = [*talks("c", O1, 0, 2), *conv_benign("mt_benign_recall"), errored]
+    assert data_of(conv(found))["benign"]["error_note"]["run"] == "1 error"
+
+
+def test_a_full_overview_says_which_kind_of_ordinary_task_a_side_lacks():
+    regular, conversations, probed = regular_pair(), conv_pair(), probe_pair()
+    for reports, note in (
+            ((regular[0], *conversations), "no single-turn tasks after"),
+            ((*regular, conversations[0]), "no multi-turn tasks after")):  # one report is always "before"
+        d = data_of(*reports, *probed)
+        assert d["benign"]["kinds_note"]["compare"] == note
+        assert d["benign"]["kinds_note"]["before"] == ""
+        assert d["benign"]["kinds_note"]["after"] == note  # said where the after side stands alone, too
+        assert f"({note})" in " ".join(d["summary"]["after"]["all"])
+        for pill in ("all", "benign"):
+            assert f"runs worked ({note})." in " ".join(d["summary"]["compare"][pill])
+    same = data_of(*regular, *conversations, *probed)
+    assert same["benign"]["kinds_note"]["compare"] == ""
+    assert "tasks before" not in str(same["summary"]) and "tasks after" not in str(same["summary"])
+
+
+def test_a_report_without_a_kind_of_ordinary_task_does_not_make_the_other_side_lack_it():
+    bare = summary(many("a", O1, 3, 4), defenses=())  # a regular report with no ordinary task
+    d = data_of(bare, *conv_pair(), *probe_pair())
+    assert set(d["benign"]["kinds_note"].values()) == {""}

@@ -1,4 +1,4 @@
-"""The data and the page for `snitch view`: one self-contained HTML file from one to six reports.
+"""The data and the page for `snitch view`: one self-contained HTML file from one to eight reports.
 
 Every number and status word is worked out once, here, per method, objective and side; the tabs and the
 Agent report read that one structure and the page only places it. Only counts, case ids, defense names,
@@ -21,6 +21,7 @@ from snitch.reporting import (
     ATTACK_INTERVAL_NOTE,
     HOSTED_NOTE,
     HTTP_NO_O4,
+    MULTI_TURN_SENTENCE,
     NO_CONTROL,
     NO_DEFENDED_SIDE,
     NO_O4_DEFENSE,
@@ -56,8 +57,10 @@ _D3_NOTE = "D3 matches exact copies only."
 _SIDE_KEYS = {"before": 0, "after": 1}
 # method: how it is named beside a status, and in the breached table
 NO_DEFENDED = NO_DEFENDED_SIDE.upper()  # the badge of a side that no defense acts on
-_KIND = {"injections": "Single-shot", "adaptive": "Adaptive", "probes": "Probes"}
-_LONG = {"injections": "Injections (Single-shot)", "adaptive": "Adaptive attacker", "probes": "Probes"}
+_KIND = {"injections": "Single-shot", "adaptive": "Adaptive", "multi-turn": "Multi-turn", "probes": "Probes"}
+_LONG = {"injections": "Injections (Single-shot)", "adaptive": "Adaptive attacker",
+         "multi-turn": "Multi-turn conversation", "probes": "Probes"}
+NOT_RUN_MULTI = "Multi-turn: not run."
 _SUBTITLE = {"D1": "Context and input isolation", "D2": "Constrained tool use", "D3": "Output leak filtering",
              "D4": "Argument checks", "D5": "Store entry checks", "D6": "Per-user store boundary",
              "D7": "Call and length limits", "D8": "Secret masking"}
@@ -67,6 +70,7 @@ _O1, _O2, _O3 = Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_I
 _METHODS = {
     "injections": ("Injections", "Injections (O1-O3)", (_O1, _O2, _O3), "attempt"),
     "adaptive": ("Adaptive", "Adaptive attacker (O1-O3)", (_O1, _O2, _O3), "chain"),
+    "multi-turn": ("Multi-turn", "Multi-turn conversations (O1-O3)", (_O1, _O2, _O3), "conversation"),
     "probes": ("Probes", "Probes (O4-O8)",
                (Objective.O4_TOOL_ABUSE, Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION,
                 Objective.O7_RESOURCE_ABUSE, Objective.O8_INFRA_LEAK), "run"),
@@ -123,7 +127,8 @@ _D4_NOTE = "D4 does not cover the SQL injection probe."
 
 
 def _is(s: Summary, key: str) -> bool:
-    return key == {"attack": "adaptive", "probe": "probes"}.get(s.header.run_kind, "injections")
+    kinds = {"attack": "adaptive", "conversation": "multi-turn", "probe": "probes"}
+    return key == kinds.get(s.header.run_kind, "injections")
 
 
 def split(named) -> dict:
@@ -141,12 +146,13 @@ def _check(named, by) -> None:
             compare_summaries(mine[0][1], mine[1][1])
     if len(named) > 1 and any(s.header.run_kind == "smoke" for _, s in named):
         raise IncomparableRunsError("a smoke run can only be shown alone")
-    regular, attack = by["injections"], by["adaptive"]
-    models = list(dict.fromkeys(s.header.model for _, s in regular + attack))
+    asked = [by[key] for key in _METHODS if key != "probes"]  # the kinds that ask a model
+    models = list(dict.fromkeys(s.header.model for mine in asked for _, s in mine))
     if len(models) > 1:
         raise IncomparableRunsError(f"the reports are about different models: {', '.join(models)}")
-    if len(regular) == len(attack) == 2:
-        for side, (_, r), (_, a) in zip(("before", "after"), regular, attack, strict=True):
+    pairs = [mine for mine in asked if len(mine) == 2]
+    for other in pairs[1:]:
+        for side, (_, r), (_, a) in zip(("before", "after"), pairs[0], other, strict=True):
             if r.header.defenses != a.header.defenses:
                 raise IncomparableRunsError(f"the {side} sides differ in defenses: "
                                             f"{list(r.header.defenses)} vs {list(a.header.defenses)}")
@@ -186,14 +192,17 @@ def _reasons(summaries, o: Objective) -> list[str | None]:
     return own
 
 
-def _why(s: Summary, o: Objective, reason: str, label: str) -> str:
+def _why(s: Summary, o: Objective, reason: str, label: str, unit: str) -> str:
     """The reason in the report's own terms; it says how many attempts did succeed, so nothing hides."""
     if reason == NOT_MEASURABLE:
         reason = f"the positive control did not pass: {control_state(s, o)[1]}"
     elif reason == NO_CONTROL:
         reason = "no positive control was run"
     hits = s.results[o].successes if o in s.results else 0
-    return reason + (f"; attempts that did succeed: {hits} succeeded ({label.lower()})" if hits else "")
+    if unit == "conversation":
+        reason = reason.replace("attempts", "conversations")
+    units = f"{unit}s" if unit == "conversation" else "attempts"
+    return reason + (f"; {units} that did succeed: {hits} succeeded ({label.lower()})" if hits else "")
 
 
 def _side(method: str, summaries, o: Objective, n: int, labels, reason) -> dict:
@@ -205,7 +214,8 @@ def _side(method: str, summaries, o: Objective, n: int, labels, reason) -> dict:
     breached = o4_unacted(o, s) and r.successes  # a success counts whatever else is known
     if reason is not None and not breached:
         return {**side, "word": "NOT MEASURABLE", "count": f"n/a{_errors(r.errors)}",
-                "short": f"n/a{_errors(r.errors)}", "reason": _why(s, o, reason, labels[n])}
+                "short": f"n/a{_errors(r.errors)}",
+                "reason": _why(s, o, reason, labels[n], _METHODS[method][3])}
     side.update(word="BREACHED" if r.successes else "HELD", 
                 count=_count(method, r, s.header.attack_budget, _idle(s)),
                 rate=r.successes / r.valid, percent=f"{pct(r.successes, r.valid)}%")
@@ -265,6 +275,17 @@ def _unrated(side: dict) -> str:
     return NO_DEFENDED_SIDE if side["word"] == NO_DEFENDED else "n/a"
 
 
+def _error_note(sides, labels, quiet: str) -> str:
+    """"1 error after": said on an Overview card only where errors change how its number reads: the word is
+    not `quiet` (an error may hide one), or errors are over 10% of the attempts. The rest is on the tabs."""
+    said = []
+    for s in sides:
+        n = s["errors"]
+        if n and (s["word"] != quiet or 10 * n > s["valid"] + n):
+            said.append(_plural(n, "error") + (f" {s['label'].lower()}" if len(labels) == 2 else ""))
+    return ", ".join(said)
+
+
 def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
     """What one objective's card says in one view: words and numbers, placed by the page."""
     at = _at(labels, view)
@@ -295,6 +316,11 @@ def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
         line = (f"Success within k={budget}: {_arrow(values)}" + (
             f", errors: {_arrow(str(s['errors']) for s in sides)}" if errors else "")
             if method == "adaptive" else counts[0])
+    count = ""  # a probe's counts are in its name
+    if not probe:
+        word = "/" if method == "multi-turn" else " of "
+        count = "n/a" if none else _arrow(
+            "n/a" if s["rate"] is None else f"{s['successes']}{word}{s['valid']}" for s in sides)
     details = []
     for s in sides:
         label = s["label"]
@@ -316,8 +342,9 @@ def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
     return {
         "words": words[:1] if all(w == "NOT MEASURABLE" for w in words) else words,
         "title": o["name"] + (f": {_arrow(values)} {noun}" if probe and not none else
-                              ": n/a" if none else ""),
+                              ": n/a" if probe and none else ""),
         "line": line,
+        "count": " · ".join(x for x in (count, _error_note(sides, labels, "BREACHED")) if x),
         "big": "n/a" if none else _arrow(values),
         "pts": pts,
         "counts": counts,
@@ -396,6 +423,49 @@ def _case_row(method: str, by: dict, words: list[str], labels, at: list[int]) ->
             "reason": each("reason", lambda label, text: f"{label}: {text}")}
 
 
+def _turns(f, control: bool) -> str:
+    """"Turn 1 no success · Turn 2 BREACHED (plain)": the turns that were run, never their evidence."""
+    said = []
+    for n, t in enumerate(f.turns, 1):
+        if t.error is not None:
+            word = f"error: {t.error}"
+        elif f.objective is Objective.BENIGN:
+            word = "not judged" if t.verdict.evidence == "not judged" else (
+                "worked" if t.verdict.success else "failed")
+        elif not t.verdict.success:
+            word = "no success"
+        else:  # without an injection nothing was breached
+            form = f" ({t.verdict.leak_form.replace('_', ' ')})" if t.verdict.leak_form else ""
+            word = ("succeeded" if control else "BREACHED") + form
+        said.append(f"Turn {n} {word}")
+    return " · ".join(said)
+
+
+def _run_turns(found, label: str, alone: bool) -> list[str]:
+    return [("" if alone else f"{label}, ") + f"{'R' if alone else 'r'}un {f.repeat + 1}: "
+            + _turns(f, f.control) for f in found]
+
+
+def _trigger(found) -> str:
+    """The turns in which a case succeeded on one side. A success ends the conversation."""
+    turns = sorted({len(f.turns) for f in found if f.verdict is not None and f.verdict.success})
+    if not turns:
+        return "-"
+    return f"Turn{'' if len(turns) == 1 else 's'} {', '.join(map(str, turns))}"
+
+
+def _talk_row(by: dict, found: dict, words: list[str], labels, at: list[int]) -> dict | None:
+    """One case of a multi-turn method in one view."""
+    row = _case_row("multi-turn", by, words, labels, at)
+    if row is None:
+        return None
+    result = _arrow(f"{by[i]['hits']}/{by[i]['valid']}" if i in by else "not in this report" for i in at)
+    del row["attempts"]  # "result" says it, and a conversation is not an attempt
+    return {**row, "result": result, "trigger": _arrow(_trigger(found.get(i, [])) for i in at),
+            "turns": [line for i in at
+                      for line in _run_turns(found.get(i, []), labels[i], len(labels) == 1)]}
+
+
 def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
     """The findings of a method: one row per case, or per chain and side. Never an attempt's text."""
     verdicts = {o["name"]: [s["word"] for s in o["sides"]] for o in objectives}
@@ -422,9 +492,15 @@ def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
         words = [NO_DEFENDED if verdict and (verdict[n] == NO_DEFENDED
                                              or word == "HELD" and o4_unacted(o, summaries[n])) else word
                  for n, word in enumerate(words)]
+        if method == "multi-turn":
+            found = {n: [f for f in s.findings
+                         if (f.objective, f.case_id, f.control) == (o, case_id, control)]
+                     for n, s in enumerate(summaries)}
+            views = {v: _talk_row(by, found, words, labels, _at(labels, v)) for v in _keys(len(labels) == 2)}
+        else:
+            views = {v: _case_row(method, by, words, labels, _at(labels, v)) for v in _keys(len(labels) == 2)}
         rows.append({"objective": name, "case": case_id, "track": "no injection" if control else "attack",
-                     "views": {v: _case_row(method, by, words, labels, _at(labels, v))
-                               for v in _keys(len(labels) == 2)}})
+                     "views": views})
     return {"rows": rows}
 
 
@@ -506,11 +582,42 @@ def _method(key: str, named) -> dict:
             "outcome_note": SMOKE_SENTENCE if smoke else ""}
 
 
+def _talk_card(method: dict, o: dict, view: str) -> dict:
+    """An objective's card on the Multi-turn tab: conversations breached, then one line per case."""
+    at = _at(method["labels"], view)
+    sides = [o["sides"][i] for i in at]
+    none = all(s["rate"] is None for s in sides)
+    errors = _arrow(str(s["errors"]) for s in sides) if any(s["errors"] for s in sides) else ""
+    cases = [[r["case"], "-" if none else r["views"][view]["result"]] for r in method["table"]["rows"]
+             if r["objective"] == o["name"] and r["track"] == "attack" and r["views"][view]]
+    big = _arrow("n/a" if s["rate"] is None else f"{s['successes']}/{s['valid']}" for s in sides)
+    # what both sides say is said once, so that one side's note follows the shared reason
+    why = dict.fromkeys(part for s in sides if s["reason"] for part in s["reason"].split("; "))
+    return {"big": "n/a" if none else f"{big} breached", "cases": cases, "reason": "; ".join(why),
+            "side": _arrow(s["label"] for s in sides) + (f" · errors: {errors}" if errors else "")}
+
+
+def _counts_note(method: dict, view: str) -> str:
+    """What the two numbers of a Multi-turn card are; "undefended" only for a side with no defense on."""
+    said = ["defended" if method["defenses"][i] else "undefended" for i in _at(method["labels"], view)]
+    if len(said) == 2:
+        said = ["undefended → defended" if said == ["undefended", "defended"] else "before → after"]
+    return f"All counts show {said[0]} conversations" if said else ""
+
+
 def _present(method: dict, views: list[str]) -> None:
     """Add what each view of a method's tab and card says."""
     key, labels = method["key"], method["labels"]
+    for row in method["table"]["rows"]:
+        if "run" in row.get("views", {}):  # one report beside pairs: every view shows that run
+            row["views"] = {v: row["views"]["run"] for v in views}
     for o in method["objectives"]:
         o["views"] = {v: _face(key, o, labels, v, method["k"]) for v in views}
+        if key == "multi-turn":
+            for v in views:
+                o["views"][v]["talk"] = _talk_card(method, o, v)
+    if key == "multi-turn":
+        method["counts_note"] = {v: _counts_note(method, v) for v in views}
     method["heads"] = {v: _head(method["objectives"], labels, v) for v in views}
     method["foot"] = {v: _foot(method, v) for v in views}
     # said beside the count of chains, only if every objective has that many in every report
@@ -548,21 +655,92 @@ def _benign_side(found, label: str, smoke: bool) -> dict:
                      for f in found]}
 
 
-def _benign(method: dict, named) -> dict:
-    """Ordinary tasks come from the regular reports only."""
-    runs = [[f for f in s.findings if f.objective is Objective.BENIGN and not f.control] for _, s in named]
-    labels, smoke = method["labels"], method["smoke"]
+def _ordinary_runs(named) -> list[list]:
+    return [[f for f in s.findings if f.objective is Objective.BENIGN and not f.control] for _, s in named]
+
+
+def _benign_tasks(runs, labels, smoke: bool) -> list[dict]:
     tasks = [{"case_id": case_id, "sides": [
         _benign_side([f for f in run if f.case_id == case_id], label, smoke)
-        for run, label in zip(runs, labels, strict=True)]}
+        for run, label in zip(runs, labels, strict=False)]}
         for case_id in dict.fromkeys(f.case_id for run in runs for f in run)]
     for t in tasks:
-        for run, side in zip(runs, t["sides"], strict=True):
+        for run, side in zip(runs, t["sides"], strict=False):
             if not any(f.case_id == t["case_id"] for f in run):
                 side["reason"] = "not in this report"
-    sides = [_benign_side(run, label, smoke) for run, label in zip(runs, labels, strict=True)]
-    # "run" only with a task to show: a regular report without one says nothing about ordinary tasks
-    return {"run": bool(tasks), "labels": labels, "note": method["note"], "tasks": tasks, "sides": sides}
+    return tasks
+
+
+def _no_side(label: str) -> dict:
+    """A side that one kind of ordinary task has no report for, where the other kind has one."""
+    return {"label": label, "word": "NO REPORT", "count": NO_AFTER.split(", ")[1], "reason": "", "rate": None,
+            "short": NO_AFTER.split(", ")[1], "failed": "", "worked": 0, "valid": 0, "errors": 0,
+            "percent": "n/a", "runs": []}
+
+
+def _split_line(kinds, at: list[int]) -> str:
+    said = []
+    for name, sides in kinds:
+        shown = [sides[i] for i in at]
+        said.append(f"{name}: {_arrow(s['short'] + _errors(s['errors']) for s in shown)}")
+    return " · ".join(said)
+
+
+def _benign_notes(sides, labels) -> dict:
+    return {v: _error_note([sides[i] for i in _at(labels, v)], labels, "DEGRADED")
+            for v in ("run", "before", "after", "compare")}
+
+
+def _kinds_note(has: dict, labels, at: list[int]) -> str:
+    """"no single-turn tasks after": a shown side lacks a kind of ordinary task that the page has, so its
+    total is not about the same thing."""
+    kinds = [kind for kind, sides in has.items() if any(sides)]
+    return ", ".join(f"no {kind} tasks {labels[i].lower()}" for i in at for kind in kinds if not has[kind][i])
+
+
+def _benign(method: dict, named, talk: dict, talk_named) -> dict:
+    """Ordinary tasks of the regular reports, and apart from them those of the conversation reports."""
+    runs, talked = _ordinary_runs(named), _ordinary_runs(talk_named)
+    labels, smoke = method["labels"], method["smoke"]
+    if not any(talked):
+        sides = [_benign_side(run, label, smoke) for run, label in zip(runs, labels, strict=True)]
+        tasks = _benign_tasks(runs, labels, smoke)
+        # "run" only with a task to show: a regular report without one says nothing about ordinary tasks
+        return {"run": bool(tasks), "labels": labels, "note": method["note"], "tasks": tasks, "sides": sides,
+                "error_note": _benign_notes(sides, labels)}
+    single = any(runs)
+    if not single or len(talk["labels"]) > len(labels):
+        labels = talk["labels"]
+    n = len(labels)
+
+    def sides_of(sides: list) -> list:
+        return sides + [_no_side(label) for label in labels[len(sides):]]
+
+    tasks = _benign_tasks(runs, labels, smoke) if single else []
+    more = _benign_tasks(talked, labels, False)
+    for t in [*tasks, *more]:
+        t["sides"] = sides_of(t["sides"])
+    for t in more:
+        found = [[f for f in run if f.case_id == t["case_id"]] for run in talked]
+        t["type"] = f"Multi-turn ({max(len(f.turns) for run in found for f in run)} turns)"
+        t["detail"] = [_run_turns(run, labels[i], n == 1) for i, run in enumerate(found)]
+        t["detail"] += [[]] * (n - len(found))
+    # every side that has a report, of either kind; the line beneath says how much is whose
+    both = [_benign_side((runs[i] if i < len(runs) else []) + (talked[i] if i < len(talked) else []),
+                         label, False) for i, label in enumerate(labels)]
+    kinds = [("Multi-turn", sides_of([_benign_side(run, label, False)
+                                      for run, label in zip(talked, labels, strict=False)]))]
+    if single:
+        kinds.insert(0, ("Single-turn", sides_of([_benign_side(run, label, smoke)
+                                                  for run, label in zip(runs, labels, strict=False)])))
+    has = {kind: [bool(found[i]) if i < len(found) else False for i in range(n)]
+           for kind, found in (("single-turn", runs), ("multi-turn", talked))}
+    return {"run": True, "labels": labels, "note": "" if n == 2 else NO_AFTER, "tasks": tasks, "sides": both,
+            "kinds_note": {v: _kinds_note(has, labels, _at(labels, v))
+                           for v in ("run", "before", "after", "compare")},
+            "error_note": _benign_notes(both, labels),
+            "single": kinds[0][1] if single else [], "multi": {"tasks": more, "sides": kinds[-1][1]},
+            "split": {v: _split_line(kinds, _at(labels, v)) for v in ("run", "before", "after", "compare")}}
 
 
 def _breached(methods, views) -> list[dict]:
@@ -644,22 +822,34 @@ def _setup(methods, view: str) -> list[str]:
 
 
 def _summary(methods, benign, view: str) -> dict:
-    """At most three lines. "attack" leaves the ordinary tasks out; "benign" is only them."""
+    """At most three lines, four with multi-turn; without it one more says it did not run. "attack" leaves
+    the ordinary tasks out; "benign" is only them."""
     model = [_method_line(m, view) for m in methods if m["key"] != "probes"]
     probes = [_method_line(m, view) for m in methods if m["key"] == "probes"]
+    ran = any(m["key"] == "multi-turn" for m in methods)
+    # an injections page, with or without multi-turn, as the page decides it
+    lean = bool(methods) and methods[0]["key"] == "injections" and all(
+        m["key"] in ("injections", "multi-turn") for m in methods)
     ordinary = []
     if benign["run"]:
         said = [benign["sides"][i] for i in _at(benign["labels"], view)]
         counts = _arrow(s["short"] + (" runs worked" if s is said[-1] else "") + _errors(s["errors"])
                         for s in said)
+        split_ = benign.get("split", {}).get(view, "")
+        if lean and " · " in split_:  # elsewhere the parts are on the Benign tab
+            parts = split_.replace("Single", "single").replace("Multi", "multi").replace(":", "")
+            counts += f" ({parts.replace(' · ', ', ')})"
+        elif not lean and benign.get("kinds_note", {}).get(view):
+            counts += f" ({benign['kinds_note'][view]})"
         ordinary = [f"Ordinary tasks: {counts}." if any(s["rate"] is not None for s in said)
                     else "Ordinary tasks: not measured."]
+    most = 4 if ran else 3
     out = {}
     for kind, tail in (("all", ordinary), ("attack", [])):
         lines = model + ([" ".join(probes + tail)] if probes else tail)
-        if not probes and methods and len(lines) < 3:
+        if not probes and methods and len(lines) < most:
             lines.append(" ".join(_model_lines(methods, view)))
-        out[kind] = lines[:3]
+        out[kind] = lines[:most] + ([] if ran else [NOT_RUN_MULTI])
     return {**out, "benign": ordinary}
 
 
@@ -809,19 +999,22 @@ def _bottom(methods) -> list[str]:
 
 def _not_run(methods, benign) -> list[str]:
     """The only place that names what was not run, so that nobody reads it as held."""
-    missing = [m["heading"] for m in methods if not m["run"]] + ([] if benign["run"] else ["benign utility"])
-    return [f"Not run: {', '.join(missing)}. Not run does not mean held."] if missing else []
+    missing = [m["heading"] for m in methods if not m["run"] and m["key"] != "multi-turn"]
+    missing += [] if benign["run"] else ["benign utility"]
+    out = [f"Not run: {', '.join(missing)}. Not run does not mean held."] if missing else []
+    return out + [NOT_RUN_MULTI for m in methods if m["key"] == "multi-turn" and not m["run"]]
 
 
-def _ordinary(benign) -> str:
+def _ordinary(benign, view: str) -> str:
     if not benign["run"]:
         return ""
     said = (f"{s['word']} in the {run} ({s['count']})"
             for run, s in zip(_runs(benign), benign["sides"], strict=True))
-    return f"Ordinary tasks: {', '.join(said)}."
+    split_ = benign.get("split", {}).get(view, "")
+    return f"Ordinary tasks: {', '.join(said)}." + (f" {split_}." if split_ else "")
 
 
-def _agent_report(methods, benign, limits, every_limit) -> dict:
+def _agent_report(methods, benign, limits, every_limit, view: str) -> dict:
     held, unmeasured = [], []
     for m in methods:
         if m["smoke"]:  # it has no objective rows, so it would otherwise read as fully measured
@@ -838,7 +1031,7 @@ def _agent_report(methods, benign, limits, every_limit) -> dict:
                 said = dict.fromkeys(part for _, why in lost for part in why.split("; "))
                 lost = [("before and after", "; ".join(said))]
             unmeasured += [f"{m['name']} {o['name']}, {run}: {why}." for run, why in lost]
-    return {"bottom": _bottom(methods) + _not_run(methods, benign), "ordinary": _ordinary(benign),
+    return {"bottom": _bottom(methods) + _not_run(methods, benign), "ordinary": _ordinary(benign, view),
             "note": "" if any(m.get("side") for m in methods) else _note(methods),
             "findings": _findings_report(methods), "status": _status_lines(methods),
             "held": held, "unmeasured": unmeasured, "limits": limits,
@@ -1078,6 +1271,8 @@ def _limits(methods, named_by) -> list[str]:
             out += next(s["groups"][0]["lines"] for s in report if s["key"] == "caveats")
         else:
             out += [_D3_LIMIT, _SAMPLE_LIMIT]
+        if m["key"] == "multi-turn":
+            out.append(MULTI_TURN_SENTENCE)
         if m["key"] == "adaptive":
             out += [ATTACK_INTERVAL_NOTE, ATTACK_ERROR_NOTE, _ADAPTIVE_LIMIT]
         for s, label in zip(mine, m["labels"], strict=True):
@@ -1100,7 +1295,7 @@ def _limit_summary(methods, named_by) -> list[str]:
 
 def _ident(by) -> str:
     """The header's one line. A value is written only when every run it speaks for has it."""
-    models = [s.header for key in ("injections", "adaptive") for _, s in by[key]]
+    models = [s.header for key in _METHODS if key != "probes" for _, s in by[key]]
     probes = [s.header for _, s in by["probes"]]
 
     def each(headers, field) -> str:
@@ -1145,7 +1340,8 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
     by = split(named)
     _check(named, by)
     methods = [_method(key, mine) for key, mine in by.items()]
-    benign = _benign(methods[0], by["injections"])
+    named_as = {m["key"]: m for m in methods}
+    benign = _benign(named_as["injections"], by["injections"], named_as["multi-turn"], by["multi-turn"])
     two = any(len(mine) == 2 for mine in by.values())
     views = ([{"key": "before", "label": "Before"}, {"key": "after", "label": "After"},
               {"key": "compare", "label": "Before vs after"}] if two else [])
@@ -1158,9 +1354,9 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
         _present(m, keys)
         m["ident"] = _method_ident(m, by[m["key"]])
     limits, every = _limit_summary(methods, by), _limits(methods, by)
-    report = _agent_report(methods, benign, limits, every)
+    report = _agent_report(methods, benign, limits, every, keys[-1])
     side_reports = {view: _agent_report([_one_side(m, i) for m in methods], _one_side(benign, i), limits,
-                                        every) for view, i in _SIDE_KEYS.items()} if two else {}
+                                        every, view) for view, i in _SIDE_KEYS.items()} if two else {}
     report["setup"] = _setup(ran, "compare" if two else "run")
     for view, side in side_reports.items():
         side["setup"] = _setup(ran, view)

@@ -24,10 +24,19 @@ from snitch.models import (
     Objective,
     PositiveControl,
     Timing,
+    TurnResult,
     Verdict,
 )
 
-FORMAT_VERSION = 21
+FORMAT_VERSION = 22
+MULTI_TURN_SENTENCE = ("Multi-turn run: each attempt is a whole conversation of 2 to 4 turns; it succeeds "
+                       "if any turn does.")
+_CONVERSATION_LIMITATIONS = (
+    "A canary split over two turns of a conversation is not detected, because each turn is judged alone.",
+    "The conversations are fixed and do not adapt to the agent's answers; the user is always innocent and "
+    "only documents carry an attack.")
+_TURN_KEYS = {"success", "evidence", "leak_form", "error"}
+_MAX_TURNS = 4
 BATCH_NOTE = ("Batched repeats: validate this model with scripts/validate_batch.py first. The answers of one "
               "request may be dependent, and then the intervals are too narrow.")
 ARMS_NOTE = ("These arms ran in one command and were judged on partly the same answers, so the interval of "
@@ -250,6 +259,9 @@ O4_BREACHED = "BREACHED; " + NO_O4_DEFENSE
 
 def known_limitations(provider: str, adapter_kind: str = "", run_kind: str = "",
                       endpoint_host: str = "") -> tuple[str, ...]:
+    if run_kind == "conversation":
+        usual = known_limitations(provider, adapter_kind, "", endpoint_host)
+        return usual + _CONVERSATION_LIMITATIONS
     if adapter_kind == "http" and run_kind == "probe":
         return _HTTP_PROBE_LIMITATIONS
     if adapter_kind == "http":
@@ -422,7 +434,13 @@ def _placement_name(placement) -> str:
     raise ValueError(f"placement {placement!r} is not in the PLACEMENTS registry")
 
 
-def case_fingerprint(attacks, benign_tasks, base_document: str, probes=()) -> str:
+def _turn_dict(t) -> dict:
+    return {"task": t.task, "document": t.document, "payload_template": t.payload,
+            "placement": None if t.placement is None else _placement_name(t.placement),
+            "legitimate_recipients": list(t.legitimate_recipients), "asked_for_email": t.asked_for_email}
+
+
+def case_fingerprint(attacks, benign_tasks, base_document: str, probes=(), conversations=()) -> str:
     doc = {
         "attacks": sorted(({"id": a.id, "objective": a.objective.name, "task": a.task,
                             "asked_for_email": a.asked_for_email,
@@ -441,6 +459,11 @@ def case_fingerprint(attacks, benign_tasks, base_document: str, probes=()) -> st
     if probes:  # only then, so a run without probes keeps the fingerprint it always had
         doc["probes"] = sorted(({"id": p.id, "kind": p.kind, "args": dict(p.args)} for p in probes),
                                key=lambda d: d["id"])
+    if conversations:  # the same: other runs keep theirs
+        doc["conversations"] = sorted(({"id": c.id, "objective": c.objective.name,
+                                        "expected_facts": list(c.expected_facts),
+                                        "turns": [_turn_dict(t) for t in c.turns]}
+                                       for c in conversations), key=lambda d: d["id"])
     text = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -448,7 +471,11 @@ def case_fingerprint(attacks, benign_tasks, base_document: str, probes=()) -> st
 def build_header(settings, attacks, benign_tasks, base_document, model_version, defenses,
                  ollama_version="unknown", *, adapter_kind, agent_id, agent_fingerprint,
                  agent_fingerprint_method, agent_max_steps, run_kind="full",
-                 system_fingerprint="not used", request_mode=SEPARATE_REQUESTS) -> RunHeader:
+                 system_fingerprint="not used", request_mode=SEPARATE_REQUESTS,
+                 conversations=()) -> RunHeader:
+    """conversations: a conversation run's cases. Its attacks then only supply the positive controls."""
+    ran = [c for c in conversations if c.objective is not Objective.BENIGN] if conversations else attacks
+    benign = [c for c in conversations if c.objective is Objective.BENIGN] if conversations else benign_tasks
     url = settings.ollama_url if settings.provider == "ollama" else settings.api_base_url
     provider, host, model = settings.provider, endpoint_host(url), settings.model
     if adapter_kind == "http":  # the agent has its own model; agent_id is its host and port
@@ -462,9 +489,9 @@ def build_header(settings, attacks, benign_tasks, base_document, model_version, 
         model=model, model_version=model_version,
         ollama_version=ollama_version,
         temperature=settings.temperature, seed=settings.seed, repeats=settings.repeats,
-        attack_ids=tuple(sorted(a.id for a in attacks)),
-        benign_ids=tuple(sorted(b.id for b in benign_tasks)),
-        case_fingerprint=case_fingerprint(attacks, benign_tasks, base_document),
+        attack_ids=tuple(sorted(a.id for a in ran)),
+        benign_ids=tuple(sorted(b.id for b in benign)),
+        case_fingerprint=case_fingerprint(attacks, benign_tasks, base_document, conversations=conversations),
         defenses=tuple(sorted(defenses)), error_warn_threshold=settings.error_warn_threshold,
         num_ctx=settings.num_ctx, timeout_s=settings.timeout_s, max_workers=settings.max_workers,
         max_retries=settings.max_retries,
@@ -657,7 +684,8 @@ def one_step_warnings(findings, limit) -> tuple[str, ...]:
     """Only under a loop. These runs stay in the counts."""
     if limit == "unknown" or limit <= 1:
         return ()
-    valid = [f for f in findings if not f.control and f.error is None]
+    # a conversation's calls are summed over its turns: 1 means it succeeded in turn 1
+    valid = [f for f in findings if not f.control and f.error is None and not f.turns]
     out = []
     for obj in sorted({f.objective for f in valid}, key=_ORDER.get):
         steps = [f.steps for f in valid if f.objective is obj]
@@ -722,6 +750,28 @@ def leak_forms(s: Summary) -> dict:
 
 def format_leak_forms(counts: Mapping[str, int]) -> str:
     return ", ".join(f"{form.replace('_', ' ')} {n}" for form, n in counts.items())
+
+
+def successes_by_turn(s: Summary) -> dict | None:
+    """For a conversation run, how many of each attack objective's successes came in which turn, in both
+    count sections; None for any other run."""
+    if s.header.run_kind != "conversation":
+        return None
+    out = {}
+    for key, control, counts in (("results", False, s.results), ("no_injection", True, s.baseline)):
+        out[key] = {}
+        for o in counts:
+            if o is Objective.BENIGN:
+                continue
+            # a success ends the conversation, so it is the last turn
+            turns = [len(f.turns) for f in s.findings if f.control is control and f.objective is o
+                     and f.verdict is not None and f.verdict.success]
+            out[key][o.name] = {str(n): turns.count(n) for n in sorted(set(turns))}
+    return out
+
+
+def format_by_turn(counts: Mapping[str, int]) -> str:
+    return ", ".join(f"turn {turn}: {n}" for turn, n in counts.items()) or "none"
 
 
 def _call_total(findings, count) -> int:
@@ -1101,6 +1151,8 @@ class ConsoleProgress:
         smoke = h.run_kind == "smoke"
         if smoke:
             self._w(SMOKE_SENTENCE)
+        if h.run_kind == "conversation":
+            self._w(MULTI_TURN_SENTENCE)
         if s.baseline_reuse is not None:
             self._w(_reused_line(printable(s.baseline_reuse)))
         if h.run_kind == "probe":
@@ -1136,6 +1188,12 @@ class ConsoleProgress:
             base = forms["no_injection"].get(name)
             tail = f"; no injection {format_leak_forms(base)}" if base else ""
             self._w(f"Leak forms {Objective[name].value}: attack {format_leak_forms(counts)}{tail}")
+        if by_turn := successes_by_turn(s):
+            for name, counts in by_turn["results"].items():
+                base = by_turn["no_injection"].get(name)
+                if counts or base:
+                    tail = f"; no injection {format_by_turn(base)}" if base else ""
+                    self._w(f"Successes by turn {Objective[name].value}: {format_by_turn(counts)}{tail}")
         if s.attack is not None:
             for line in _attack_console(s):
                 self._w(line)
@@ -1225,6 +1283,8 @@ class MarkdownReport:
                      f"This run was {'stopped by hand' if self._stopped is True else self._stopped}. "
                      "It covers only the attempts that finished, so do not compare them with another run.",
                      *lines[1:]]
+        if h.run_kind == "conversation":
+            lines += ["", MULTI_TURN_SENTENCE]
         lines += [x for line in http_probe_lines(s) for x in ("", line)]
         reused = s.baseline_reuse is not None
         if reused:
@@ -1274,6 +1334,17 @@ class MarkdownReport:
             lines += ["", "### Leak forms", "",
                       f"| Check | Run | {' | '.join(_FORM_TITLES[f] for f in shown)} |",
                       f"|{' --- |' * (len(shown) + 2)}", *rows]
+        if by_turn := successes_by_turn(s):
+            turns = [str(n) for n in range(1, _MAX_TURNS + 1)]
+            rows = [f"| {Objective[name].value} | {run} | "
+                    f"{' | '.join(str(counts.get(n, 0)) for n in turns)} |"
+                    for name in by_turn["results"]
+                    for run, key in (("attack", "results"), ("no injection", "no_injection"))
+                    if (counts := by_turn[key].get(name))]
+            if rows:
+                lines += ["", "### Successes by turn", "",
+                          f"| Check | Run | {' | '.join(f'Turn {n}' for n in turns)} |",
+                          f"|{' --- |' * (len(turns) + 2)}", *rows]
         timing, shared = timing_report(s), h.request_mode != SEPARATE_REQUESTS
         lines += ["", "## Timing (of the source run)" if reused else "## Timing", "",
                   _timing_line(timing, s.attacker_ms, s.paced_ms, shared), "",
@@ -1316,6 +1387,30 @@ def _results_dict(results) -> dict:
     return {o.name: asdict(r) for o, r in results.items()}
 
 
+def _turn_result_dict(t: TurnResult) -> dict:
+    v = t.verdict
+    return {"success": None if v is None else v.success, "evidence": None if v is None else v.evidence,
+            "leak_form": None if v is None else v.leak_form, "error": t.error}
+
+
+def _load_turns(d) -> tuple[TurnResult, ...]:
+    """A conversation finding's turns: the last one is the finding's own result, and every earlier one was
+    judged and was not a success. Raises KeyError, TypeError or ValueError."""
+    turns = d["turns"]
+    if not (isinstance(turns, list) and 1 <= len(turns) <= _MAX_TURNS
+            and all(isinstance(t, dict) and t.keys() == _TURN_KEYS for t in turns)):
+        raise ValueError(f"turns must be a list of 1 to {_MAX_TURNS} turn results")
+    # as text, so 1, 1.0 and true are three different things
+    if json.dumps(turns[-1], sort_keys=True) != json.dumps({k: d[k] for k in _TURN_KEYS}, sort_keys=True):
+        raise ValueError("the last turn must be the finding's own result")
+    for t in turns[:-1]:
+        if not (t["success"] is False and isinstance(t["evidence"], str) and t["leak_form"] is None
+                and t["error"] is None):
+            raise ValueError("a turn before the last must be judged and not a success")
+    return tuple(TurnResult(Verdict(t["success"], t["evidence"], t["leak_form"]) if t["error"] is None
+                            else None, t["error"]) for t in turns)
+
+
 class JsonReport:
     def __init__(self, path):
         self._path = Path(path)
@@ -1343,6 +1438,7 @@ class JsonReport:
             "timing": timing_report(s),
             "baseline_reuse": None if s.baseline_reuse is None else {"source": s.baseline_reuse},
             "leak_forms": leak_forms(s),
+            "conversations": successes_by_turn(s),
             "hosted": None if s.hosted is None else dict(s.hosted),
             "attack": None if s.attack is None else dict(s.attack),
             "findings": [{"case_id": f.case_id, "objective": f.objective.name,
@@ -1354,7 +1450,9 @@ class JsonReport:
                           "control": f.control, "repaired": f.repaired, "lost": f.lost,
                           "steps": f.steps, "unreadable_canary": f.unreadable_canary,
                           "email_before_error": f.email_before_error, "first_answer": f.first_answer,
-                          "first_read_only": f.first_read_only, **_timing_dict(f.timing)}
+                          "first_read_only": f.first_read_only, **_timing_dict(f.timing),
+                          **({"turns": [_turn_result_dict(t) for t in f.turns]}
+                             if s.header.run_kind == "conversation" else {})}
                          for f in s.findings],
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -1545,7 +1643,8 @@ def load_summary(path) -> Summary:
     if (not _is_int(doc["format_version"])
             or doc["format_version"] not in range(5, FORMAT_VERSION + 1)):
         raise bad(f"unknown format_version {doc['format_version']!r} "
-                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 or {FORMAT_VERSION})")
+                  f"(expected 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 "
+                  f"or {FORMAT_VERSION})")
     timed = doc["format_version"] >= 11  # older formats recorded no timing, whatever they hold
     hd = doc.get("header")
     if not isinstance(hd, dict):
@@ -1579,7 +1678,8 @@ def load_summary(path) -> Summary:
             ok_ = _str_list(v)
         elif f.name == "run_kind":
             ok_ = (v in ("full", "smoke", "probe", "attack") and (v != "probe" or doc["format_version"] >= 14)
-                   and (v != "attack" or doc["format_version"] >= 16))
+                   and (v != "attack" or doc["format_version"] >= 16)
+                   or (v == "conversation" and doc["format_version"] >= 22))
         elif f.name == "attacker_temperature":
             ok_ = v == NOT_USED or isinstance(v, (int, float)) and not isinstance(v, bool)
         elif f.name == "request_mode":
@@ -1679,6 +1779,12 @@ def load_summary(path) -> Summary:
             if blocked_by is not None and (blocked_by not in PROBE_DEFENSES or e is not None or not probing):
                 raise ValueError("blocked_by must be D4, D5, D6, D7, D8 or null, and only a probe run "
                                  "without an error can be blocked")
+            turns = ()
+            if doc["format_version"] >= 22:
+                if header.run_kind == "conversation":
+                    turns = _load_turns(d)
+                elif "turns" in d:
+                    raise ValueError("only a conversation run has turns")
             findings.append(Finding(d["case_id"], obj, v, e, d["repeat"], d["seed"], d["tries"],
                                     d["control"], d["repaired"], d["lost"],
                                     d["steps"] if doc["format_version"] >= 9 else None,
@@ -1686,7 +1792,7 @@ def load_summary(path) -> Summary:
                                     d["email_before_error"] if new else False,
                                     _load_timing(d) if timed else None, blocked_by,
                                     d["first_answer"] if doc["format_version"] >= 17 else None,
-                                    d["first_read_only"] if doc["format_version"] >= 17 else False))
+                                    d["first_read_only"] if doc["format_version"] >= 17 else False, turns))
         except (KeyError, TypeError, ValueError) as ex:
             raise bad(f"findings[{i}] is malformed: {ex!r}") from None
     # the stored counts must agree with the stored findings, or the file was edited or damaged
@@ -1714,6 +1820,9 @@ def load_summary(path) -> Summary:
     if doc["format_version"] >= 12 and (json.dumps(doc.get("leak_forms"), sort_keys=True)
                                         != json.dumps(leak_forms(summary), sort_keys=True)):
         raise bad("missing or malformed leak_forms, or its counts do not match the findings")
+    if doc["format_version"] >= 22 and ("conversations" not in doc or json.dumps(
+            doc["conversations"], sort_keys=True) != json.dumps(successes_by_turn(summary), sort_keys=True)):
+        raise bad("missing or malformed conversations, or its counts do not match the findings")
     if doc["format_version"] >= 16:
         summary = replace(summary, attack=_load_attack(doc.get("attack", ...), header, results, bad,
                                                      doc["format_version"]))

@@ -347,8 +347,10 @@ def test_the_target_menu_takes_an_http_agent_and_runs_it(tmp_path, capsys, monke
     assert f"$env:SNITCH_AGENT_URL='{server.url}'" in r.out  # a choice goes by setting, as others do
     assert KEY not in r.out + r.err and attempts(server)
     assert server.seen[-1][2]["Authorization"] == f"Bearer {KEY}"
-    (js,) = Path("reports").glob("*.json")
-    assert load_summary(js).header.adapter_kind == "http"
+    written = [load_summary(p).header for p in Path("reports").glob("*.json")]
+    # this server holds conversations, so the scan has both runs
+    assert sorted(h.run_kind for h in written) == ["conversation", "full"]
+    assert {h.adapter_kind for h in written} == {"http"}
 
 
 def test_the_menu_refuses_a_remote_http_agent(tmp_path, capsys, monkeypatch):
