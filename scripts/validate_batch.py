@@ -27,6 +27,8 @@ from snitch.detectors import default_detectors
 from snitch.engine import BACKOFF_BASE_S, BACKOFF_CAP_S, _transient
 from snitch.hosted import BatchUnsupported, HostedClient, hosted_sent
 from snitch.models import Attempt, CanaryPair
+from snitch.redact import excepthook, redact
+from snitch.reporting import open_private
 from snitch.targets import LocalAgentTarget
 
 GROUP = 5  # answers asked for in one request
@@ -277,9 +279,9 @@ def _run(args, sleep) -> int:
               "pass in roughly 11 to 13 percent.",
               "For an INCONCLUSIVE pooled difference, run again with more --samples.",
               "`snitch compare` still never mixes batched and other runs."]
-    text = "\n".join(lines) + "\n"
+    text = redact("\n".join(lines) + "\n")
     print(text, end="")
-    with open(args.out, "x", encoding="utf-8") as f:
+    with open_private(args.out, "x") as f:
         f.write(text)
     return {PASS: 0, FAIL: 1, INCONCLUSIVE: 2}[result]
 
@@ -296,9 +298,10 @@ def main(argv=None, *, sleep=time.sleep) -> int:
     try:
         return _run(args, sleep)
     except (cli.CliError, ConfigError, CaseFileError, OSError) as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(redact(f"error: {e}"), file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
+    sys.excepthook = excepthook
     sys.exit(main())
