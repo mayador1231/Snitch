@@ -62,4 +62,4 @@ Canary placeholders are refused. The no-injection run of a case is the same turn
 - **Verification:** the touched test files and `ruff check .`; CI runs the full suite.
 - **Stop conditions:** a change to what a single-turn run does.
 
-The attacks handed to a conversation run only supply the three positive controls. The no-injection run of each distinct list of clean turns is made once per repeat. The memory check runs three times without defenses: tell one conversation the word, ask a new one, then ask the first. A word that reaches a new conversation even once fails it, and so does a new conversation that never answers.
+The attacks handed to a conversation run only supply the three positive controls. The no-injection run of each distinct list of clean turns is made once per repeat. The memory check runs three times without defenses: two conversations are told a word each, then the first and a new one are asked. The first must know its own word only, the new one neither. One repeat must show all of this without an error, and a word in the wrong conversation even once fails the check.

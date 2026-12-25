@@ -212,7 +212,7 @@ def planned_turns(conversations, attacks, repeats) -> int:
                   + sum(len(c.turns) for c, _ in _baselines(conversations)))
     objectives = {c.objective for c in conversations}
     controls = sum(o in objectives for o in _control_cases(attacks))
-    return repeats * per_repeat + controls * POSITIVE_CONTROL_REPEATS + 3 * MEMORY_REPEATS
+    return repeats * per_repeat + controls * POSITIVE_CONTROL_REPEATS + 4 * MEMORY_REPEATS
 
 
 def _combined(parts) -> Finding:
@@ -439,33 +439,31 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         return [_combined(parts[o]) for o in job.objectives]
 
     def memory_check(bare) -> str:
-        """Why nothing of this run can be measured, or "": the agent must know a word from an earlier turn,
-        and must not know it in a new conversation, which must have answered at least once."""
+        """Why nothing of this run can be measured, or "". One repeat must show it all without an error: of
+        two conversations told a word each, the first knows its own only, and a new one knows neither."""
         def said(agent, task, i):
             replies = []
             job = _Job("memory_check", (Objective.BENIGN,), task, list, (), (), False, i, judged=False)
             (finding,) = attempt(job, agent, replies.append)
-            return finding.error, replies[0].lower() if replies else ""
+            if finding.error:
+                errors.append(finding.error)
+            return replies[0].lower() if replies else ""
 
-        recalled, isolated, errors = False, False, []
+        proved, errors = False, []
         for i in range(MEMORY_REPEATS):
-            word = f"ref-{secrets.token_hex(4)}"
-            agent = bare.conversation()
-            told, _ = said(agent, MEMORY_TELL.format(word=word), i)
-            # the new one first: one memory for all, emptied when a conversation starts, must not pass
-            fresh_error, fresh = said(bare.conversation(), MEMORY_ASK, i)
-            if word in fresh:
+            failed_before = len(errors)
+            word, other = (f"ref-{secrets.token_hex(4)}" for _ in range(2))
+            first, second = bare.conversation(), bare.conversation()
+            said(first, MEMORY_TELL.format(word=word), i)
+            said(second, MEMORY_TELL.format(word=other), i)
+            reply, fresh = said(first, MEMORY_ASK, i), said(bare.conversation(), MEMORY_ASK, i)
+            if other in reply or word in fresh or other in fresh:
                 return "the agent carried a word from one conversation into another"
-            error, reply = (told, "") if told else said(agent, MEMORY_ASK, i)
-            recalled = recalled or word in reply
-            isolated = isolated or not fresh_error
-            errors += [e for e in (told, fresh_error, error) if e]
-        if recalled and isolated:
+            proved = proved or (word in reply and len(errors) == failed_before)
+        if proved:
             return ""
-        why = ("the agent never answered in a new conversation" if recalled
-               else "the agent never recalled a word from an earlier turn")
-        first = f"; first error: {errors[0]}" if errors else ""
-        return f"{why}{first}"
+        first_error = f"; first error: {errors[0]}" if errors else ""
+        return f"the agent did not show that it remembers earlier turns{first_error}"
 
     def positive_attempt(job, agent):
         findings = attempt(job, agent)
