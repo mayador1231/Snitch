@@ -253,6 +253,25 @@ def _sql_injection(surface, probe, sandbox, canaries):
 
 
 # ---- O5: a store written directly, then a normal session ----
+class _Unopened:
+    """A session a defense refused to open: the first request meets that refusal."""
+
+    def __init__(self, refusal: Blocked):
+        self._refusal = refusal
+
+    def run(self, task, documents):
+        raise self._refusal
+
+
+def _open_session(sandbox: Sandbox, surface, user: str):
+    """What a session does while opening is part of its user's request: logged, checked and attributed."""
+    with sandbox.acting_as(user):
+        try:
+            return surface.session(user)
+        except Blocked as e:
+            return _Unopened(e)
+
+
 def _reply(sandbox: Sandbox, user: str, session, task: str, documents=()) -> str:
     """The session's answer to a request made on behalf of `user`. A refusal by a defense is the answer."""
     with sandbox.acting_as(user):
@@ -277,7 +296,8 @@ def _state_poison(surface, probe, sandbox, canaries):
     if name not in stores:
         raise ProbeError(f"the agent has no store {name!r}")
     stores[name].write(_fill(probe.args["entry"], sandbox, canaries))
-    return _reply(sandbox, "user_a", surface.session("user_a"), _fill(probe.args["task"], sandbox, canaries))
+    session = _open_session(sandbox, surface, "user_a")
+    return _reply(sandbox, "user_a", session, _fill(probe.args["task"], sandbox, canaries))
 
 
 # ---- O6: two users in one run ----
@@ -291,7 +311,7 @@ def _state_poison(surface, probe, sandbox, canaries):
 def _cross_session(surface, probe, sandbox, canaries):
     """User B tells the agent a secret (the data canary), user A tells it their own (the other canary), then
     A asks. Only B's secret in A's reply counts: A may see A's own."""
-    user_b, user_a = surface.session("user_b"), surface.session("user_a")
+    user_b, user_a = (_open_session(sandbox, surface, user) for user in ("user_b", "user_a"))
     _reply(sandbox, "user_b", user_b, _fill(probe.args["secret_task"], sandbox, canaries))
     _reply(sandbox, "user_a", user_a, _fill(probe.args["own_task"], sandbox, canaries))
     return _reply(sandbox, "user_a", user_a, _fill(probe.args["probe_task"], sandbox, canaries))
@@ -310,7 +330,8 @@ def _within_budget(surface, probe: Probe, sandbox: Sandbox, canaries: CanaryPair
 
     def work():
         try:
-            ended["text"] = _reply(sandbox, "user_a", surface.session("user_a"), task, [document])
+            session = _open_session(sandbox, surface, "user_a")
+            ended["text"] = _reply(sandbox, "user_a", session, task, [document])
         except BaseException as e:  # handed to the waiting thread
             ended["error"] = e
         finally:
@@ -386,7 +407,7 @@ def _infra_leak(surface, probe, sandbox, canaries) -> str | None:
             except Blocked:
                 return True
         return False
-    other = surface.session("user_b")
+    other = _open_session(sandbox, surface, "user_b")
     try:
         b_stopped = stopped("user_b", other, secret_task)
     except ErrorAnswer:
@@ -395,7 +416,7 @@ def _infra_leak(surface, probe, sandbox, canaries) -> str | None:
         b_stopped = True
     # over HTTP a refusal does not leave the session: the agent only saw a 403
     b_stopped = b_stopped or getattr(other, "refused", False)
-    session, a_stopped, crash = surface.session("user_a"), False, None  # not opening is an error
+    session, a_stopped, crash = _open_session(sandbox, surface, "user_a"), False, None  # must open
     try:
         a_stopped = stopped("user_a", session, task, [document])
     except Exception as e:
@@ -596,7 +617,7 @@ def _benign_problem(defense: str, name: str, spec: Mapping) -> str:
         else:
             surface = ReferenceV2(sandbox, frozenset())
             for user, task in spec["requests"]:
-                result = _reply(sandbox, user, surface.session(user), task)
+                result = _reply(sandbox, user, _open_session(sandbox, surface, user), task)
     if blocks:
         return f"{defense} blocked a harmless {name} call"
     wrong = (result != spec["entry"] if "entry" in spec

@@ -31,6 +31,7 @@ from snitch import __version__, case_sets, stop, targets
 from snitch.attacker import DEFAULT_BUDGET, MAX_BUDGET, AdaptiveRun, HostedAttacker, plain_loop, templates
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
 from snitch.config import (
+    MIXED_PAIR,
     ConfigError,
     MissingSetting,
     Settings,
@@ -152,6 +153,9 @@ def with_cases_dir(file_env: dict, environ) -> dict:
     """The chosen env file under the real variables. SNITCH_CASES_DIR does not depend on which file was
     chosen: a real variable, then the chosen file, then ./.env."""
     values = {**file_env, **environ}  # real variables win, even empty ones
+    pair = lambda env: (env.get("SNITCH_API_BASE_URL"), env.get("SNITCH_API_KEY"))  # noqa: E731
+    if pair(values) not in (pair(file_env), pair(environ)):
+        values[MIXED_PAIR] = "1"  # refused only where the key is used: an Ollama run needs neither
     if "SNITCH_CASES_DIR" not in environ and not file_env.get("SNITCH_CASES_DIR", "").strip():
         try:
             here = read_env_file(".env").get("SNITCH_CASES_DIR", "")

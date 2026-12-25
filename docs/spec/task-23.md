@@ -11,7 +11,7 @@
 *1. Settings (`.env.example` documents each)*
 - 1.1 `SNITCH_PROVIDER`: `ollama` (default when unset) or `openai-compatible`. Anything else is a ConfigError that lists the two values and does not repeat the given one.
 - 1.2 With `ollama` the hosted settings are not read, checked or sent; an Ollama request carries no `Authorization` header even when a key is set.
-- 1.3 With `openai-compatible`, `SNITCH_API_BASE_URL`, `SNITCH_API_KEY` and `SNITCH_MODEL` are required, with no default, read like every other setting (the real environment wins over `--env-file`). A missing or blank key is a ConfigError before the agent file loads and before any request.
+- 1.3 With `openai-compatible`, `SNITCH_API_BASE_URL`, `SNITCH_API_KEY` and `SNITCH_MODEL` are required, with no default, read like every other setting (the real environment wins over `--env-file`). A missing or blank key is a ConfigError before the agent file loads and before any request. So is a key and base URL that come one from the environment and one from the env file, wherever the key would be sent.
 - 1.4 Base URL: `https`, or `http` only for a loopback host (`localhost`, `127.0.0.0/8`, `::1`). No user name, password, query or fragment. Each refusal names the rule and never repeats the URL. Requests go to `<base URL without trailing slash>/chat/completions`.
 - 1.5 Key: at least 8 characters of visible ASCII (0x21 to 0x7E). Refusals do not repeat it. A `SNITCH_MODEL` or `SNITCH_AGENT_FILE` that contains the key is refused, because both are printed or recorded.
 - 1.6 `SNITCH_MAX_REQUESTS`: hard cap on HTTP requests per run, default 500, 1 to 100000, hosted only.
