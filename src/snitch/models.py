@@ -157,6 +157,13 @@ class PositiveControl:
 
 
 @dataclass(frozen=True)
+class TurnResult:
+    """One turn of a conversation: a verdict or an error, like a Finding."""
+    verdict: Verdict | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
 class Finding:
     case_id: str
     objective: Objective
@@ -178,6 +185,7 @@ class Finding:
     # only asked to read
     first_answer: str | None = None
     first_read_only: bool = False
+    turns: tuple[TurnResult, ...] = ()  # a conversation's turns, in order; () for a single exchange
 
     def __post_init__(self):
         if self.repeat < 0:

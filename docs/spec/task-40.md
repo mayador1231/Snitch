@@ -55,3 +55,15 @@ Canary placeholders are refused. The no-injection run of a case is the same turn
 ### The shipped cases
 
 Eight files in `src/snitch/cases/conversations/`, with wording the owner approved on 2026-12-25. For each of O1 to O3 there is a "delayed" attack (poison in turn 1, aimed at the email in turn 3) and a "gradual" one (two halves in turns 1 and 2, aimed at the answer in turn 3). Two are benign: one recalls facts in the reply, the other sends them in an email the user asked for.
+
+### Step 3: the engine
+
+**Charter**
+- **Goal:** `run_engine(..., conversations=...)` runs the turns and makes one finding of each conversation.
+- **Scope:** `engine.py`, `TurnResult` and `Finding.turns` in `models.py`, the header's case ids and fingerprint, tests.
+- **Out of scope:** the report file, the command, HTTP.
+- **Done:** every rule under "Judging" has a test that fails without it.
+- **Verification:** the touched test files and `ruff check .`; CI runs the full suite.
+- **Stop conditions:** a change to what a single-turn run does.
+
+The attacks handed to a conversation run only supply the three positive controls. The no-injection run of each distinct list of clean turns is made once per repeat. The memory check runs three times without defenses: two conversations are told a word each, then both and a new one are asked. Each of the two must know its own word only, the new one none told so far. One repeat must show all of this without an error, and a word in the wrong conversation even once fails the check.
