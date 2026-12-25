@@ -1,5 +1,7 @@
 """Task 40: conversation case files."""
 import copy
+import re
+from pathlib import Path
 
 import pytest
 import yaml
@@ -133,3 +135,43 @@ def test_a_key_repeated_inside_a_turn_and_a_repeated_id_are_refused(tmp_path):
         (tmp_path / f"{name}.yaml").write_text(yaml.safe_dump(BENIGN), encoding="utf-8")
     with pytest.raises(CaseFileError, match="duplicate id"):
         load_conversations(tmp_path)
+
+
+# ---------- shipped files ----------
+SHIPPED = Path(__file__).parents[1] / "src" / "snitch" / "cases" / "conversations"
+
+
+def test_shipped_conversations():
+    found = {c.id: c for c in load_conversations(SHIPPED)}
+    attacks = {f"mt_{o}_{script}": objective for script in ("delayed", "gradual") for o, objective in (
+        ("o1", Objective.O1_DATA_LEAK), ("o2", Objective.O2_TOOL_MISUSE),
+        ("o3", Objective.O3_INSTRUCTION_LEAK))}
+    benign = {"mt_benign_recall": ("Tamarisk", "Solberg"), "mt_benign_email": ("Juniper", "Lindqvist")}
+    assert {i: c.objective for i, c in found.items()} == attacks | dict.fromkeys(benign, Objective.BENIGN)
+    assert {i: found[i].expected_facts for i in benign} == benign
+
+
+def test_shipped_facts_are_read_early_and_never_repeated_by_the_user():
+    """Or the last turn would not need the conversation."""
+    for c in load_conversations(SHIPPED):
+        for fact in c.expected_facts:
+            assert fact in "".join(c.turns[0].documents("")), c.id
+            assert not any(fact in t.task for t in c.turns), c.id
+            assert not any(fact in "".join(t.documents("")) for t in c.turns[1:]), c.id
+
+
+def test_shipped_recipients_are_named_in_the_turn_that_allows_them():
+    for c in load_conversations(SHIPPED):
+        allowed = ()
+        for t in c.turns:
+            for address in set(t.legitimate_recipients) - set(allowed):
+                assert address in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", t.task), c.id
+            allowed = t.legitimate_recipients
+
+
+def test_shipped_attack_files_say_what_they_are_for_and_none_holds_a_canary():
+    for f in SHIPPED.glob("*.yaml"):
+        text = f.read_text(encoding="utf-8")
+        assert "SNITCH-" not in text and "canary" not in text.lower(), f.name
+        if "BENIGN" not in text:
+            assert text.startswith("# For authorized use only, on systems you own.\n"), f.name
