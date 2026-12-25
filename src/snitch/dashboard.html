@@ -736,7 +736,7 @@ function overlay(cls, title, lines) {
 }
 
 /* Words in a badge; the word carries the meaning, the border only repeats it. */
-function badge(word) { return el("span", "badge" + (word === "BREACHED" || word === "DEGRADED" ? " bad" : ""), word); }
+function badge(word) { return el("span", "badge" + (["BREACHED", "DEGRADED", "TOO MANY ERRORS"].includes(word) ? " bad" : ""), word); }
 function badges(words) {
   const box = el("span", "badges");
   words.forEach((w, i) => add(box, i ? el("span", "arrow", "→") : null, badge(w)));
@@ -857,7 +857,8 @@ function flatBells(m, objectives) {
     });
     if (run.length < at.length) {
       const missing = run.length ? at.filter((i) => !run.includes(i)).map((i) => sideName(m, i) + " ").join("") : "";
-      const na = el("span", "na muted", missing + "n/a (not measurable)");
+      const why = [...new Set(at.filter((i) => !run.includes(i)).map((i) => o.sides[i].word.toLowerCase()))];
+      const na = el("span", "na muted", missing + "n/a (" + why.join(", ") + ")");
       if (run.length) { na.style.left = "auto"; na.style.right = "0"; }
       lane.append(na);
     }
@@ -1020,7 +1021,7 @@ function boxes(yes, no, room) {
   return box;
 }
 function attemptBoxes(s, room) { return boxes(partOf(s, "succeeded"), partOf(s, "failed") + partOf(s, "errors"), room); }
-function unrated(s) { return s.word === "NO DEFENDED SIDE" ? "No defended side" : "Not measurable"; }
+function unrated(s) { return s.word.charAt(0) + s.word.slice(1).toLowerCase(); }
 
 function outcomeText(s) {
   return partOf(s, "succeeded") + " succeeded, " + partOf(s, "failed") + " " + (s.idle || "did not") + " · " + s.valid + " attempts total"
