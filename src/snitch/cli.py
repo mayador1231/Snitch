@@ -167,8 +167,7 @@ def _fetch(url: str, timeout: float, body: dict | None = None) -> bytes:
     """GET, or a JSON POST when there is a body."""
     request = url if body is None else urllib.request.Request(
         url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=timeout) as resp:
-        return resp.read()
+    return targets.ollama_request(request, timeout)
 
 
 def _shown_url(url: str) -> str:

@@ -4,19 +4,16 @@ docs/http-agent.md.
 The server is untrusted: every error message is fixed words plus at most a status code, and the key is
 removed from everything it sends back.
 """
-import contextlib
 import copy
-import functools
 import http.client
 import json
-import socket
-import threading
 import urllib.error
 import urllib.request
 import uuid
 
 from snitch import stop
 from snitch.config import cause_of, parse_agent_url
+from snitch.hosted import _NoRedirect, _total_deadline, _Watched
 from snitch.models import MAX_STEP_LIMIT, ToolCall
 from snitch.targets import (
     AdapterTarget,
@@ -63,37 +60,6 @@ class AgentHttpError(AgentRequestError):
         self.code, self.body = code, body
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    # urllib would forward the attack and Authorization to wherever Location points
-    def http_error_302(self, req, fp, code, msg, headers):
-        return None
-
-    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
-
-
-@functools.cache
-def _tls():
-    """urllib's own default context, made once: loading the system's certificates is slow on Windows."""
-    return urllib.request.HTTPSHandler()._context
-
-
-class _Watched(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
-    """Hands each connection's socket to `opened`, so a deadline can shut it down."""
-
-    def __init__(self, opened):
-        super().__init__(context=_tls())
-        self._opened = opened
-
-    def do_open(self, http_class, req, **kwargs):
-        opened = self._opened
-
-        class Connection(http_class):
-            def connect(self):
-                super().connect()
-                opened(self.sock)
-        return super().do_open(Connection, req, **kwargs)
-
-
 def _json(body: bytes):
     """The strict reading: UTF-8, no repeated keys, no NaN or Infinity, no lone surrogates."""
     try:
@@ -128,71 +94,52 @@ class HttpAdapter:
             headers["Authorization"] = f"Bearer {self._key}"
         request = urllib.request.Request(self._url.base + path, headers=headers,
                                          data=None if body is None else json.dumps(body).encode())
-        # the socket timeout restarts with every byte, so a timer bounds the whole exchange
-        sockets, expired = [], threading.Event()
-
-        def shut():
-            for s in sockets:
-                with contextlib.suppress(OSError):
-                    s.shutdown(socket.SHUT_RDWR)
-
-        def expire():
-            expired.set()
-            shut()
-
-        def opened(sock):
-            sockets.append(sock)
-            if expired.is_set():
-                shut()
-        # an empty ProxyHandler turns off environment and system proxies: only this host is contacted
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, _Watched(opened))
-        deadline = threading.Timer(timeout, expire)
-        deadline.daemon = True
-        deadline.start()
-        late = "connection failed (TimeoutError)"
-        try:
-            with opener.open(request, timeout=timeout) as response:
-                status, answer = response.status, response.read(MAX_BODY + 1)
-            if expired.is_set():  # a body without a length just ends when the socket is shut
-                raise TimeoutError(late)
-        except urllib.error.HTTPError as e:  # its body, reason and headers are never shown
-            code = e.code
-            if error_body and 400 <= code < 600:  # read before the deadline is cancelled
-                # a failure in here is not caught by the clauses below
-                try:
-                    data = e.read(MAX_BODY + 1)
-                    cut = bool(getattr(e.fp, "length", 0))  # read() does not say that a body ended early
-                except (OSError, http.client.HTTPException, ValueError):
-                    data, cut = b"", True
-                finally:
-                    e.close()
-                if expired.is_set():
+        with _total_deadline(timeout) as deadline:
+            # an empty ProxyHandler turns off environment and system proxies: only this host is contacted
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect,
+                                                 _Watched(deadline.opened))
+            late = "connection failed (TimeoutError)"
+            try:
+                with opener.open(request, timeout=timeout) as response:
+                    status, answer = response.status, response.read(MAX_BODY + 1)
+                if deadline.expired.is_set():  # a body without a length just ends when the socket is shut
+                    raise TimeoutError(late)
+            except urllib.error.HTTPError as e:  # its body, reason and headers are never shown
+                code = e.code
+                if error_body and 400 <= code < 600:  # read before the deadline is cancelled
+                    # a failure in here is not caught by the clauses below
+                    try:
+                        data = e.read(MAX_BODY + 1)
+                        cut = bool(getattr(e.fp, "length", 0))  # read() does not say that a body ended early
+                    except (OSError, http.client.HTTPException, ValueError):
+                        data, cut = b"", True
+                    finally:
+                        e.close()
+                    if deadline.expired.is_set():
+                        raise TimeoutError(late) from None
+                    if len(data) > MAX_BODY:
+                        raise AgentRequestError("the error answer is over 1 MiB") from None
+                    if cut:
+                        raise AgentRequestError("the error answer could not be read") from None
+                    raise AgentHttpError(code, data) from None
+                e.close()
+                if 300 <= code < 400:
+                    raise AgentRequestError(f"the agent answered with a redirect (HTTP {code}); "
+                                            "redirects are not followed") from None
+                error = AgentRequestError(f"HTTP {code}")
+                error.http_status = code
+                raise error from None
+            except OSError as e:
+                if deadline.expired.is_set():
                     raise TimeoutError(late) from None
-                if len(data) > MAX_BODY:
-                    raise AgentRequestError("the error answer is over 1 MiB") from None
-                if cut:
-                    raise AgentRequestError("the error answer could not be read") from None
-                raise AgentHttpError(code, data) from None
-            e.close()
-            if 300 <= code < 400:
-                raise AgentRequestError(f"the agent answered with a redirect (HTTP {code}); "
-                                        "redirects are not followed") from None
-            error = AgentRequestError(f"HTTP {code}")
-            error.http_status = code
-            raise error from None
-        except OSError as e:
-            if expired.is_set():
-                raise TimeoutError(late) from None
-            kind = TimeoutError if isinstance(e, TimeoutError) else urllib.error.URLError
-            error = kind(f"connection failed ({cause_of(e).__name__})")
-            error.cause = cause_of(e)
-            raise error from None
-        except (http.client.HTTPException, ValueError) as e:  # may quote the server's bytes
-            if expired.is_set():
-                raise TimeoutError(late) from None
-            raise AgentRequestError(f"bad HTTP exchange ({type(e).__name__})") from None
-        finally:
-            deadline.cancel()
+                kind = TimeoutError if isinstance(e, TimeoutError) else urllib.error.URLError
+                error = kind(f"connection failed ({cause_of(e).__name__})")
+                error.cause = cause_of(e)
+                raise error from None
+            except (http.client.HTTPException, ValueError) as e:  # may quote the server's bytes
+                if deadline.expired.is_set():
+                    raise TimeoutError(late) from None
+                raise AgentRequestError(f"bad HTTP exchange ({type(e).__name__})") from None
         if status != 200:
             raise AgentRequestError(f"HTTP {status}")
         if len(answer) > MAX_BODY:

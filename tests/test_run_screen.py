@@ -17,6 +17,7 @@ from snitch.models import Finding, Objective, PositiveControl, Response, Verdict
 from snitch.reporting import MarkdownReport, ObjectiveResult
 from snitch.targets import AdapterTarget, PythonImportAdapter, ollama_raw_fn
 from tests.fake_target import FakeTarget
+from tests.raw_fake import patch_ollama
 from tests.rep_helpers import O1, O2, SETTINGS
 from tests.test_cli import Targets, clean_env
 from tests.test_engine import CFG, Collect, atk, clean, leak_all, raiser, run
@@ -432,7 +433,7 @@ def test_ollama_sends_no_generate_when_stopped_during_the_render(monkeypatch):
         if paths[-1] == "chat":
             control.stop.set()
         return io.BytesIO(json.dumps({"_debug_info": {"rendered_template": "hi"}, "response": "x"}).encode())
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    patch_ollama(monkeypatch, urlopen)
     stop.bind(control)
     try:
         with pytest.raises(stop.RunStopped):
