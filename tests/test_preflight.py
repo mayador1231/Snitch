@@ -440,4 +440,4 @@ def test_an_oversize_ollama_answer_is_a_one_line_error(tmp_path, monkeypatch, ca
         code = cli.main(["run", "--mode", "vulnerable"], make_target=no_target)
     out, err = capsys.readouterr()
     assert code == 1 and seen == ["/api/tags"] and not (tmp_path / "reports").exists()
-    assert out == "" and len(err.splitlines()) == 1 and "Cannot reach Ollama at" in err
+    assert out == "" and len(err.splitlines()) == 1 and "Cannot use Ollama at" in err and "over 10 MiB" in err

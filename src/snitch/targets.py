@@ -219,6 +219,20 @@ class OllamaAnswerTooLarge(Exception):
     """An answer over MAX_BODY, of which no more was read. Not a network error type, so never retried."""
 
 
+REDIRECTED = "redirects are not followed; set SNITCH_OLLAMA_URL to Ollama's own address"
+TOO_LARGE = "Ollama's answer is over 10 MiB; check that SNITCH_OLLAMA_URL is Ollama's own address"
+
+
+def ollama_advice(error: Exception) -> str | None:
+    """What to tell the user about a redirect or an oversize answer, else None. Only our own words:
+    nothing the server sent and no part of the URL."""
+    if isinstance(error, OllamaAnswerTooLarge):
+        return f"{error}."
+    if isinstance(error, urllib.error.HTTPError) and 300 <= error.code < 400:
+        return f"Ollama answered with a redirect (HTTP {error.code}); {REDIRECTED}."
+    return None
+
+
 def ollama_request(request, timeout: float) -> bytes:
     """Sends a URL or Request to Ollama. Redirects are not followed, the answer's size is limited and
     `timeout` also bounds the exchange once connected (see _total_deadline)."""
@@ -232,7 +246,7 @@ def ollama_request(request, timeout: float) -> bytes:
             if deadline.expired.is_set():
                 raise TimeoutError("timed out")
             if len(answer) > MAX_BODY:
-                raise OllamaAnswerTooLarge("the Ollama answer is over 10 MiB")
+                raise OllamaAnswerTooLarge(TOO_LARGE)
             if missing:
                 raise http.client.IncompleteRead(answer, missing)
             return answer
@@ -245,7 +259,8 @@ def ollama_request(request, timeout: float) -> bytes:
                 e.close()
             if deadline.expired.is_set():
                 body = b""
-            raise urllib.error.HTTPError(e.filename, e.code, e.msg, e.headers, io.BytesIO(body)) from None
+            said = REDIRECTED if 300 <= e.code < 400 else e.msg  # the server's reason phrase is not shown
+            raise urllib.error.HTTPError(e.filename, e.code, said, e.headers, io.BytesIO(body)) from None
         except Exception:
             if deadline.expired.is_set():
                 raise TimeoutError("timed out") from None
@@ -323,7 +338,7 @@ def ollama_chat_fn(settings: Settings):
             if is_too_long_refusal(e):
                 raise PromptTooLongError(f"the attacker's prompt does not fit the context size "
                                          f"({settings.num_ctx} tokens)") from None
-            raise OllamaRequestError(f"HTTP {e.code}", e.code) from None
+            raise OllamaRequestError(ollama_advice(e) or f"HTTP {e.code}", e.code) from None
         message = json.loads(answer).get("message")
         return {"reply": message.get("content") if isinstance(message, dict) else None}
     return model_call

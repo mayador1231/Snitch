@@ -49,7 +49,7 @@ from snitch.reporting import (
     printable,
 )
 from snitch.stop import RunStopped
-from snitch.targets import MAX_STEP_LIMIT
+from snitch.targets import MAX_STEP_LIMIT, ollama_advice
 
 HOSTED = "openai-compatible"
 HOSTED_NEEDS = ("SNITCH_API_BASE_URL", "SNITCH_API_KEY", "SNITCH_MODEL")
@@ -1022,16 +1022,18 @@ def resolve(session: Session, environ: dict) -> Plan:
                 agent_key)
 
 
-def _installed(url: str, fetch) -> tuple[list | None, bool]:
-    """(The models Ollama lists, whether nothing listens there): GET /api/tags. Nothing is loaded, no
-    body is sent."""
+def _installed(url: str, fetch) -> tuple[list | None, str]:
+    """(The models Ollama lists, what to tell the user when the reason is known): GET /api/tags.
+    Nothing is loaded, no body is sent."""
     # Windows tries ::1 first for "localhost" and takes 2 s to give up; Ollama listens on IPv4
-    url = re.sub(r"(?i)//localhost(?=[:/]|$)", "//127.0.0.1", url, count=1)
+    ipv4 = re.sub(r"(?i)//localhost(?=[:/]|$)", "//127.0.0.1", url, count=1)
     try:
-        data = json.loads(fetch(url.rstrip("/") + "/api/tags", cli.PREFLIGHT_TIMEOUT_S))
-        return [{**m, "name": str(m["name"])} for m in data["models"]], False
+        data = json.loads(fetch(ipv4.rstrip("/") + "/api/tags", cli.PREFLIGHT_TIMEOUT_S))
+        return [{**m, "name": str(m["name"])} for m in data["models"]], ""
     except Exception as e:  # the cause may contain the URL's password
-        return None, cli.nothing_listens(e, url)
+        if cli.nothing_listens(e, ipv4):
+            return None, "\n".join(cli.ollama_refused(url))
+        return None, ollama_advice(e) or ""
 
 
 def _has_tools(entry: dict) -> bool:
@@ -1127,10 +1129,9 @@ def _side_by_side(*checks) -> list:
 
 def _ollama_status(url: str, shown: str, model: str, name: str, fetch) -> tuple[str, str, str, str]:
     """(Ollama word, Model word, Ollama hint, Model hint) from the one list of models."""
-    models, refused = _installed(url, fetch)
+    models, why = _installed(url, fetch)
     if models is None:
-        hint = ("\n".join(cli.ollama_refused(url)) if refused
-                else f"Ollama does not answer at {shown}. Is it running?")
+        hint = why or f"Ollama does not answer at {shown}. Is it running?"
         return "MISSING", "UNKNOWN", hint, ""
     wanted = cli._full_name(model)
     entry = next((m for m in models if cli._full_name(m["name"]) == wanted), None)
@@ -2075,10 +2076,10 @@ class _Screen:
             return
         url = plan.merged.get("SNITCH_OLLAMA_URL", DEFAULT_OLLAMA_URL)
         local = _is_local(url)
-        models, refused = _installed(url, self.fetch) if local else (None, False)
+        models, why = _installed(url, self.fetch) if local else (None, "")
         title, entries, actions = ["Provider and model"], [], []
-        if refused:
-            title += self._lines("\n".join(cli.ollama_refused(url)), plan.keys)
+        if why:
+            title += self._lines(why, plan.keys)
         elif models is None:
             title.append("Ollama does not answer." if local else
                          "The Ollama address is not this machine: set it in the env file.")
