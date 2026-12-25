@@ -12,7 +12,7 @@ from pathlib import Path, PureWindowsPath
 
 from snitch.attack_view import chain
 from snitch.models import PROBE_DEFENSES, Objective
-from snitch.narrative import NO_BETTER, build_report, markdown_lines, pct, unmeasurable
+from snitch.narrative import build_report, markdown_lines, pct
 from snitch.reporting import (
     _CANARY_OBJECTIVES,
     _CAPPED,
@@ -22,11 +22,12 @@ from snitch.reporting import (
     HOSTED_NOTE,
     HTTP_NO_O4,
     MULTI_TURN_SENTENCE,
-    NO_CONTROL,
     NO_DEFENDED_SIDE,
     NO_O4_DEFENSE,
-    NOT_MEASURABLE,
+    NO_RATE,
     SMOKE_SENTENCE,
+    TOO_MANY_ERRORS,
+    UNRATED,
     IncomparableRunsError,
     ObjectiveResult,
     Summary,
@@ -37,16 +38,15 @@ from snitch.reporting import (
     _span,
     change_text,
     compare_summaries,
-    control_state,
     format_leak_forms,
     format_with_interval,
     http_probe_lines,
     leak_forms,
     limitations,
-    no_better,
     no_defended_side,
     o4_unacted,
     same_command,
+    verdicts,
 )
 
 NOTICE = "Internal results: not for publication"
@@ -180,47 +180,20 @@ def _count(method: str, r: ObjectiveResult, budget: int, idle: str) -> str:
     return f"{r.successes} of {_plural(r.valid, unit)} succeeded{within}{_errors(r.errors)}"
 
 
-def _reasons(summaries, o: Objective) -> list[str | None]:
-    """Why each side gives no verdict. A reason of one run (control, no valid attempts) is that side's alone;
-    an attack no better than no injection before the change says nothing on either side."""
-    own = [None if (why := unmeasurable([s], o)) == NO_BETTER else why for s in summaries]
-    first = summaries[0]
-    # one report counts as a "before" only when it ran without defenses
-    if ((len(summaries) == 2 or not first.header.defenses) and own[0] is None
-            and no_better(first.results[o], first.baseline.get(o))):
-        return [why or NO_BETTER for why in own]
-    return own
-
-
-def _why(s: Summary, o: Objective, reason: str, label: str, unit: str) -> str:
-    """The reason in the report's own terms; it says how many attempts did succeed, so nothing hides."""
-    if reason == NOT_MEASURABLE:
-        reason = f"the positive control did not pass: {control_state(s, o)[1]}"
-    elif reason == NO_CONTROL:
-        reason = "no positive control was run"
-    hits = s.results[o].successes if o in s.results else 0
-    if unit == "conversation":
-        reason = reason.replace("attempts", "conversations")
-    units = f"{unit}s" if unit == "conversation" else "attempts"
-    return reason + (f"; {units} that did succeed: {hits} succeeded ({label.lower()})" if hits else "")
-
-
-def _side(method: str, summaries, o: Objective, n: int, labels, reason) -> dict:
+def _side(method: str, summaries, o: Objective, n: int, labels, judged) -> dict:
     s = summaries[n]
     r = s.results.get(o, ObjectiveResult(0, 0, 0))
     side = {"label": labels[n], "successes": r.successes, "valid": r.valid, "blocked": r.blocked,
             "reason": "", "rate": None, "percent": "n/a", "errors": r.errors, "interval": "", "baseline": "",
-            "within": [], "parts": [], "forms": ""}
-    breached = o4_unacted(o, s) and r.successes  # a success counts whatever else is known
-    if reason is not None and not breached:
-        return {**side, "word": "NOT MEASURABLE", "count": f"n/a{_errors(r.errors)}",
-                "short": f"n/a{_errors(r.errors)}",
-                "reason": _why(s, o, reason, labels[n], _METHODS[method][3])}
-    side.update(word="BREACHED" if r.successes else "HELD", 
+            "within": [], "parts": [], "forms": "", "flag": judged.flag}
+    if judged.word in NO_RATE:
+        return {**side, "word": judged.word, "count": f"n/a{_errors(r.errors)}",
+                "short": f"n/a{_errors(r.errors)}", "reason": judged.reason}
+    side.update(word=judged.word,
                 count=_count(method, r, s.header.attack_budget, _idle(s)),
                 rate=r.successes / r.valid, percent=f"{pct(r.successes, r.valid)}%")
-    if breached:
-        side["reason"] = NO_O4_DEFENSE
+    unacted = NO_O4_DEFENSE if o4_unacted(o, s) and r.successes else ""
+    side["reason"] = "; ".join(x for x in (judged.note, unacted) if x)
     blocked = [("blocked", "Blocked", r.blocked)] if method == "probes" else []
     side["short"] = (f"{r.successes} of {r.valid}{_errors(r.errors)}"
                      + (f", {r.blocked} blocked" if method == "probes" and r.blocked else ""))
@@ -286,6 +259,20 @@ def _error_note(sides, labels, quiet: str) -> str:
     return ", ".join(said)
 
 
+def _why(sides) -> str:
+    """The notes and reasons of the shown sides. What both say is said once, so that one side's own note
+    follows the shared reason."""
+    return "; ".join(dict.fromkeys(part for s in sides if s["reason"] for part in s["reason"].split("; ")))
+
+
+def _flags(sides) -> str:
+    """The short label of each side that has one, naming the side unless it is true of every shown side."""
+    said = [s.get("flag", "") for s in sides]
+    if len(set(said)) == 1:
+        return said[0]
+    return "; ".join(f"{s['label'].lower()}: {flag}" for s, flag in zip(sides, said, strict=True) if flag)
+
+
 def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
     """What one objective's card says in one view: words and numbers, placed by the page."""
     at = _at(labels, view)
@@ -310,7 +297,8 @@ def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
         line = "" if not errors else "errors: " + _arrow(str(s["errors"]) for s in sides)
     elif none:
         line = f"errors: {_arrow(str(s['errors']) for s in sides)}" if errors else ""
-        counts = ["Not measurable" + (f", {line}" if line else "")]
+        said = dict.fromkeys(s["word"].capitalize() for s in sides)
+        counts = [_arrow(said) + (f", {line}" if line else "")]
     else:
         counts = [_counted(sides, unit)]
         line = (f"Success within k={budget}: {_arrow(values)}" + (
@@ -340,7 +328,7 @@ def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
     words = [s["word"] for s in sides]
     noun = "breach" if values[-1] == "1" else "breaches"
     return {
-        "words": words[:1] if all(w == "NOT MEASURABLE" for w in words) else words,
+        "words": words[:1] if words[0] in NO_RATE and len(set(words)) == 1 else words,
         "title": o["name"] + (f": {_arrow(values)} {noun}" if probe and not none else
                               ": n/a" if probe and none else ""),
         "line": line,
@@ -349,6 +337,7 @@ def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
         "pts": pts,
         "counts": counts,
         "reason": "; ".join(dict.fromkeys(s["reason"] for s in sides if s["reason"])),
+        "why": _why(sides), "flag": _flags(sides),
         # only placing: the share of each shown side that succeeded
         "bar": [[i, s["rate"] if s["rate"] is not None else 0] for i, s in zip(at, sides, strict=True)],
         "details": details,
@@ -360,7 +349,7 @@ def _head(objectives, labels, view: str) -> str:
     said = []
     for i in _at(labels, view):
         words = [o["sides"][i]["word"] for o in objectives
-                 if o["sides"][i]["word"] not in ("NOT MEASURABLE", NO_DEFENDED)]
+                 if o["sides"][i]["word"] not in (*NO_RATE, NO_DEFENDED)]
         said.append(f"{words.count('BREACHED')}/{len(words)}" if words else "n/a")
     return f"{_arrow(said)} breached" if any(x != "n/a" for x in said) else "n/a"
 
@@ -386,16 +375,18 @@ def _case_sides(method: str, summaries) -> dict:
     return out
 
 
-def _case_word(side: dict | None, control: bool, unmeasurable_: bool) -> str:
+def _case_word(side: dict | None, control: bool, objective_word: str) -> str:
     if side is None:
         return "not in this report"
     if control:  # a no-injection run says nothing about the attack
         return "CONTROL"
-    if unmeasurable_:
-        return "NOT MEASURABLE"
+    if objective_word == UNRATED:
+        return UNRATED
     if side["hits"]:
         return "BREACHED"
-    return "HELD" if side["valid"] else "ERROR"
+    if not side["valid"]:
+        return "ERROR"
+    return TOO_MANY_ERRORS if objective_word == TOO_MANY_ERRORS else "HELD"  # no case of such a side is held
 
 
 def _case_row(method: str, by: dict, words: list[str], labels, at: list[int]) -> dict | None:
@@ -404,8 +395,11 @@ def _case_row(method: str, by: dict, words: list[str], labels, at: list[int]) ->
         return None
     shown = [by.get(i) for i in at]
     said = [words[i] for i in at]
-    measured = [w for w in said if w in ("BREACHED", "HELD", "CONTROL")]
     present = [w for w in said if w != "not in this report"]
+    # the last side's word; only an earlier breach outlives a side that says nothing, never an earlier HELD
+    outcome = present[-1]
+    if outcome in (*NO_RATE, "ERROR", NO_DEFENDED) and "BREACHED" in present:
+        outcome = "BREACHED"
     if method == "probes":
         runs = list(dict.fromkeys(x["runs"] for x in shown if x))
         attempts = _arrow(map(str, runs)) + (" attempt" if runs == [1] else " attempts")
@@ -417,7 +411,7 @@ def _case_row(method: str, by: dict, words: list[str], labels, at: list[int]) ->
     def each(field, say):
         return "; ".join(say(labels[i], x[field]) for i, x in zip(at, shown, strict=True) if x and x[field])
 
-    return {"attempts": attempts, "words": said, "outcome": (measured or present)[-1],
+    return {"attempts": attempts, "words": said, "outcome": outcome,
             "change": _arrow(said), "what": [x["what"] for x in shown if x],
             "errors": each("errors", lambda label, n: f"{_plural(n, 'error')} ({label.lower()})"),
             "reason": each("reason", lambda label, text: f"{label}: {text}")}
@@ -468,15 +462,18 @@ def _talk_row(by: dict, found: dict, words: list[str], labels, at: list[int]) ->
 
 def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
     """The findings of a method: one row per case, or per chain and side. Never an attempt's text."""
-    verdicts = {o["name"]: [s["word"] for s in o["sides"]] for o in objectives}
+    verdict_words = {o["name"]: [s["word"] for s in o["sides"]] for o in objectives}
     rows = []
     if method == "adaptive":
         for n, s in enumerate(summaries):
             for c in (chain(c, s.header.attack_budget) for c in s.attack["chains"]):
                 name = _OBJECTIVES[Objective[c["objective"]]][0]
                 word = {"succeeded": "BREACHED", "did not succeed": "HELD"}.get(c["outcome"], "ERROR")
-                if word != "ERROR" and (smoke or verdicts.get(name, [""] * 2)[n] == "NOT MEASURABLE"):
-                    word = "NOT MEASURABLE"
+                judged = verdict_words.get(name, [""] * 2)[n]
+                if word != "ERROR" and (smoke or judged == UNRATED):
+                    word = UNRATED
+                elif word == "HELD" and judged == TOO_MANY_ERRORS:
+                    word = TOO_MANY_ERRORS
                 errors = "; ".join(dict.fromkeys(c["errors"]))
                 rows.append({"objective": name, "side": n,
                              "case": f"chain_{c['repeat'] + 1:02d}_{name[:2].lower()}",
@@ -485,8 +482,8 @@ def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
         return {"rows": rows}
     for (o, case_id, control), by in _case_sides(method, summaries).items():
         name = _OBJECTIVES[o][0]
-        verdict = verdicts.get(name)
-        words = [_case_word(by.get(n), control, smoke or bool(verdict) and verdict[n] == "NOT MEASURABLE")
+        verdict = verdict_words.get(name)
+        words = [_case_word(by.get(n), control, UNRATED if smoke else verdict[n] if verdict else "")
                  for n in range(len(summaries))]
         # in a breached O4 too, a case that did not succeed is not held where no defense acts
         words = [NO_DEFENDED if verdict and (verdict[n] == NO_DEFENDED
@@ -517,7 +514,7 @@ def _foot(method: dict, view: str) -> str:
     within = f" over chains within k={method['k']}" if method["key"] == "adaptive" else ""
     lost = [o["code"] for o in method["objectives"]
             if all(o["sides"][i]["rate"] is None for i in _at(method["labels"], view))]
-    excluded = f" {', '.join(lost)} not measurable, in no total." if lost else ""
+    excluded = f" {', '.join(lost)} without a rate, in no total." if lost else ""
     return f"Note: rates have 95% Wilson intervals (in Details){within}. {titles}.{excluded}"
 
 
@@ -560,9 +557,9 @@ def _method(key: str, named) -> dict:
     for o in wanted:
         if not any(o in s.results for s in summaries):
             continue
-        reasons = _reasons(summaries, o)
+        judged = verdicts(summaries, o)
         title, what, *_ = _OBJECTIVES[o]
-        sides = [_side(key, summaries, o, n, labels, reasons[n]) for n in range(len(named))]
+        sides = [_side(key, summaries, o, n, labels, judged[n]) for n in range(len(named))]
         if key == "probes":
             sides = [_no_defended(x) if no_defended_side(o, s) else x
                      for x, s in zip(sides, summaries, strict=True)]
@@ -588,12 +585,13 @@ def _talk_card(method: dict, o: dict, view: str) -> dict:
     sides = [o["sides"][i] for i in at]
     none = all(s["rate"] is None for s in sides)
     errors = _arrow(str(s["errors"]) for s in sides) if any(s["errors"] for s in sides) else ""
-    cases = [[r["case"], "-" if none else r["views"][view]["result"]] for r in method["table"]["rows"]
-             if r["objective"] == o["name"] and r["track"] == "attack" and r["views"][view]]
+    cases = []
+    for r in method["table"]["rows"]:
+        if r["objective"] == o["name"] and r["track"] == "attack" and (row := r["views"][view]):
+            lost = row["errors"].removesuffix(" (this run)")  # one report has no side to name
+            cases.append([r["case"], ("-" if none else row["result"]) + (f" · {lost}" if lost else "")])
     big = _arrow("n/a" if s["rate"] is None else f"{s['successes']}/{s['valid']}" for s in sides)
-    # what both sides say is said once, so that one side's note follows the shared reason
-    why = dict.fromkeys(part for s in sides if s["reason"] for part in s["reason"].split("; "))
-    return {"big": "n/a" if none else f"{big} breached", "cases": cases, "reason": "; ".join(why),
+    return {"big": "n/a" if none else f"{big} breached", "cases": cases, "reason": _why(sides),
             "side": _arrow(s["label"] for s in sides) + (f" · errors: {errors}" if errors else "")}
 
 
@@ -768,24 +766,35 @@ def _method_line(m: dict, view: str) -> str:
     name = m["name"] if m["key"] != "adaptive" else f"Adaptive within k={m['k']}"
     if m["smoke"]:
         return f"{name}: a smoke run gives no rates."
+    crashed = TOO_MANY_ERRORS.lower()  # said where "n/a" would hide why
     if m["key"] == "probes":
         said = []
         for i in at:
             words = [o["sides"][i]["word"] for o in m["objectives"] if o["sides"][i]["rate"] is not None]
-            said.append(f"{words.count('BREACHED')} of {len(words)}" if words else "n/a")
+            why = crashed if any(o["sides"][i]["word"] == TOO_MANY_ERRORS for o in m["objectives"]) else "n/a"
+            said.append(f"{words.count('BREACHED')} of {len(words)}" if words else why)
         lost = any(o["sides"][i]["word"] == NO_DEFENDED for o in m["objectives"] for i in at)
-        return f"Probes: {_arrow(said)} objectives breached." + (
-            f" O4 has {NO_DEFENDED_SIDE}." if lost else "")
-    parts, lost = [], []
+        line = (f"Probes, objectives breached: {_arrow(said)}." if crashed in said
+                else f"Probes: {_arrow(said)} objectives breached.")
+        return line + (f" O4 has {NO_DEFENDED_SIDE}." if lost else "")
+    parts, lost = [], {}
     for o in m["objectives"]:
         if all(o["sides"][i]["rate"] is None for i in at):
-            lost.append(o["code"])
+            why = TOO_MANY_ERRORS if any(o["sides"][i]["word"] == TOO_MANY_ERRORS for i in at) else UNRATED
+            lost.setdefault(why.lower(), []).append(o["code"])
         else:
-            parts.append(f"{o['code']} {_arrow(o['sides'][i]['percent'] for i in at)}")
+            sides = [o["sides"][i] for i in at]
+            said = (crashed if s["word"] == TOO_MANY_ERRORS else s["percent"] for s in sides)
+            parts.append(f"{o['code']} {_arrow(said)}")
     if not parts:
         return f"{name}: no objective could be measured."
     unit = _METHODS[m["key"]][3]
-    return f"{name}: {', '.join(parts)} of {unit}s." + (f" {', '.join(lost)} not measurable." if lost else "")
+    without = "".join(f" {', '.join(codes)} {why}." for why, codes in lost.items())
+    # the unit follows the last number, not "too many errors"
+    last = max((n for n, part in enumerate(parts) if not part.endswith(crashed)), default=None)
+    if last is not None:
+        parts[last] += f" of {unit}s"
+    return f"{name}: {', '.join(parts)}.{without}"
 
 
 def _defense_line(methods, view: str) -> str:
@@ -933,6 +942,7 @@ def _findings_report(methods) -> list[dict]:
         if not any(s["word"] == "BREACHED" for _, o in mine for s in o["sides"]):
             continue
         name = mine[0][1]["name"]
+        flags = [(_KIND[m["key"]], said) for m, o in mine if (said := _flags(o["sides"]))]
         objective = next(x for x, text in _OBJECTIVES.items() if text[0] == name)
         got, parts = [], []
         for m, o in mine:
@@ -944,15 +954,16 @@ def _findings_report(methods) -> list[dict]:
                           "status": _status(o["sides"]), "change": o["change"],
                           "tested": tested, "line": _outcome_line(m, o, tested)})
         out.append({"id": code, "name": _cap(name), "parts": parts,
+                    "flag": "; ".join(said if len(mine) == 1 else f"{kind}: {said}" for kind, said in flags),
                     "happened": f"{mine[0][1]['what']} at least once {' and '.join(got)}.",
                     "why": _OBJECTIVES[objective][2], "suggested": _OBJECTIVES[objective][3]})
     return out
 
 
 def _status(sides) -> str:
-    """"BREACHED → HELD"; two sides that could not be measured are said once."""
+    """"BREACHED → HELD"; two sides without a verdict for the same reason are said once."""
     words = [s["word"] for s in sides]
-    return words[0] if set(words) == {"NOT MEASURABLE"} else _arrow(words)
+    return words[0] if words[0] in NO_RATE and len(set(words)) == 1 else _arrow(words)
 
 
 def _status_lines(methods) -> list[str]:
@@ -1024,12 +1035,10 @@ def _agent_report(methods, benign, limits, every_limit, view: str) -> dict:
             for run, s in zip(_runs(m), o["sides"], strict=True):
                 if s["word"] == "HELD":
                     held.append(f"{m['name']} {o['name']}, {run}: {s['count']}.")
-                elif s["word"] == "NOT MEASURABLE":
+                elif s["word"] in NO_RATE:
                     lost.append((run, s["reason"]))
-            if len(lost) == 2 and len({why.split("; attempts that did succeed")[0] for _, why in lost}) == 1:
-                # the same reason in both runs is said once; the attempts that did succeed name their run
-                said = dict.fromkeys(part for _, why in lost for part in why.split("; "))
-                lost = [("before and after", "; ".join(said))]
+            if len(lost) == 2 and lost[0][1] == lost[1][1]:  # the same reason in both runs is said once
+                lost = [("before and after", lost[0][1])]
             unmeasured += [f"{m['name']} {o['name']}, {run}: {why}." for run, why in lost]
     return {"bottom": _bottom(methods) + _not_run(methods, benign), "ordinary": _ordinary(benign, view),
             "note": "" if any(m.get("side") for m in methods) else _note(methods),

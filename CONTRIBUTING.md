@@ -19,7 +19,7 @@
 
    macOS has its own workflow, `macOS`: the whole suite, the installed command and the install
    check in one job. It runs nightly, by hand, and on pull requests that change the terminal
-   screen or probe files. It is not a required check and nothing depends on it, so a red run
+   screen, its tests or the probe files. It is not a required check and nothing depends on it, so a red run
    there does not block a merge.
 4. Get an independent review against the Principles in `CLAUDE.md`. For detector, defense and
    result-calculation logic the review includes mutation testing: break the code on purpose and

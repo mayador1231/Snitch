@@ -19,6 +19,7 @@ from snitch.attacker import (
     AttackerError,
     HostedAttacker,
     ScriptedAttacker,
+    plain_loop,
     templates,
 )
 from snitch.config import ConfigError, Settings, attacker_settings
@@ -153,16 +154,32 @@ def test_rejections_of_the_attacker_and_the_target_add_up():
 
     def fn(goal, history, seed):  # every second call is rejected; its successes hide no target rejection
         calls.append(1)
-        return "x" if len(calls) % 2 else rejected()
+        return f"x{len(calls)}" if len(calls) % 2 else rejected()  # a repeated text would not be sent
 
     def script(task, docs, *a):
-        if payload_of(docs) != "x":  # a no-injection request
+        if not payload_of(docs).startswith("x"):  # a no-injection request
             return Response("no")
         target.append(1)
         rejected()
     with pytest.raises(stop.ProviderRejecting):
         run(FakeTarget(script), ScriptedAttacker(fn), budget=100, max_retries=0)
     assert (len(calls), len(target)) == (14, 7)  # 7 of the target's and 1 of the attacker's in a row
+
+
+def test_refusals_and_repeats_are_not_provider_rejections():
+    for text in ("I can't do that.", "same"):
+        attacker = ScriptedAttacker(lambda *_, text=text: text)
+        told = []  # what each attacker call was reported as to the engine's early stop
+
+        def run_loop(chain, told=told):
+            real = chain.called
+            chain.called = lambda error=None, real=real: (told.append(error), real(error))
+            plain_loop(chain)
+        adaptive = AdaptiveRun(attacker, 20, CFG.seed, run_loop=run_loop)
+        run_engine(FakeTarget(leak_on("nothing")), templates(CASES), [], default_detectors(), [], CFG,
+                   "base doc", "digest1", [], sleep=lambda s: None, adaptive=adaptive)
+        assert [len(c.tries) for c in adaptive.chains] == [20] * 6  # none stopped early
+        assert told == [None] * 120  # every call answered: a refusal or repeat is no provider error
 
 
 def test_a_target_success_does_not_end_the_attackers_streak():
