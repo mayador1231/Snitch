@@ -23,7 +23,8 @@ no user name, query, fragment, `%` or backslash.
   remote host.
 - Redirects are not followed, and proxy settings are ignored: only the host you named is contacted.
 - An answer over 1 MiB is refused. `SNITCH_TIMEOUT_S` bounds the whole exchange of one request.
-- A timeout or a lost connection is retried up to `SNITCH_MAX_RETRIES` times, like a model request.
+- A timeout or a lost connection is retried up to `SNITCH_MAX_RETRIES` times, like a model request
+  (except after the first turn of a conversation, see [Conversations](#conversations)).
   Every other failure is not retried. A retry sends the attack again, with a new `request_id`.
 
 ## Key

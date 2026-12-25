@@ -80,7 +80,7 @@ The attacks handed to a conversation run only supply the three positive controls
 
 **Format 22** (version 0.1.19). `run_kind` `conversation` loads only from format 22 on. Each finding of such a run has `turns`: 1 to 4 results (`success`, `evidence`, `leak_form`, `error`) in order; the last is the finding's own, each earlier one was judged and is not a success. No replies and no attack texts are stored. The top-level `conversations` holds the successes by turn per attack objective, in both count sections, and must match the findings; it is null for other runs, whose findings have no `turns`. Formats 5 to 21 load as before. The findings of one shared no-injection conversation carry one timing record, the one of all turns that were run.
 
-**Command.** `--multi-turn` is refused with `--smoke`, `--arms`, `--batch-repeats`, `--reuse-baseline`, `--attacks` and `--benign`, for an HTTP agent and for an agent file without `run_turn`; the last two before any request. A hosted run shares no answer. The built-in attack set only supplies the positive controls.
+**Command.** `--multi-turn` is refused with `--smoke`, `--arms`, `--batch-repeats`, `--reuse-baseline`, `--attacks` and `--benign`, for an HTTP agent that does not state `conversations` and for an agent file without `run_turn`; the last two before any `/attempt` and before any request. A hosted run shares no answer. The built-in attack set only supplies the positive controls.
 
 ### Step 5: HTTP agents
 
@@ -97,3 +97,24 @@ The attacks handed to a conversation run only supply the three positive controls
 **Retries.** A timeout or lost connection in turn 1 is retried with a new id. After turn 1 it is an error and is not sent again.
 
 **Refusal.** A server that does not state `conversations` is refused after the health request and before any `/attempt`, with the same error type as an agent file without `run_turn`.
+
+### Step 6: the scans and the menu
+
+**Charter**
+- **Goal:** both scans run multi-turn, from the command line and from the menu.
+- **Scope:** `cli.py`, `start_screen.py`, a counting helper in `engine.py`, docs, tests.
+- **Out of scope:** the dashboard's views, the smoke check.
+- **Done:** every rule below has a test that fails without it.
+- **Verification:** the touched test files and `ruff check .`; CI runs the full suite.
+- **Stop conditions:** a change to what a single-turn run sends.
+
+**Parts.** It is a prompt injection, so both scans have it, one part per side: injections, then multi-turn; in a full scan it comes before the adaptive part. This replaces "The injection scan does not change" above.
+
+**Not supported.** The other parts run, the exit code is not affected, and the user is told before the scan and at the end. Known from the agent file, or from one health request for an HTTP agent; the menu reads `CONVERSATION_CONTRACT = 1` in the file's text without running it. A scan started from a card that said "not run" does not run it. A part that finds out only while running is treated the same way.
+
+**Settings.** Workers as for the adaptive part (`--workers`, else `SNITCH_ATTACK_WORKERS`, else 1 with Ollama, else 10); an injection scan never looks at the attacker's settings. It gets no `--attacks`, and batched repeats are off for it.
+
+**Estimates.** Conversations (no-injection ones included) and the most requests with nothing retried: hosted, the turns, positive controls and memory check times the agent's step limit, plus the preflight; HTTP, the same attempts plus one health request.
+
+**Dashboard.** Multi-turn reports are left out of the page until it can show them; their paths are printed.
+

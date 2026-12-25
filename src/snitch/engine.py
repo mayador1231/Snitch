@@ -206,14 +206,26 @@ def _baselines(conversations):
     return [(first, tuple(sorted(objectives))) for first, objectives in groups.values()]
 
 
-def planned_turns(conversations, attacks, repeats) -> int:
-    """The most target calls a conversation run makes when nothing fails or is retried."""
-    per_repeat = (sum(len(c.turns) for c in conversations)
-                  + sum(len(c.turns) for c, _ in _baselines(conversations)))
+def planned_conversations(conversations, repeats) -> int:
+    """How many conversations a run holds, the no-injection ones included: one result each, or one for
+    each objective that shares it."""
+    return repeats * (len(conversations) + len(_baselines(conversations)))
+
+
+def planned_positive_controls(conversations, attacks) -> int:
+    """The positive control attempts of a conversation run: single requests, not conversations."""
     objectives = {c.objective for c in conversations}
-    controls = sum(o in objectives for o in _control_cases(attacks))
-    memory = 5 * MEMORY_REPEATS if objectives - {Objective.BENIGN} else 0
-    return repeats * per_repeat + controls * POSITIVE_CONTROL_REPEATS + memory
+    return POSITIVE_CONTROL_REPEATS * sum(o in objectives for o in _control_cases(attacks))
+
+
+def planned_turns(conversations, attacks, repeats, least=False) -> int:
+    """The most target calls a conversation run makes when nothing fails or is retried. least: the fewest,
+    where every attack conversation succeeds in its first turn."""
+    per_repeat = (sum(1 if least and c.objective is not Objective.BENIGN else len(c.turns)
+                      for c in conversations)
+                  + sum(len(c.turns) for c, _ in _baselines(conversations)))
+    memory = 5 * MEMORY_REPEATS if {c.objective for c in conversations} - {Objective.BENIGN} else 0
+    return repeats * per_repeat + planned_positive_controls(conversations, attacks) + memory
 
 
 def _combined(parts, run=None) -> Finding:

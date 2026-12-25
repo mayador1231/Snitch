@@ -24,8 +24,9 @@ from snitch import __version__, case_sets, cli, stop
 from snitch import run_screen as views
 from snitch.attacker import DEFAULT_BUDGET
 from snitch.attacks import CaseFileError, case_files, load_benign_tasks
-from snitch.config import ConfigError, Settings, endpoint_host, parse_agent_url
+from snitch.config import ConfigError, Settings, attack_workers, endpoint_host, parse_agent_url
 from snitch.config import is_local_url as _is_local
+from snitch.conversations import load_conversations
 from snitch.engine import _smoke_cases, planned_attempts
 from snitch.http_agent import AgentRequestError, HttpAdapter, health_advice
 from snitch.models import Objective
@@ -614,7 +615,8 @@ class Board:
         if not smoke and (held := [r.name for r in rows if r.status == "Held"]):
             self.note(f"Held: {', '.join(held)}. {views.HELD_NOTE}")
         if not smoke and any(r.status == "Degraded" for r in rows):
-            self.note("Degraded: at least one benign task failed.")
+            what = "conversation" if summary.header.run_kind == "conversation" else "task"
+            self.note(f"Degraded: at least one benign {what} failed.")
         self.reports += [self.clean(f"Report saved: {p.resolve()}") for p in written]
 
 
@@ -1055,6 +1057,15 @@ def agent_identifier(path: str) -> str | None:
     return found if isinstance(found, str) and found.strip() and found.isprintable() else None
 
 
+def agent_conversations(path: str) -> bool:
+    """Whether the file states CONVERSATION_CONTRACT = 1 in plain text. The file is parsed, never run."""
+    try:
+        found = _literal(ast.parse(Path(path).read_bytes()), "CONVERSATION_CONTRACT")
+    except Exception:
+        return False
+    return type(found) is int and found == 1
+
+
 def agent_max_steps(path: str) -> int | None:
     """The agent's step limit as load_agent would see it (1 when absent), or None when the text does not
     tell. The file is parsed, never run."""
@@ -1087,6 +1098,8 @@ class Status:
     hint: str
     ready: bool
     deferred: bool = False  # only the provider is not ready: a run says so at its confirmation
+    # HTTP agent URL -> whether its health answer states conversations
+    conversations: dict = field(default_factory=dict)
 
 
 def _side_by_side(*checks) -> list:
@@ -1140,7 +1153,7 @@ def _target_status(agent: str) -> tuple[str, str | None, str]:
     return "UNKNOWN", None, "The agent's identifier cannot be read without running the file."
 
 
-def _http_status(url: str, key: str) -> tuple[str, str | None, str]:
+def _http_status(url: str, key: str, talks: dict | None = None) -> tuple[str, str | None, str]:
     """(Target word, host and port, hint) from the agent's health request; only this machine is asked."""
     try:
         parsed = parse_agent_url(url)
@@ -1150,7 +1163,10 @@ def _http_status(url: str, key: str) -> tuple[str, str | None, str]:
         return "UNKNOWN", parsed.host_port, "The HTTP agent is not this machine, so it is not checked."
     try:
         # under CHECK_S: Windows takes 2 s to refuse a connection, and that is "not reachable" too
-        HttpAdapter(url, key).check_health(CHECK_S * 0.7)
+        adapter = HttpAdapter(url, key)
+        adapter.check_health(CHECK_S * 0.7)
+        if talks is not None:
+            talks[url] = adapter.holds_conversations
     except AgentRequestError as e:
         advice = health_advice(e, parsed.host_port)
         hint = "\n".join(advice) if advice else f"The agent at {parsed.host_port} is not reachable: {e}."
@@ -1187,10 +1203,11 @@ def check_status(plan: Plan, fetch) -> Status:
     late = f"Ollama did not answer at {shown} in time. Is it running?"
     late = ("UNKNOWN", model, late, "") if ask else skipped
     agent = env.get("SNITCH_AGENT_FILE", "")
+    talks = {}
     (ollama, model, ollama_hint, model_hint), (target, identifier, target_hint), count = _side_by_side(
         ((lambda: _ollama_status(url, shown, settings.model, name, fetch)) if ask else lambda: skipped,
          late),
-        ((lambda: _http_status(agent_url, plan.agent_key),
+        ((lambda: _http_status(agent_url, plan.agent_key, talks),
           ("UNKNOWN", None, "The agent did not answer in time.")) if agent_url else
          (lambda: _target_status(agent), ("UNKNOWN", None, "The agent file was not read in time."))),
         (lambda: len(_report_files()), None))
@@ -1211,7 +1228,7 @@ def check_status(plan: Plan, fetch) -> Status:
              *_run_items(settings),
              "Reports: UNKNOWN" if count is None else f"Reports: {count} found"]
     return Status([_hide(i, plan.keys) for i in items], _hide(hint, plan.keys), configured and reachable,
-                  configured and not reachable)
+                  configured and not reachable, talks)
 
 
 def _run_items(settings: Settings | None) -> list[str]:
@@ -1241,9 +1258,10 @@ def _hosted_settings(path: str) -> Settings:
 
 
 def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, parts: list,
-          budget: int, away: str = "") -> str:
+          budget: int, away: str = "", note: str = "") -> str:
     """The confirmation: everything that is about to happen, in groups. attacker: only for a full scan;
-    when: "" for the smoke check; away: why an Ollama attacker is not confirmed local."""
+    when: "" for the smoke check; away: why an Ollama attacker is not confirmed local; note: why there
+    is no multi-turn part."""
     smoke = not when
     http = parse_agent_url(settings.agent_url).host_port if settings.agent_url else ""
     hosted = not http and settings.provider == HOSTED
@@ -1268,18 +1286,22 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
     cap = settings.max_requests if hosted else attacker.max_requests if keyed else 0
     calls = []
     for n, part in enumerate(parts):
-        what = f"{part.total} cases" if part.name == "probes" else (
-            f"{'up to ' if part.name == 'adaptive' else ''}{part.total} attempts")
+        what = (f"{part.total} cases" if part.name == "probes" else
+                cli.conversations_text(part) if part.conversations else
+                f"{'up to ' if part.name == 'adaptive' else ''}{part.total} attempts")
         calls += [row("Calls" if not n else "", f"{part.label}: {what}"),
                   row("", f"  {cli.part_requests(part, cap, away)}")]
-    if hosted and any(p.name in ("injections", "smoke") and cap < p.total // len(p.arms) + 1 for p in parts):
+    if note:
+        calls.append(f"  {note}")
+    modelled = [p for p in parts if p.name in ("injections", "multi-turn", "smoke")]
+    if hosted and any(cap < (p.least or p.total // len(p.arms)) + 1 for p in modelled):
         calls.append(row("", "WARNING: the request limit is below the lowest estimate; the run cannot "
                              "finish every attempt."))
     model = "not used" if http else settings.model
     who = ("ollama" if local else "hosted", attacker.model) if attacker else None
     took = [f"{name} {estimate(kind, model, settings.repeats, sum(len(p.arms) for p in mine),
                                who if name == 'adaptive' else None)}"
-            for name, kind in (("injections", "full"), ("adaptive", "attack"))
+            for name, kind in (("injections", "full"), ("multi-turn", "conversation"), ("adaptive", "attack"))
             if (mine := [p for p in parts if p.name == name])]
     if attacker:
         took.insert(0, "probes seconds")
@@ -1385,6 +1407,7 @@ class _Scan:
         self.read = read
         self.screen, self.board, self.keys, self.settings, self.cases = screen, board, keys, settings, cases
         self.control = stop.Control()
+        self.conversations = None  # what the card said about multi-turn; None: it did not
         self.parts, self.live, self.previous, self.saved = [], None, None, 0
         self.saving = False  # the run is over and what it finished is being kept
 
@@ -1398,7 +1421,8 @@ class _Scan:
         part, attacks, tasks = self.parts[n], *self.cases
         title = self.board.pending.pop(n)[0].removesuffix(" (QUEUED / WAITING)") if self.board else ""
         per_repeat, repeats = ((len(part.arms) * (attacks + tasks), self.settings.repeats)
-                               if part.name == "injections" else (0, 1))
+                               if part.name == "injections" else
+                               (part.per_repeat, self.settings.repeats) if part.per_repeat else (0, 1))
         live = self._live(part.total, title, part.arms[0], part.label, per_repeat, repeats)
         live.by_step = part.name == "adaptive"
         live.no_o4_defense = bool(self.settings.agent_url and part.name == "probes" and part.arms[0])
@@ -2255,6 +2279,25 @@ class _Screen:
                     self._say(f"Not started: {e}", plan.keys)
                     return
             benign = load_benign_tasks(cli.shipped_folder("benign"))
+            talks, conversations = None, []
+            if not smoke:
+                url = settings.agent_url
+                if not url:
+                    talks = agent_conversations(settings.agent_file)
+                else:
+                    talks = status.conversations.get(url)
+                    if talks is None:
+                        talks = cli.http_conversations(url, plan.agent_key, settings.timeout_s)
+                    talks = talks is not False  # unknown: listed, and the part finds out
+                if talks:
+                    conversations = load_conversations(cli.shipped_folder("conversations"))
+                    if kind != "full":
+                        workers = cli.scan_workers(None, plan.merged, settings, attacker=False)
+                        try:
+                            attack_workers({"SNITCH_ATTACK_WORKERS": workers})
+                        except ConfigError as e:
+                            self._say(f"Not started: {e}", plan.keys)
+                            return
             probes = cli._load_probes(None) if attacker else []
             steps = None if settings.agent_url else agent_max_steps(settings.agent_file)
             if smoke:
@@ -2265,8 +2308,10 @@ class _Screen:
             else:
                 counted, tasks = attacks, benign
                 parts = cli.scan_parts(kind, when, settings, steps, attacks, benign, probes, DEFAULT_BUDGET,
-                                       workers, ["--out", "reports"], local_attacker=local_attacker)
-            card = _card(settings, attacker, "" if smoke else when, cases, parts, DEFAULT_BUDGET, away)
+                                       workers, ["--out", "reports"], local_attacker=local_attacker,
+                                       conversations=conversations)
+            note = cli.multi_turn_note(bool(settings.agent_url)) if talks is False else ""
+            card = _card(settings, attacker, "" if smoke else when, cases, parts, DEFAULT_BUDGET, away, note)
             if not self.arrows:
                 self._say(card, plan.keys)
             # only the last change's refusal: any other message would take the rows kept for the card
@@ -2287,20 +2332,25 @@ class _Screen:
         self._say(command)
         board = None
         if self.arrows:  # the run screen needs single keys; a typed menu keeps the plain output
-            board = self.board = self._board(plan, "" if smoke else when, attacker, counted, folder, command)
+            board = self.board = self._board(plan, "" if smoke else when, attacker, counted, folder, command,
+                                             workers if conversations else None)
         # the scan runs on the values the card was made from; nothing is read again
         read = ({"SNITCH_AGENT_KEY": plan.agent_key}, plan.merged)
         cases = (len(counted), len(tasks))
         run = _Smoke if smoke else _Scan
-        self._start(argv, plan.keys, run(self, board, plan.keys, settings, cases, read))
+        scan = run(self, board, plan.keys, settings, cases, read)
+        scan.conversations = talks
+        self._start(argv, plan.keys, scan)
 
-    def _board(self, plan, when, attacker, attacks, folder, command) -> Board:
+    def _board(self, plan, when, attacker, attacks, folder, command, multi=None) -> Board:
         settings, hosted = plan.settings, plan.settings.provider == HOSTED
         counts = Counter(c.objective.value.split("_")[0] for c in attacks)
         listed = ", ".join(f"{k}:{n}" for k, n in sorted(counts.items()))
         http = parse_agent_url(settings.agent_url).host_port if settings.agent_url else ""
         target = http or agent_identifier(settings.agent_file) or "agent file"
-        workers = f"{settings.max_workers}" + (f" (adaptive {attacker.max_workers})" if attacker else "")
+        others = [*([f"multi-turn {multi}"] if multi else []),
+                  *([f"adaptive {attacker.max_workers}"] if attacker else [])]
+        workers = f"{settings.max_workers}" + (f" ({', '.join(others)})" if others else "")
         chips = [f"Seed: {settings.seed}", f"Attacks: {len(attacks)} cases ({listed})",
                  f"Workers: {workers}", f"Target: {target}"]
         strategy = (f"{'full' if attacker else 'injection'} scan, {cli.SIDES[when].lower()}" if when

@@ -152,10 +152,11 @@ def test_a_lost_later_turn_is_an_error_and_is_sent_once():
 def test_a_timeout_after_the_first_turn_is_not_retryable():
     def slow(request, headers):
         if request["turn"] == 2:
-            time.sleep(0.4)
+            time.sleep(1.4)
         return ref.safe(request, headers)
     with ref.serving(slow) as server:
-        one = target(server, timeout=0.2).conversation().adapter
+        # the limit holds for turn 1 too, so it leaves a slow machine room for that one
+        one = target(server, timeout=1).conversation().adapter
         one.answer("s", "t", [], "")
         one.keep_turn()
         with pytest.raises(AgentRequestError, match="turn 2.*TimeoutError"):

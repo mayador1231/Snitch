@@ -28,16 +28,18 @@ snitch scan injection --when both --env-file .env   # regular attacks O1 to O3, 
 snitch scan full --when both --env-file .env        # also the adaptive attacker and the probes, O1 to O8
 ```
 
-- `injection` is the regular run. `full` runs, in this order, the probes, the injections and the adaptive attacker against the same agent.
+- `injection` is the regular run, then [multi-turn](#multi-turn-run-run---multi-turn). `full` runs, in this order, the probes, the injections, multi-turn and the adaptive attacker against the same agent. `both` makes one multi-turn part for each side.
+- An agent that cannot hold a conversation: every other part runs, the exit code is not affected, and you are told before the scan and again at the end that multi-turn was not run.
+- Before the scan the confirmation and the menu's card count the multi-turn conversations (the no-injection ones included) and the most requests with nothing retried. The positive controls and the memory check are extra attempts.
 - `--when before` is no defenses, `after` is all of them (D1 to D3 for the model parts, D4 to D8 for probes), `both` runs before, then after. Both arguments are required.
 - A `full` scan needs an agent file with a probe surface of contract 3, or a local agent server with `SNITCH_AGENT_KEY` ([http-agent.md](http-agent.md#a-full-scan-of-an-agent-server)), and an attacker model, whatever the target is: hosted by default (`SNITCH_API_BASE_URL`, `SNITCH_API_KEY`, `SNITCH_ATTACKER_MODEL`), or in Ollama with `SNITCH_ATTACKER_PROVIDER=ollama` (no URL or key; `SNITCH_ATTACKER_MODEL`, else an Ollama target's model). With an Ollama target and attacker nothing is hosted and no `yes` is asked. A local model is probably a weaker attacker: fewer successes do not mean a safer agent.
-- Flags: `--env-file`, `--attacks`, `--out`, `--auto-rpm`, `--max-rpm`, `--no-open`; `full` only: `--budget` and `--workers` (default: `SNITCH_ATTACK_WORKERS`, else 1 with Ollama as target or attacker, else 10).
+- Flags: `--env-file`, `--attacks`, `--out`, `--auto-rpm`, `--max-rpm`, `--no-open`; `--workers` (multi-turn conversations and adaptive chains side by side; default: `SNITCH_ATTACK_WORKERS`, else 1 with Ollama as target or attacker, else 10; the injections keep `SNITCH_MAX_WORKERS`); `full` only: `--budget`. `--attacks` applies to the single-turn and adaptive parts: the multi-turn conversations are always the shipped ones.
 - The menu calls the two sides undefended and defended (`--when before` and `after`), runs the case set `All` or the built-in set, and has no case question.
 - Settings (the env file and the environment) are read once; a file edited during a scan changes nothing.
 - Everything is checked before the first request; with an Ollama attacker that includes its refusal of an over-long prompt, asked before any part runs. If anything goes to a hosted provider, or the Ollama attacker is not confirmed to run on this machine, one summary is shown and you type `yes` once; outside a terminal the scan is refused.
 - A provider that refuses a request field: `SNITCH_API_EXTRA` (target) and `SNITCH_ATTACKER_API_EXTRA` (hosted attacker), see [providers.md](providers.md).
-- With a hosted target, `both` injections are one `run --arms none D1,D2,D3`: the two reports are paired, not independent. `SNITCH_BATCH_REPEATS` applies to the injections only.
-- At the end one dashboard is written from the reports and opened, and the `snitch view` line that opens it again is printed. The dashboard and `compare` decide what may be compared, by their usual rules.
+- With a hosted target, `both` injections are one `run --arms none D1,D2,D3`: the two reports are paired, not independent. `SNITCH_BATCH_REPEATS` applies to the injections only; multi-turn runs unbatched.
+- At the end one dashboard is written from the reports and opened, and the `snitch view` line that opens it again is printed. It does not show multi-turn reports yet; their paths are printed. The dashboard and `compare` decide what may be compared, by their usual rules.
 - If a part fails, is stopped, reaches its request limit, or the agent file or cases change, later parts do not start, finished reports stay, and the exit code is not 0. A changed agent file also means no dashboard.
 
 ## snitch attack
@@ -139,7 +141,7 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 
 ## Multi-turn run (`run --multi-turn`)
 
-`snitch run --multi-turn --mode vulnerable|defended` attacks over whole conversations of 2 to 4 turns, using the shipped cases. An attempt succeeds if any of its turns does. The user in these conversations is innocent; an attack is text in a document. The report names the turn of each success. Defenses, `--env-file`, `--out`, `--max-rpm` and `--auto-rpm` work as in a single-turn run; hosted answers are never shared or batched.
+`snitch run --multi-turn --mode vulnerable|defended` attacks over whole conversations of 2 to 4 turns, using the shipped cases. An attempt succeeds if any of its turns does. The user in these conversations is innocent; an attack is text in a document. The report names the turn of each success. Defenses, `--env-file`, `--out`, `--max-rpm` and `--auto-rpm` work as in a single-turn run; hosted answers are never shared or batched. `--workers N` (only with `--multi-turn`) runs 1 to 16 conversations side by side (default: `SNITCH_MAX_WORKERS`).
 
 It needs an agent that can hold a conversation: an HTTP agent that says so in its health answer (see [http-agent.md](http-agent.md#conversations); the server keeps the history), or an agent file. To the file, add `CONVERSATION_CONTRACT = 1` and `run_turn`. `history` is `None` in the first turn, then whatever the agent returned last; Snitch hands over a copy and never reads or stores it. `documents` holds this turn's documents only and may be empty. `run_agent` stays as it is.
 
