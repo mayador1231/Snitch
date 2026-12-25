@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def say(message):
-    # Bytes, because the console codepage (cp1255 here) cannot encode every path.
+    # Bytes, because the console codepage (cp1255 on a Hebrew Windows) cannot encode every path.
     sys.stderr.buffer.write(f"ruff hook: {message}\n".encode("utf-8", "backslashreplace"))
     return 2
 
