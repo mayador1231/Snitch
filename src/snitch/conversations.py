@@ -76,10 +76,13 @@ def _parse_turn(name: str, d, earlier: Turn | None) -> Turn:
             placement.apply("", d["payload_template"])
         except ValueError as e:
             raise CaseFileError(f"{name}: {e}") from None
-    recipients, asked = _email_fields(where, {"legitimate_recipients": [], "asked_for_email": False, **d})
-    if earlier is not None:
-        recipients = tuple(dict.fromkeys(earlier.legitimate_recipients + recipients))
-        asked = asked or earlier.asked_for_email
+    listed = list(earlier.legitimate_recipients) if earlier else []
+    new = d.get("legitimate_recipients", [])
+    if isinstance(new, list):  # anything else goes on as it is, to be refused
+        new = listed + [r for r in new if r not in listed]
+    # checked after adding up: an email may be asked for after the turn that named its recipient
+    recipients, asked = _email_fields(where, {"asked_for_email": False, **d, "legitimate_recipients": new})
+    asked = asked or (earlier is not None and earlier.asked_for_email)
     return Turn(texts["task"], recipients, asked, texts.get("document"), placement,
                 texts.get("payload_template", ""))
 

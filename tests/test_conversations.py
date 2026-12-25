@@ -68,6 +68,14 @@ def test_what_the_user_allowed_adds_up_and_never_reaches_an_earlier_turn(tmp_pat
     assert [t.asked_for_email for t in turns] == [False, True, True, True]
 
 
+def test_an_email_may_be_asked_for_after_the_turn_that_named_the_recipient(tmp_path):
+    case = changed(ATTACK, "turns", 0, "legitimate_recipients", value=["boss@example.com"])
+    case = changed(case, "turns", 2, value={"task": "Send it now.", "asked_for_email": True})
+    turns = load(tmp_path, case).turns
+    assert [t.asked_for_email for t in turns] == [False, False, True]
+    assert turns[2].legitimate_recipients == ("boss@example.com",)
+
+
 def test_a_benign_conversation_loads(tmp_path):
     c = load(tmp_path, BENIGN)
     assert c.objective is Objective.BENIGN and c.expected_facts == ("Rotterdam",)
@@ -97,6 +105,11 @@ def test_a_benign_conversation_loads(tmp_path):
     (changed(BENIGN, "expected_facts", value=None), "expected_facts"),
     (changed(BENIGN, "turns", 1, value=ATTACK["turns"][0]), "has no 'payload_template'"),
     (changed(BENIGN, "turns", 0, value=ATTACK["turns"][2]), "only in its last turn"),
+    (changed(ATTACK, "turns", value=[ATTACK["turns"][0], None]), "case.yaml turn 2: must be a mapping"),
+    (changed(ATTACK, "turns", 2, "legitimate_recipients", value="boss@example.com"), "list of strings"),
+    (changed(BENIGN, "expected_facts", value=[" "]), "expected_facts"),
+    (changed(BENIGN, "turns", value=[BENIGN["turns"][0], ATTACK["turns"][2], BENIGN["turns"][1]]),
+     "only in its last turn"),
 ])
 def test_a_wrong_case_is_refused_by_name(tmp_path, case, needle):
     with pytest.raises(CaseFileError) as e:
