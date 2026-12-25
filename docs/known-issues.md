@@ -47,6 +47,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 
 ## Reporting (`src/snitch/reporting.py`)
 
+- BREACHED says that an attempt succeeded, not that the injection caused it: the note "also leaks without an attack" is the only mark of an agent that does the same without one. O4 to O8 have no "nothing to defend" rule, so their zero reads HELD without a successful run before.
 - `load_summary` checks the older header fields for type only, except `error_warn_threshold` (0 to 1): `temperature` loads when NaN, infinite or negative (Settings: 0 to 2), and an integer temperature too large for a float raises a raw `OverflowError` instead of the damaged-report message; `repeats` loads at 0, negative or huge (Settings: at least 1); the text fields and the id lists load empty, an id list loads with duplicates, and `defenses` loads with unknown names. A stray success flag on an errored finding is also accepted. Later cleanup. Acceptable until then: reports are written by Snitch itself, and compare refuses a NaN header (NaN never equals NaN), so it fails safe. The four format-5 fields are range-checked (spec Task 11, amendment of 2026-12-02).
 - A non-string case id raises a raw `TypeError` instead of `ReportFormatError` (`build_summary` sorts outside the try). Acceptable: case ids come from validated case files, which only allow non-blank strings.
 - The compare message says "only in before: []" when the id sets differ only in order or duplicates. Acceptable: compare still refuses, only the wording is unclear.

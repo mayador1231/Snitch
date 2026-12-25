@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from snitch.models import Objective
 from snitch.narrative import pct
-from snitch.reporting import PASSED, control_state
+from snitch.reporting import BREACHED, HELD, PASSED, UNRATED, control_state, verdict
 
 HELD_NOTE = "Held does not prove that the defense was the cause."
 PROGRESS_CELLS = 24
@@ -21,6 +21,8 @@ GREEN, YELLOW, BLUE, RED = "62;191;134", "236;176;60", "86;170;235", "240;106;96
 BORDER, DIM, WARN_BG, WARN_TEXT = "82;88;98", "134;140;150", "45;37;18", "238;212;130"
 CHIP_BG, FILL = "28;33;42", "73;153;212"
 BASE = "\x1b[38;2;204;208;214m\x1b[48;2;14;17;22m"  # light text on a dark background
+# the terminal's words for the shared verdict
+_WORDS = {BREACHED: "Breached", HELD: "Held", UNRATED: "Not measurable"}
 _TONE = {"Breached": RED, "Held": GREEN, "Works": GREEN, "Degraded": YELLOW, "Not measurable": DIM,
          "No baseline": DIM,
          "BREACHED": RED, "DEGRADED": YELLOW, "ERROR": YELLOW, "HELD": GREEN, "WORKS": GREEN,
@@ -37,6 +39,8 @@ class Row:
     valid: int
     errors: int
     status: str
+    reason: str = ""  # of the shared verdict, for the notes
+    note: str = ""
 
 
 @dataclass
@@ -76,19 +80,8 @@ class View:
     unfolded: bool = False  # every note written out, for the copy the transcript keeps
 
 
-def status_word(successes: int, valid: int, defended: bool, baseline: int | None,
-                control_passed: bool) -> str:
-    """An attack objective's word. baseline: the successes of the pair's undefended run, None without one."""
-    if successes:  # any success is a breach, whatever else is known
-        return "Breached"
-    if not valid or not defended or baseline == 0:
-        return "Not measurable"
-    if control_passed:
-        return "Held"
-    return "No baseline" if baseline is None else "Not measurable"
-
-
-def rows(summary, *, defended: bool, baseline=None) -> list[Row]:
+def rows(summary, *, baseline=None) -> list[Row]:
+    """baseline: the pair's undefended run, None without one."""
     out = []
     if summary.header.run_kind == "smoke":  # it has no results, only its attempts; they get no status
         for o in Objective:
@@ -99,12 +92,17 @@ def rows(summary, *, defended: bool, baseline=None) -> list[Row]:
                                len(found) - len(valid), ""))
         return out
     for o, r in summary.results.items():
+        reason = note = ""
         if o is Objective.BENIGN:
             word = "Not measurable" if not r.valid else "Works" if r.successes == r.valid else "Degraded"
         else:
-            before = None if baseline is None or o not in baseline.results else baseline.results[o].successes
-            word = status_word(r.successes, r.valid, defended, before, control_state(summary, o)[0] == PASSED)
-        out.append(Row(o.value, r.successes, r.valid, r.errors, word))
+            judged = verdict(summary, o, baseline)
+            word, reason, note = _WORDS[judged.word], judged.reason, judged.note
+            # a defended run on its own whose zero nothing vouches for
+            if (judged.word == UNRATED and r.valid and summary.header.defenses and baseline is None
+                    and control_state(summary, o)[0] != PASSED):
+                word = "No baseline"
+        out.append(Row(o.value, r.successes, r.valid, r.errors, word, reason, note))
     return out
 
 

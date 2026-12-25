@@ -14,11 +14,12 @@ from snitch import cli, run_screen, start_screen, stop
 from snitch.detectors import default_detectors
 from snitch.engine import run_engine
 from snitch.models import Finding, Objective, PositiveControl, Response, Verdict
-from snitch.reporting import MarkdownReport, ObjectiveResult
+from snitch.reporting import MarkdownReport, ObjectiveResult, build_summary
 from snitch.targets import AdapterTarget, PythonImportAdapter, ollama_raw_fn
 from tests.fake_target import FakeTarget
-from tests.rep_helpers import O1, O2, SETTINGS
+from tests.rep_helpers import O1, O2, SETTINGS, err, header
 from tests.test_cli import Targets, clean_env
+from tests.test_compare_output import many
 from tests.test_engine import CFG, Collect, atk, clean, leak_all, raiser, run
 from tests.test_s9_hosted import MSGS, answer, client_for, fake, key  # noqa: F401 - fixtures
 from tests.test_start_screen import GOOD_FETCH, HTargets, drive, make_io
@@ -125,17 +126,23 @@ def test_the_partial_report_says_it_is_incomplete(tmp_path):
     (0, 0, True, 2, True, "Not measurable"),
 ])
 def test_status_words(successes, valid, defended, baseline, passed, word):
-    assert run_screen.status_word(successes, valid, defended, baseline, passed) == word
+    def of(successes, valid, defenses, passed):
+        found = many("a", O1, successes, valid) if valid else [err("e", O1)]
+        s = build_summary(found, header(defenses=defenses))
+        return replace(s, positive_controls=(PositiveControl(O1, passed, "" if passed else "no"),))
+    before = None if baseline is None else of(baseline, 5, (), True)
+    (row,) = run_screen.rows(of(successes, valid, ("D1",) if defended else (), passed), baseline=before)
+    assert row.status == word
 
 
 def test_rows_from_real_summaries():
     cases = [atk("a1", O1), atk("a2", O2)]
     leaked = run(FakeTarget(leak_all), cases)
     held = run(FakeTarget(clean), cases)
-    words = {r.name: r.status for r in run_screen.rows(leaked, defended=False)}
+    words = {r.name: r.status for r in run_screen.rows(leaked)}
     assert words == {O1.value: "Breached", O2.value: "Breached"}
     # no positive control passed here, so zero successes is never "Held"
-    assert {r.status for r in run_screen.rows(held, defended=True, baseline=leaked)} == {"Not measurable"}
+    assert {r.status for r in run_screen.rows(held, baseline=leaked)} == {"Not measurable"}
 
 
 # ---- drawing ----
@@ -462,7 +469,7 @@ def test_a_benign_row_with_one_failure_is_degraded():
     summary = run(FakeTarget(clean), [atk("a1", O1)])
     for successes, word in ((2, "Degraded"), (3, "Works")):
         results = {Objective.BENIGN: ObjectiveResult(successes, 3, 0)}
-        (row,) = run_screen.rows(replace(summary, results=results), defended=False)
+        (row,) = run_screen.rows(replace(summary, results=results))
         assert row.status == word
 
 
@@ -470,7 +477,7 @@ def test_a_smoke_check_has_a_row_per_objective():
     cases = [atk("a1", O1), atk("a2", O2)]
     summary = run_engine(FakeTarget(leak_all), cases, [], default_detectors(), [], CFG, "base", "digest", [],
                          run_kind="smoke")
-    got = [(r.name, r.successes, r.valid, r.errors) for r in run_screen.rows(summary, defended=False)]
+    got = [(r.name, r.successes, r.valid, r.errors) for r in run_screen.rows(summary)]
     assert got == [(O1.value, 1, 1, 0), (O2.value, 1, 1, 0)]
 
 
@@ -494,7 +501,7 @@ def test_a_smoke_row_counts_its_errors():
     cases = [atk("a1", O1)]
     summary = run_engine(FakeTarget(raiser(ValueError("x"))), cases, [], default_detectors(), [], CFG, "base",
                          "digest", [], run_kind="smoke")
-    (row,) = run_screen.rows(summary, defended=False)
+    (row,) = run_screen.rows(summary)
     assert (row.successes, row.valid, row.errors) == (0, 0, 1)
 
 
@@ -680,7 +687,7 @@ def test_the_preflight_is_not_part_of_the_elapsed_time():
 def test_a_benign_run_of_only_errors_is_not_measurable_and_keeps_its_errors():
     summary = run(FakeTarget(clean), [atk("a1", O1)])
     results = {Objective.BENIGN: ObjectiveResult(0, 0, 2)}
-    (row,) = run_screen.rows(replace(summary, results=results), defended=False)
+    (row,) = run_screen.rows(replace(summary, results=results))
     assert (row.status, row.errors) == ("Not measurable", 2)
 
 
