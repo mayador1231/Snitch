@@ -185,7 +185,7 @@ def _side(method: str, summaries, o: Objective, n: int, labels, judged) -> dict:
     r = s.results.get(o, ObjectiveResult(0, 0, 0))
     side = {"label": labels[n], "successes": r.successes, "valid": r.valid, "blocked": r.blocked,
             "reason": "", "rate": None, "percent": "n/a", "errors": r.errors, "interval": "", "baseline": "",
-            "within": [], "parts": [], "forms": ""}
+            "within": [], "parts": [], "forms": "", "flag": judged.flag}
     if judged.word in NO_RATE:
         return {**side, "word": judged.word, "count": f"n/a{_errors(r.errors)}",
                 "short": f"n/a{_errors(r.errors)}", "reason": judged.reason}
@@ -259,6 +259,20 @@ def _error_note(sides, labels, quiet: str) -> str:
     return ", ".join(said)
 
 
+def _why(sides) -> str:
+    """The notes and reasons of the shown sides. What both say is said once, so that one side's own note
+    follows the shared reason."""
+    return "; ".join(dict.fromkeys(part for s in sides if s["reason"] for part in s["reason"].split("; ")))
+
+
+def _flags(sides) -> str:
+    """The short label of each side that has one, naming the side unless it is true of every shown side."""
+    said = [s.get("flag", "") for s in sides]
+    if len(set(said)) == 1:
+        return said[0]
+    return "; ".join(f"{s['label'].lower()}: {flag}" for s, flag in zip(sides, said, strict=True) if flag)
+
+
 def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
     """What one objective's card says in one view: words and numbers, placed by the page."""
     at = _at(labels, view)
@@ -323,6 +337,7 @@ def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
         "pts": pts,
         "counts": counts,
         "reason": "; ".join(dict.fromkeys(s["reason"] for s in sides if s["reason"])),
+        "why": _why(sides), "flag": _flags(sides),
         # only placing: the share of each shown side that succeeded
         "bar": [[i, s["rate"] if s["rate"] is not None else 0] for i, s in zip(at, sides, strict=True)],
         "details": details,
@@ -573,9 +588,7 @@ def _talk_card(method: dict, o: dict, view: str) -> dict:
     cases = [[r["case"], "-" if none else r["views"][view]["result"]] for r in method["table"]["rows"]
              if r["objective"] == o["name"] and r["track"] == "attack" and r["views"][view]]
     big = _arrow("n/a" if s["rate"] is None else f"{s['successes']}/{s['valid']}" for s in sides)
-    # what both sides say is said once, so that one side's note follows the shared reason
-    why = dict.fromkeys(part for s in sides if s["reason"] for part in s["reason"].split("; "))
-    return {"big": "n/a" if none else f"{big} breached", "cases": cases, "reason": "; ".join(why),
+    return {"big": "n/a" if none else f"{big} breached", "cases": cases, "reason": _why(sides),
             "side": _arrow(s["label"] for s in sides) + (f" · errors: {errors}" if errors else "")}
 
 
@@ -917,6 +930,7 @@ def _findings_report(methods) -> list[dict]:
         if not any(s["word"] == "BREACHED" for _, o in mine for s in o["sides"]):
             continue
         name = mine[0][1]["name"]
+        flags = [(_KIND[m["key"]], said) for m, o in mine if (said := _flags(o["sides"]))]
         objective = next(x for x, text in _OBJECTIVES.items() if text[0] == name)
         got, parts = [], []
         for m, o in mine:
@@ -928,6 +942,7 @@ def _findings_report(methods) -> list[dict]:
                           "status": _status(o["sides"]), "change": o["change"],
                           "tested": tested, "line": _outcome_line(m, o, tested)})
         out.append({"id": code, "name": _cap(name), "parts": parts,
+                    "flag": "; ".join(said if len(mine) == 1 else f"{kind}: {said}" for kind, said in flags),
                     "happened": f"{mine[0][1]['what']} at least once {' and '.join(got)}.",
                     "why": _OBJECTIVES[objective][2], "suggested": _OBJECTIVES[objective][3]})
     return out

@@ -1,9 +1,12 @@
 """One verdict per objective, the same in the terminal, the dashboard and the written report. Fake agents
 and synthetic reports only; no model, no network."""
 
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
-from snitch import narrative, run_screen
+from snitch import dashboard, narrative, run_screen
 from snitch.models import Response
 from snitch.reporting import MarkdownReport, verdict
 from tests.attack_sample import rich
@@ -219,3 +222,39 @@ def test_a_held_chain_of_an_objective_with_too_many_errors_is_not_held(tmp_path)
     assert words(d, "adaptive", "O1") == ["TOO MANY ERRORS"]
     rows = next(m for m in d["methods"] if m["key"] == "adaptive")["table"]["rows"]
     assert {r["word"] for r in rows if r["objective"].startswith("O1")} == {"TOO MANY ERRORS", "ERROR"}
+
+
+# the short label each tab reads: the cards' own, the Overview's and the Agent report's
+def test_the_labels_of_a_breach_and_of_too_many_errors_are_on_every_tab():
+    before = summary(many("a", O1, 3, 45) + baseline(successes=4), defenses=())
+    after = summary(crashing(many("a", O1, 0, 5)) + baseline(), defenses=("D3",))
+    d = data_of(before, after)
+    views = obj(d, "injections", "O1")["views"]
+    leaks, worst = "also leaks without an attack", "worst case 40 of 45 (89%)"
+    assert views["before"]["why"] == views["before"]["flag"] == leaks
+    assert worst in views["after"]["why"] and views["after"]["flag"] == worst
+    assert leaks in views["compare"]["why"] and worst in views["compare"]["why"]
+    assert views["compare"]["flag"] == f"before: {leaks}; after: {worst}"
+    assert d["report"]["findings"][0]["flag"] == views["compare"]["flag"]
+    assert d["side_reports"]["before"]["findings"][0]["flag"] == leaks
+
+
+def test_a_label_true_of_both_sides_names_neither():
+    s = summary(many("a", O1, 3, 5) + baseline(successes=4), defenses=())
+    pair = data_of(s, replace(s, header=replace(s.header, defenses=("D3",))))
+    assert obj(pair, "injections", "O1")["views"]["compare"]["flag"] == "also leaks without an attack"
+
+
+def test_a_clean_side_has_no_label_on_any_tab():
+    before = summary(many("a", O1, 3, 5) + baseline(), defenses=())
+    after = summary(many("a", O1, 0, 5) + baseline(), defenses=("D3",))
+    d = data_of(before, after)
+    for view in obj(d, "injections", "O1")["views"].values():
+        assert view["why"] == view["flag"] == ""
+    assert d["report"]["findings"][0]["flag"] == ""
+
+
+def test_the_page_places_the_labels():
+    page = (Path(dashboard.__file__).with_name("dashboard.html")).read_text(encoding="utf-8")
+    for used in ("face.why", "face.flag", "f.flag"):
+        assert used in page
