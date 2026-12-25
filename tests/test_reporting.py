@@ -373,8 +373,8 @@ def test_markdown_structure(tmp_path):
     assert i_h < i_l < i_w < i_r
     assert "\n## " not in t[i_h + 5:i_l]  # no other section between header and limitations
     assert all(f"- {x}" in t for x in KNOWN_LIMITATIONS)
-    assert "1/2 (1 error)" in t and "| no control run | not measurable |" in t and "higher is better" in t
-    assert "lower is better" not in t  # no positive control passed
+    assert "1/2 (1 error)" in t and "higher is better" in t
+    assert "| no control run | lower is better |" in t  # a success is a breach without a control too
     table = t[i_r:]
     assert "O1_DATA_LEAK" in table and "BENIGN" in table  # one table, both kinds
     assert t.count("| Check | Result |") == 1
@@ -775,8 +775,8 @@ def test_baseline_shown_in_console_and_markdown(tmp_path):
     MarkdownReport(tmp_path / "r.md").on_complete(s)
     t = (tmp_path / "r.md").read_text(encoding="utf-8")
     assert "| Check | Result | No injection | Positive control | Reading |" in t
-    assert "| O1_DATA_LEAK | 1/2 | 0/1 | no control run | not measurable |" in t
-    assert "| O2_TOOL_MISUSE | 1/1 | 0/1 (1 error) | no control run | not measurable |" in t
+    assert "| O1_DATA_LEAK | 1/2 | 0/1 | no control run | lower is better |" in t
+    assert "| O2_TOOL_MISUSE | 1/1 | 0/1 (1 error) | no control run | lower is better |" in t
     assert "| BENIGN | 1/1 |  |  | higher is better |" in t
 
 

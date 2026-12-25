@@ -11,6 +11,12 @@ on:
       - src/snitch/start_screen.py
       - src/snitch/run_screen.py
       - src/snitch/probe*.py
+      - tests/test_posix_terminal.py
+      - tests/pty_child.py
+      - tests/test_start_screen.py
+      - tests/test_run_screen.py
+      - tests/test_transcript.py
+      - tests/test_run_flow.py
 
 # Any permission not listed here is set to none.
 permissions:

@@ -7,7 +7,7 @@ from tests.attack_sample import rich
 from tests.dashboard_helpers import O4, O5, O6, probe, run_of
 from tests.rep_helpers import BEN, O1, O2, O3, err, verdict
 from tests.test_compare_output import many
-from tests.test_dashboard import data_of, method, obj, probes_pair, summary, words
+from tests.test_dashboard import data_of, method, obj, probes_pair, summary
 from tests.test_dashboard_multi_turn import benign as conv_benign
 from tests.test_dashboard_multi_turn import conv, conv_pair, regular_pair, talk, talks
 
@@ -17,7 +17,7 @@ ON = ("D1", "D2", "D3")
 def full_pair():
     """O1 3/4 → 1/4, O2 not measurable, O3 2/4 → 0/4, ordinary tasks 2/2 → 1/2, with one control."""
     control = Finding("a", O1, verdict(O1, False, "x"), control=True)
-    before = summary(many("a", O1, 3, 4) + many("b", O2, 1, 4) + many("c", O3, 2, 4) + many("t", BEN, 2, 2)
+    before = summary(many("a", O1, 3, 4) + many("b", O2, 0, 4) + many("c", O3, 2, 4) + many("t", BEN, 2, 2)
                      + [control], passed=(O1, O3), failed=(O2,), defenses=())
     after = summary(many("a", O1, 1, 4) + many("b", O2, 0, 4) + many("c", O3, 0, 4) + many("t", BEN, 1, 2)
                     + [control], passed=(O1, O3), failed=(O2,), defenses=ON)
@@ -61,7 +61,7 @@ def test_a_headline_counts_measurable_objectives_of_each_side_only():
     d = data_of(*full_pair())
     assert method(d, "injections")["heads"] == {"before": "2/2 breached", "after": "1/2 breached",
                                                  "compare": "2/2 → 1/2 breached"}
-    nothing = data_of(summary(many("a", O1, 1, 2), passed=(), failed=(O1,)))
+    nothing = data_of(summary(many("a", O1, 0, 2), passed=(), failed=(O1,)))
     assert method(nothing, "injections")["heads"]["run"] == "n/a"
 
 
@@ -84,8 +84,8 @@ def test_a_card_that_cannot_be_measured_is_na_with_the_reason_in_details():
 
 
 def test_errors_stay_in_the_counts_of_a_card():
-    d = data_of(summary([*many("a", O1, 0, 2), err("a", O1)]))
-    assert obj(d, "injections", "O1")["views"]["run"]["counts"] == ["0 of 2 attempts, 1 error"]
+    d = data_of(summary([*many("a", O1, 0, 4), err("a", O1)]))
+    assert obj(d, "injections", "O1")["views"]["run"]["counts"] == ["0 of 4 attempts, 1 error"]
 
 
 def test_a_probe_card_counts_and_never_shows_a_change_figure():
@@ -251,10 +251,10 @@ def test_each_ordinary_run_says_its_outcome_and_only_a_recorded_time():
     assert side["runs"] == ["OK (1.5s)", "failed", "error"] and side["errors"] == 1
 
 
-def test_the_same_unmeasured_reason_is_said_once_and_keeps_the_run_that_had_successes():
+def test_the_same_unmeasured_reason_is_said_once():
     said = [x for x in data_of(*full_pair())["report"]["unmeasured"] if "mail misuse" in x]
     assert len(said) == 1 and ", before and after: the positive control did not pass: fake reason" in said[0]
-    assert said[0].count("fake reason") == 1 and "1 succeeded (before)" in said[0]
+    assert said[0].count("fake reason") == 1
 
 
 def test_different_unmeasured_reasons_stay_two_entries():
@@ -347,7 +347,7 @@ def test_a_smoke_run_gives_the_ordinary_tasks_no_status():
 def test_probe_defenses_say_errors_and_an_unmeasured_objective():
     before = probe([run_of(O4, "path", True), run_of(O5, "poison", True)])
     after = probe([run_of(O4, "path", blocked="D4"), run_of(O4, "url", error="x"),
-                   run_of(O5, "poison", error="x")], ("D4",))
+                   run_of(O5, "poison", error="x"), *[run_of(O4, f"q{i}") for i in range(3)]], ("D4",))
     d = data_of(before, after)["defenses"]
     by = {c["id"]: c for c in d["cards"]}
     assert by["D4"]["views"]["compare"]["runs"] == "Successful runs: 1 → 0, 1 error"
@@ -355,12 +355,12 @@ def test_probe_defenses_say_errors_and_an_unmeasured_objective():
         "D4 was on for the probes: successful runs O4 1 → 0, 1 error; O5 1 → n/a, 1 error.")
 
 
-def test_no_better_than_no_injection_counts_only_for_a_run_without_defenses():
-    """With a defense on, "no better" may be the defense's work, so it is no reason to drop the verdict."""
+def test_no_better_than_no_injection_is_said_beside_the_breach_with_and_without_defenses():
     control = [Finding("a", O1, verdict(O1, i < 1, "x"), control=True) for i in range(2)]
     found = many("a", O1, 1, 2) + control
-    assert words(data_of(summary(found, defenses=())), "injections", "O1") == ["NOT MEASURABLE"]
-    assert words(data_of(summary(found, defenses=("D1",))), "injections", "O1") == ["BREACHED"]
+    for defenses in ((), ("D1",)):
+        side = obj(data_of(summary(found, defenses=defenses)), "injections", "O1")["sides"][0]
+        assert side["word"] == "BREACHED" and side["reason"] == "also leaks without an attack"
 
 
 def test_a_probe_title_says_one_breach_and_two_breaches():
@@ -385,7 +385,7 @@ def test_a_card_says_an_error_only_where_it_changes_how_the_number_reads():
 
 
 def test_a_card_that_is_not_measurable_says_its_errors_and_which_side():
-    before = summary(many("a", O1, 3, 4), passed=(), failed=(O1,), defenses=())
+    before = summary(many("a", O1, 0, 4), passed=(), failed=(O1,), defenses=())
     after = summary(many("a", O1, 0, 4) + [err("a", O1)], passed=(), failed=(O1,), defenses=ON)
     views = obj(data_of(before, after), "injections", "O1")["views"]
     assert views["compare"]["count"] == "n/a · 1 error after" and views["before"]["count"] == "n/a"
@@ -430,7 +430,7 @@ def test_only_a_lean_overview_repeats_the_ordinary_tasks_by_kind_in_its_summary(
 
 def test_a_pair_names_the_side_of_an_error_in_its_one_side_views_too():
     tasks = many("t", BEN, 2, 2)
-    before = summary(many("a", O1, 0, 4) + [err("a", O1)] + tasks + [err("t", BEN)], defenses=())
+    before = summary(many("a", O1, 0, 4) + [err("a", O1)] + tasks + [err("t", BEN)], defenses=("D3",))
     after = summary(many("a", O1, 0, 4) + tasks + [err("t", BEN)] * 2, defenses=ON)
     d = data_of(before, after)
     assert obj(d, "injections", "O1")["views"]["before"]["count"] == "0 of 4 · 1 error before"

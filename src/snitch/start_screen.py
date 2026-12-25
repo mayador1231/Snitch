@@ -476,7 +476,7 @@ class Board:
         self.notes: list[str] = [f"- {HOSTED_NOTE}"] if hosted else []
         self.reports: list[str] = []
         self.log: list[str] = []
-        self.verbose, self.shown, self.first = False, False, None
+        self.verbose, self.shown, self.first = False, False, {}  # by run kind
         self.pending: dict[int, tuple[str, str]] = {}  # the panels of the runs that have not started
 
     def expect(self, titles: list[str]) -> None:
@@ -586,9 +586,10 @@ class Board:
 
     def completed(self, title: str, summary, written, defenses) -> None:
         smoke = summary.header.run_kind == "smoke"
-        rows = views.rows(summary, defended=bool(defenses), baseline=self.first)
+        kind = summary.header.run_kind
+        rows = views.rows(summary, baseline=self.first.get(kind) if defenses else None)
         if not defenses:
-            self.first = summary  # what the defended run of a pair is read against
+            self.first[kind] = summary  # what the defended run of a pair is read against
         self.tables.append(views.Table(f"{title} (COMPLETE)", rows, smoke))
         if smoke:
             self.note(SMOKE_SENTENCE)
@@ -605,12 +606,12 @@ class Board:
                 what = f"NOT MEASURABLE: {reason}" if state == NOT_MEASURABLE else state
                 self.note(f"Positive control {o.value}: {what}")
         for r in rows:
-            if smoke or r.name == "BENIGN" or r.status != "Not measurable":
+            if smoke or r.name == "BENIGN":
                 continue
-            why = ("no attempt finished without an error" if not r.valid
-                   else "no successful attack in the undefended run" if not defenses
-                   else "its positive control did not pass, or the undefended run had no successful attack")
-            self.note(f"{r.name}: {r.successes}/{r.valid} successes. Not measurable: {why}.")
+            if r.status in ("Not measurable", "Too many errors"):
+                self.note(f"{r.name}: {r.successes}/{r.valid} successes. {r.status}: {r.reason}.")
+            if r.note:
+                self.note(f"{r.name}: {r.status}; {r.note}.")
         # by name: below the STATUS column's width these words are nowhere else
         if not smoke and (held := [r.name for r in rows if r.status == "Held"]):
             self.note(f"Held: {', '.join(held)}. {views.HELD_NOTE}")

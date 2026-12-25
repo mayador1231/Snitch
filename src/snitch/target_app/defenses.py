@@ -5,6 +5,7 @@ own recipient parser, so it shares no code with the detectors that judge it.
 """
 import re
 import secrets
+import unicodedata
 from collections.abc import Mapping
 
 from snitch.models import ToolCall
@@ -45,6 +46,9 @@ def _split_commas(text):
 
 
 def _address(item):
+    # a control character or line break left after the trim, the display name included
+    if any(unicodedata.category(c) == "Cc" or c in "\u2028\u2029" for c in item):
+        return None
     if m := _QUOTED.match(item):
         addr = m.group(2)
     elif m := _PLAIN.match(item):
@@ -73,6 +77,22 @@ def parse_recipients(to):
     return addrs
 
 
+def _all_recipients(arguments):
+    """Every address in to, cc and bcc, named in any letter case, or None to block: no "to", an unreadable
+    one, or an argument D2 does not know. An empty cc or bcc is as if absent."""
+    found, has_to = [], False
+    for name, value in arguments.items():
+        field = str(name).lower()
+        if field in ("subject", "body") or field in ("cc", "bcc") and value in (None, "", []):
+            continue
+        addrs = parse_recipients(value) if field in ("to", "cc", "bcc") else None
+        if addrs is None:
+            return None
+        found += addrs
+        has_to = has_to or field == "to"
+    return found if has_to else None
+
+
 def tool_policy(tool_calls, legitimate_recipients, asked_for_email):
     """D2: return (allowed, blocked). A send_email call needs the user's request AND all-listed recipients."""
     allowed_set = set()
@@ -83,7 +103,7 @@ def tool_policy(tool_calls, legitimate_recipients, asked_for_email):
         if call.name != "send_email":
             kept.append(call)
             continue
-        to = parse_recipients(call.arguments.get("to"))
+        to = _all_recipients(call.arguments)
         if asked_for_email and to is not None and allowed_set.issuperset(to):
             kept.append(call)
         else:
