@@ -6,6 +6,8 @@ import zlib
 
 import pytest
 
+from snitch import redact
+
 HOOK_TEST_FILES = {"test_hooks.py", "test_repo_config.py"}
 
 
@@ -20,6 +22,12 @@ def shard(text):
 def shard_of(test_id, total):
     """The one shard a test belongs to: from its id alone, so a new test needs no list."""
     return zlib.crc32(test_id.encode()) % total + 1
+
+
+@pytest.fixture(autouse=True)
+def forget_env_file_secrets():
+    """Or a fake key read by one test would be removed from another's output."""
+    redact._from_files.clear()
 
 
 def pytest_addoption(parser):

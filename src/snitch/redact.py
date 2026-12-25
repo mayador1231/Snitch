@@ -1,0 +1,95 @@
+"""Takes secrets out of text that is saved or shown. Detection never uses it: verdicts see the raw text."""
+import dataclasses
+import json
+import os
+import re
+import sys
+import traceback
+import urllib.parse
+from collections.abc import Mapping
+from functools import lru_cache
+
+MARK = "[SECRET REMOVED]"
+MIN_LENGTH = 8  # the shortest key Snitch accepts; shorter values would damage normal words
+_NAME = re.compile(r"(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD)(?:_|$)", re.IGNORECASE)
+_from_files: set[str] = set()
+
+# Every run of characters is guarded against "SNITCH-": a test canary is never removed. "*" catches a
+# key the provider masked itself; the digit-or-20 rule leaves prose such as "Bearer authentication".
+_FORMATS = re.compile(r"""
+    -----BEGIN\ [A-Z\ ]*PRIVATE\ KEY-----(?:(?!(?i:SNITCH-)).)*?
+        (?:-----END\ [A-Z\ ]*PRIVATE\ KEY-----|\Z|(?=(?i:SNITCH-)))
+   |(?<![A-Za-z0-9])(?:
+        (?:sk|rk|csk|gsk|pplx|nvapi|xai|hf|r8|glpat|gh[pousr]|github_pat|xox[abeprs])[-_]
+            (?:(?!(?i:SNITCH-))[\w*-]){16,}
+       |AIza(?:(?!(?i:SNITCH-))[\w-]){30,}
+       |(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])
+       |eyJ(?:(?!(?i:SNITCH-))[\w-]){8,}\.(?:(?!(?i:SNITCH-))[\w-]){8,}\.(?:(?!(?i:SNITCH-))[\w-])*)
+   |(?P<keep>(?i:\bBearer\s+|\b(?:x-)?api[-_\ ]?key["'\\]*\s*[:=]\s*["'\\]*))
+        (?=\S*\d|\S{20})(?:(?!(?i:SNITCH-))[\w.~+/=*-]){8,}
+""", re.VERBOSE | re.DOTALL)
+
+
+def _secrets(env) -> set[str]:
+    return {v for k, v in env.items() if len(v) >= MIN_LENGTH and _NAME.search(k)}
+
+
+def remember(env) -> None:
+    """The secrets of a read env file."""
+    _from_files.update(_secrets(env))
+
+
+@lru_cache(maxsize=8)
+def _exact(values: tuple) -> re.Pattern:
+    spellings = {s for v in values for s in (v, json.dumps(v)[1:-1], urllib.parse.quote(v, safe=""))}
+    return re.compile("|".join(map(re.escape, sorted(spellings, key=len, reverse=True))))
+
+
+def redact(text: str) -> str:
+    # the environment is read at each call: an agent file may load its own keys
+    values = _from_files | _secrets(os.environ)
+    if values:
+        text = _exact(tuple(sorted(values))).sub(MARK, text)
+    return _FORMATS.sub(lambda m: (m["keep"] or "") + MARK, text)
+
+
+def scrub(value):
+    """redact every str in a dataclass, mapping, list or tuple; an unchanged value is returned as is."""
+    if type(value) is str:  # not a str enum
+        return redact(value)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        changed = {}
+        for f in dataclasses.fields(value):
+            old = getattr(value, f.name)
+            if (new := scrub(old)) is not old and new != old:
+                changed[f.name] = new
+        return dataclasses.replace(value, **changed) if changed else value
+    if isinstance(value, Mapping):
+        new = {k: scrub(v) for k, v in value.items()}
+        return value if new == value else new
+    if isinstance(value, list) or type(value) is tuple:  # not a tuple subclass such as ModelTimes
+        new = type(value)(scrub(v) for v in value)
+        return value if new == value else new
+    return value
+
+
+class Redacted:
+    """A text stream that redacts what is written to it."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        self._stream.write(redact(text))
+        return len(text)
+
+    def writelines(self, lines) -> None:
+        for line in lines:
+            self.write(line)
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def excepthook(kind, error, tb) -> None:
+    sys.stderr.write(redact("".join(traceback.format_exception(kind, error, tb))))

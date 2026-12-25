@@ -77,11 +77,13 @@ def test_the_answers_are_in_the_file_and_not_on_the_console(fake, key, typed, ca
 
 def test_the_key_is_never_shown(fake, key, typed, capsys):
     fake.reply = lambda n, body: ((400, {}, {"error": {"message": f"bad {key}"}}) if n % 2
-                                  else answer(f"echo {key}"))
+                                  else answer(f"echo {key} {other}"))
+    other = "sk-" + "a1B2" * 8  # not this client's own key
     assert run(fake, key) == 0
     out = capsys.readouterr()
-    assert hosted.KEY_REMOVED in written()
+    assert hosted.KEY_REMOVED in written() and "SECRET REMOVED" in written()
     assert key not in out.out + out.err + written()
+    assert other not in out.out + out.err + written()
 
 
 @pytest.mark.parametrize("reply, said", [

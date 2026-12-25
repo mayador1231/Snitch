@@ -30,6 +30,7 @@ from snitch.conversations import load_conversations
 from snitch.engine import _smoke_cases, planned_attempts
 from snitch.http_agent import AgentRequestError, HttpAdapter, health_advice
 from snitch.models import Objective
+from snitch.redact import redact
 from snitch.reporting import (
     HOSTED_NOTE,
     NO_DEFENDED_SIDE,
@@ -908,7 +909,7 @@ def _unquote(text: str) -> str:
 def _hide(text: str, keys) -> str:
     for key in filter(None, keys):  # a server on this machine may have none
         text = text.replace(key, "(hidden)")
-    return text
+    return redact(text)
 
 
 def _holds_key(texts, keys) -> bool:

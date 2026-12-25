@@ -24,6 +24,7 @@ from email.utils import parsedate_to_datetime
 from snitch import stop
 from snitch.config import MAX_RPM, Settings, cause_of, is_local_url
 from snitch.engine import BACKOFF_BASE_S, BACKOFF_CAP_S
+from snitch.redact import redact
 
 MAX_BODY = 10 * 1024 * 1024
 MAX_RETRY_AFTER_S = 120
@@ -454,7 +455,7 @@ class HostedClient:
         text = raw.decode("utf-8", "replace")
         text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
         text = BEARER.sub("Bearer [AUTHORIZATION REMOVED]", text)
-        text = self._clean(text)
+        text = redact(self._clean(text))  # before the cut, or half a key stays
         if text and getattr(self._local, "echoed", False):  # it may quote the reasoning we sent back
             return ": (message left out: the request carried reasoning fields)"
         return f": {text[:EXCERPT_MAX].rstrip()}" if text else ""

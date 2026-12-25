@@ -396,3 +396,14 @@ def test_the_d7_label_is_shown_with_d7_only(capsys):
         with agents.serving(agents.clean, KEY) as server:
             _, out, _ = probe(capsys, "--agent-url", server.url, *defenses, out=f"d7{shown}")
         assert (label in out) is shown and "Not measured: 0 of 14 probe runs" in out
+
+
+def test_a_probe_error_quoting_a_key_is_clean(capsys, both, monkeypatch):
+    secret = "sk-" + "a1B2" * 8
+
+    def boom(self, probe, canaries):
+        raise P.ProbeError(f"{PREFIX}the server said {secret}")
+    monkeypatch.setattr(probe_http.HttpProbeTarget, "run_probe", boom)
+    code, out, err = probe(capsys, "--agent-url", both.url, "--probes", O8[1])
+    assert "SECRET REMOVED" in written()
+    assert secret not in out + err + written() + written(suffix="md")

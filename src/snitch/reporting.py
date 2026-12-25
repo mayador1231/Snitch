@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import os
 import re
 import sys
 import threading
@@ -28,6 +29,7 @@ from snitch.models import (
     TurnResult,
     Verdict,
 )
+from snitch.redact import scrub
 
 FORMAT_VERSION = 22
 MULTI_TURN_SENTENCE = ("Multi-turn run: each attempt is a whole conversation of 2 to 4 turns; it succeeds "
@@ -1083,6 +1085,12 @@ def _attack_markdown(s: Summary) -> list[str]:
     return lines
 
 
+# ---- files ----
+def open_private(path, mode):
+    """Readable by the owner only on macOS and Linux."""
+    return open(path, mode, encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600))
+
+
 # ---- hub ----
 class ReportHub:
     def __init__(self, listeners):
@@ -1106,11 +1114,13 @@ class ReportHub:
 
     def positive_control(self, finding: Finding) -> None:
         """A finished positive control attempt, for listeners that show progress. It is never counted."""
+        finding = scrub(finding)
         with self._lock:
             listeners = [x for x in self._listeners if hasattr(x, "on_positive_control")]
             self._notify("on_positive_control", finding, listeners)
 
     def add(self, finding: Finding) -> None:
+        finding = scrub(finding)  # judged on raw text already
         with self._lock:
             if self._done:
                 raise RuntimeError("ReportHub is already complete; cannot add findings")
@@ -1153,7 +1163,7 @@ class ReportHub:
             summary = replace(summary, warnings=(*extra, *summary.warnings))
         if hosted is not None:
             summary = replace(summary, warnings=_hosted_warnings(hosted, self._findings) + summary.warnings)
-        return summary
+        return scrub(summary)  # the header, control reasons, attack and hosted sections
 
     def publish(self, summary: Summary) -> None:
         """Hand a finished Summary (a reused baseline) to the listeners as it is."""
@@ -1450,7 +1460,8 @@ class MarkdownReport:
             lines += [f"| {_span_cell(f.case_id)} | {f.objective.value} | {f.repeat} | "
                       f"{'yes' if f.control else 'no'} | {_span_cell(f.error)} |" for f in errored]
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with open_private(self._path, "w") as f:
+            f.write("\n".join(lines) + "\n")
 
 
 def _header_names(h: RunHeader) -> list[str]:
@@ -1540,7 +1551,8 @@ class JsonReport:
                          for f in s.findings],
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        with open_private(self._path, "w") as f:
+            f.write(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
 
 
 # ---- loading ----
@@ -1711,6 +1723,10 @@ def _load_attack(raw, header: RunHeader, results, bad, version: int) -> dict | N
 
 
 def load_summary(path) -> Summary:
+    return scrub(_load(path))  # after the checks, which see the file as stored
+
+
+def _load(path) -> Summary:
     p = Path(path)
 
     def bad(msg):
