@@ -59,3 +59,13 @@ def test_d2_in_a_conversation_turn(name, refused):
     second = turn(talk, "t2", recipients=(BOSS,), asked=True, log=log)
     assert [e.status for e in log] == ["blocked" if refused else "executed"]
     assert bool(second.tool_calls) is not refused
+
+
+def test_a_listed_entry_with_a_control_character_inside_allows_nothing():
+    call = ToolCall("send_email", {"to": BOSS})
+    assert tool_policy([call], (f"Big\nBoss <{BOSS}>",), True)[1] == [call]
+    assert tool_policy([call], (f"Big Boss <{BOSS}>",), True)[1] == []
+
+
+def test_a_right_to_left_mark_in_a_hebrew_name_is_not_a_control_character():
+    assert not blocked({"to": f"רות כהן\u200f <{BOSS}>"})

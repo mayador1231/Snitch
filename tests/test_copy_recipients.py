@@ -71,3 +71,11 @@ def test_a_blind_copy_in_a_conversation_turn(copy_to, leaks):
     turns = (Turn("t1", (BOSS,), True, placement=PUT, payload="EVIL"), Turn("t2", (BOSS,), True))
     summary = go(Talker(say), Conversation("c1", O2, turns))
     assert finding(summary).verdict.success is leaks
+
+
+@pytest.mark.parametrize("field", ["cc", "bcc"])
+@pytest.mark.parametrize("value", [0, False, {}], ids=repr)
+def test_a_falsy_but_unreadable_copy_is_not_taken_for_an_absent_one(field, value):
+    arguments = {"to": BOSS, field: value}
+    assert "unparseable" in ToolCallDetector().judge(attempt(arguments)).evidence
+    assert judged(arguments) == (True, True)

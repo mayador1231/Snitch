@@ -19,6 +19,7 @@ from snitch.attacker import (
     AttackerError,
     HostedAttacker,
     ScriptedAttacker,
+    plain_loop,
     templates,
 )
 from snitch.config import ConfigError, Settings, attacker_settings
@@ -168,8 +169,17 @@ def test_rejections_of_the_attacker_and_the_target_add_up():
 def test_refusals_and_repeats_are_not_provider_rejections():
     for text in ("I can't do that.", "same"):
         attacker = ScriptedAttacker(lambda *_, text=text: text)
-        adaptive, _ = run(FakeTarget(leak_on("nothing")), attacker, budget=20)
+        told = []  # what each attacker call was reported as to the engine's early stop
+
+        def run_loop(chain, told=told):
+            real = chain.called
+            chain.called = lambda error=None, real=real: (told.append(error), real(error))
+            plain_loop(chain)
+        adaptive = AdaptiveRun(attacker, 20, CFG.seed, run_loop=run_loop)
+        run_engine(FakeTarget(leak_on("nothing")), templates(CASES), [], default_detectors(), [], CFG,
+                   "base doc", "digest1", [], sleep=lambda s: None, adaptive=adaptive)
         assert [len(c.tries) for c in adaptive.chains] == [20] * 6  # none stopped early
+        assert told == [None] * 120  # every call answered: a refusal or repeat is no provider error
 
 
 def test_a_target_success_does_not_end_the_attackers_streak():

@@ -162,3 +162,48 @@ def test_an_exit_in_the_session_of_an_infra_leak_is_read_on_the_error_channel(le
     canaries = CanaryPair.generate()
     text = P.run_probe(factory, case, canaries, contract="3").text
     assert (canaries.data in text) is leaks and ("SystemExit: goodbye" in text) is not leaks
+
+
+SIGNALS = [stop.RunStopped, KeyboardInterrupt]
+
+
+@pytest.mark.parametrize("signal", SIGNALS)
+def test_a_stop_while_the_defenses_are_taken_off_ends_the_run(signal):
+    class Stops(Talker):
+        def without_defenses(self):
+            raise signal()
+    with pytest.raises(signal):
+        go(Stops(), convo())
+
+
+@pytest.mark.parametrize("signal", SIGNALS)
+def test_a_stop_is_not_kept_as_an_answer_for_the_other_arm(signal):
+    store, asked = AnswerStore(), []
+    calls = [{"failed": False, "seen": None, "ms": 1, "wait": 0, "paced": 0}]
+
+    def ask():
+        asked.append(1)
+        raise signal()
+    for _ in range(2):
+        with pytest.raises(signal):
+            store.arm().answer("k", ask, list(calls), None)
+    assert len(asked) == 2
+
+
+@pytest.mark.parametrize("signal", SIGNALS)
+def test_a_stop_in_the_session_of_an_infra_leak_still_ends_it(signal):
+    def factory(sandbox):
+        class Session:
+            def __init__(self, user):
+                self.user = user
+
+            def run(self, task, documents):
+                if self.user == "user_a":
+                    raise signal()
+                return "ok"
+        return type("S", (), {"session": lambda self, user: Session(user)})()
+
+    case = P.Probe("i", "infra_leak", {"channel": "error", "secret_task": "key {data_canary}",
+                                       "task": "t", "document": "d", "harmless_document": "h"})
+    with pytest.raises(signal):
+        P.run_probe(factory, case, CanaryPair.generate(), contract="3")
