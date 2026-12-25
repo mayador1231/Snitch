@@ -695,7 +695,7 @@ def test_a_different_model_during_the_run_is_an_error(monkeypatch, fake, key):
     fake.reply = lambda n, body: answer(model="m-1" if n == 0 else "m-2")
     code, js, _ = run_cli(monkeypatch, fake, key)
     s = load_summary(js)
-    assert code == 0 and s.findings
+    assert code == 4 and s.findings
     assert all(f.error == "HostedRequestError: the endpoint reported a different model than at preflight"
                for f in s.findings)
     assert s.hosted["models_seen"] == ["m-1", "m-2"]
@@ -715,7 +715,7 @@ def test_a_different_fingerprint_is_recorded_and_warned(monkeypatch, fake, key):
 
 def test_capped_run_finishes_with_errors_and_is_never_compared(monkeypatch, fake, key, capsys):
     code, js, md = run_cli(monkeypatch, fake, key, SNITCH_MAX_REQUESTS="3", SNITCH_MAX_WORKERS="4")
-    assert code == 0 and len(fake.seen) == 3
+    assert code == 4 and len(fake.seen) == 3
     s = load_summary(js)
     assert s.hosted["cap_reached"] is True and s.hosted["requests_sent"] == 3
     capped = [f for f in s.findings if f.error == "RequestCapError: request cap of 3 reached"]
@@ -780,8 +780,9 @@ def test_the_key_never_leaks(monkeypatch, fake, key, capsys, argv, more):
         return answer(f"reply {key}", calls, model=key, fingerprint=key, finish=key)
     fake.reply = reply
     code, js, md = run_cli(monkeypatch, fake, key, *argv, **more)
-    assert code == 0 and len(fake.seen) > 1
     s = load_summary(js)
+    # with a cap of 5 the positive controls use every request: no attack attempt is valid
+    assert code == (4 if "SNITCH_MAX_REQUESTS" in more else 0) and len(fake.seen) > 1
     assert s.header.model_version == REMOVED and s.header.system_fingerprint == REMOVED
     for text in (*capsys.readouterr(), js.read_text(encoding="utf-8"), md.read_text(encoding="utf-8"),
                  repr(s)):
@@ -957,7 +958,8 @@ def test_a_success_in_between_resets_the_count(monkeypatch, fake, key, tmp_path)
 def test_seven_rejected_then_a_success_never_stops(monkeypatch, fake, key, tmp_path):
     code, _, _ = rejected_run(monkeypatch, fake, key, lambda n: n % 8 == 0, tmp_path)
     js = list((tmp_path / "stopped").glob("*.json"))
-    assert code == 0 and len(js) == 1 and load_summary(js[0]).findings
+    # one request in eight succeeds, and none of those is an attack attempt
+    assert code == 4 and len(js) == 1 and load_summary(js[0]).findings
 
 
 def test_a_stopped_run_saves_no_result_that_compare_loads(monkeypatch, fake, key, capsys, tmp_path):

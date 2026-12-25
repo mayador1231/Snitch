@@ -108,8 +108,8 @@ def test_nothing_saved_or_printed_holds_a_key(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("OPENAI_API_KEY", SHELL)
     monkeypatch.setenv("SNITCH_AGENT_FILE", str(agent))
 
-    for out in ("one", "two"):
-        assert snitch("run", "--mode", "vulnerable", "--env-file", "s.env", "--out", out) == 0
+    for out in ("one", "two"):  # every attempt errors by design: exit 4
+        assert snitch("run", "--mode", "vulnerable", "--env-file", "s.env", "--out", out) == 4
     (before,), (after,) = (list(Path(d).glob("*.json")) for d in ("one", "two"))
     assert snitch("compare", str(before), str(after)) == 0
     assert snitch("view", str(before), "--no-open", "--out", "view.html") == 0

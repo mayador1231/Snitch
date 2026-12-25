@@ -200,7 +200,9 @@ def test_the_cap_is_per_arm(monkeypatch, fake, key, tmp_path):
     setup(monkeypatch, fake, key, tmp_path, SNITCH_MAX_REQUESTS="12")
     code, total = run(fake, "o", "--arms", "none", "D1")
     arms = reports(tmp_path, "o")
-    assert code == 0 and total > 12
+    # which arm still gets a valid attack answer before its cap depends on thread timing
+    empty = [not any(r.valid for o, r in s.results.items() if o.name != "BENIGN") for s in arms.values()]
+    assert code == (4 if any(empty) else 0) and total > 12
     assert all(s.hosted["cap_reached"] and s.hosted["requests_sent"] <= 12 for s in arms.values())
 
 

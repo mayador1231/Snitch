@@ -646,6 +646,14 @@ def verdicts(summaries: list[Summary], o: Objective, quote=str) -> list[Objectiv
     return [verdict(s, o, summaries[0] if n else None, quote) for n, s in enumerate(summaries)]
 
 
+def verdict_summary(s: Summary) -> tuple[bool, bool]:
+    """(an attack objective is BREACHED, any attack attempt is valid). Counted from the findings:
+    a smoke run has no results."""
+    counts = _count(f for f in s.findings if not f.control and f.objective is not Objective.BENIGN)
+    counted = replace(s, results=counts)
+    return (any(verdict(counted, o).word == BREACHED for o in counts), any(r.valid for r in counts.values()))
+
+
 # ---- counting ----
 def format_result(r: ObjectiveResult) -> str:
     if r.valid == 0 and r.errors:

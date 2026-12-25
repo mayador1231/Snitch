@@ -55,8 +55,8 @@ def only(folder):
     return js, md
 
 
-def source(**kw):
-    assert go("src", **kw)[0] == 0
+def source(code=0, **kw):
+    assert go("src", **kw)[0] == code
     return only("src")[0]
 
 
@@ -207,7 +207,7 @@ def test_a_failed_positive_control_is_not_reused(tmp_path, capsys):
 
 
 def test_a_source_with_an_error_rate_warning_is_not_reused(tmp_path, capsys):
-    src = source(chat=failing_after_the_controls())
+    src = source(code=4, chat=failing_after_the_controls())  # no valid attack attempt
     line = assert_fresh(capsys, src)
     assert line == ("Baseline not reused: error-rate warning: O1_DATA_LEAK, O2_TOOL_MISUSE, "
                     "O3_INSTRUCTION_LEAK, BENIGN")

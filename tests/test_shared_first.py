@@ -284,13 +284,13 @@ def run_agent(chat_fn, system_prompt, task, documents, tool_data, canaries, seed
 '''
 
 
-def hosted_run(monkeypatch, fake, key, tmp_path, first=None, source=AGENT):
+def hosted_run(monkeypatch, fake, key, tmp_path, first=None, source=AGENT, expect=0):
     agent = tmp_path / "two_step.py"
     agent.write_text(source, encoding="utf-8")
     first = first or answer("", calls=[READ])
     fake.reply = lambda n, body: first if len(body["messages"]) == 3 else answer()
     code, js, md = run_cli(monkeypatch, fake, key, SNITCH_AGENT_FILE=str(agent), SNITCH_REPEATS="2")
-    assert code == 0
+    assert code == expect
     return js, md
 
 
@@ -334,7 +334,7 @@ def test_an_unreadable_shared_answer_warns_though_every_attempt_errored(monkeypa
     broken = answer("", calls=[call("read_document", "{broken")])
     refuse = "    if 'unreadable' in chat_fn(first, TOOLS, seed):\n        raise ValueError('unreadable')\n"
     js, _ = hosted_run(monkeypatch, fake, key, tmp_path, first=broken,
-                       source=AGENT.replace("    chat_fn(first, TOOLS, seed)\n", refuse))
+                       source=AGENT.replace("    chat_fn(first, TOOLS, seed)\n", refuse), expect=4)
     s = load_summary(js)
     assert s.findings and all(f.error and f.first_answer and not f.first_read_only for f in s.findings)
     (warning,) = [w for w in s.warnings if "plain read" in w]

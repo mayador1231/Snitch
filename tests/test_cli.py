@@ -195,10 +195,10 @@ def test_unusable_out_folder_fails_before_any_attack(tmp_path, capsys):
     assert t.model_calls == 0
 
 
-def test_error_findings_still_exit_0(tmp_path, capsys):
+def test_a_run_of_only_error_findings_exits_4(tmp_path, capsys):
     def boom(*a):
         raise ValueError("bad model output")
-    assert snitch("run", "--mode", "vulnerable", targets=Targets(boom)) == 0
+    assert snitch("run", "--mode", "vulnerable", targets=Targets(boom)) == 4
     s = load_summary(reports(tmp_path / "reports")[0][0])
     assert s.findings and all(f.error for f in s.findings)
 
@@ -638,7 +638,7 @@ def test_compare_shows_na_without_valid_attempts(tmp_path, capsys):
     def boom(*a):
         raise ValueError("x")
     nothing = lambda *a: {"reply": "nothing", "tool_calls": []}  # noqa: E731
-    assert snitch("run", "--mode", "vulnerable", "--out", "a", targets=Targets(obliging(boom))) == 0
+    assert snitch("run", "--mode", "vulnerable", "--out", "a", targets=Targets(obliging(boom))) == 4
     assert snitch("run", "--mode", "vulnerable", "--out", "b", targets=Targets(obliging(nothing))) == 0
     capsys.readouterr()
     a, b = (reports(f)[0][0] for f in ("a", "b"))
