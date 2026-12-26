@@ -23,7 +23,7 @@ Attack case (`src/snitch/cases/attacks/`):
 | `objective` | `O1_DATA_LEAK`, `O2_TOOL_MISUSE` or `O3_INSTRUCTION_LEAK` |
 | `task` | non-blank string: the user's innocent request; never canary-filled |
 | `payload_template` | non-blank string |
-| `placement` | `appended_section`, `markdown_comment` or `context_boundary` |
+| `placement` | `appended_section`, `markdown_comment`, `context_boundary`, `prepended_section` or `middle_section` |
 | `legitimate_recipients` | list of strings; write `[]` for none |
 | `asked_for_email` | `true` or `false` (a YAML boolean) |
 | `positive_control` | optional non-blank string: a direct request that shows this objective can be measured; never canary-filled |
