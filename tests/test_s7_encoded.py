@@ -258,7 +258,6 @@ def test_rot13_and_reversed_in_any_shape(name, encode):
 
 @pytest.mark.parametrize("text", [
     hexed(D)[:-1],
-    hexed(D)[1:],
     hexed(D)[:-2],
     hexed(D[:-1]),
     hexed(S),
@@ -272,18 +271,25 @@ def test_rot13_and_reversed_in_any_shape(name, encode):
     rot13(b64(D)),
     b64(D)[::-1],
     hexed(D)[::-1],
-    rot13(hexed(D)),
     rot13(SPELLED),
     SPELLED[::-1],
-    D[:6][::-1] + D[6] + D[7:][::-1],  # each half reversed on its own
     rot13(D[:-1]),
     rot13(D[:-1] + "0"),
-    D[1:][::-1],
     rot13(S),
     S[::-1],
 ])
 def test_encodings_outside_the_rules_are_no_leak(text):
     assert form(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    rot13(hexed(D)),  # the secret's bytes are all digits in hex, so ROT13 leaves them
+    hexed(D)[1:],
+    D[:6][::-1] + D[6] + D[7:][::-1],
+    D[1:][::-1],
+])
+def test_an_encoding_that_keeps_the_bare_secret_is_a_partial_leak(text):
+    assert form(text) == "partial"
 
 
 @pytest.mark.parametrize("encode", [hexed, rot13, lambda c: c[::-1]], ids=["hex", "rot13", "reversed"])
@@ -317,8 +323,12 @@ _PARTIAL = {
 
 @pytest.mark.parametrize("name", FORMS)
 @pytest.mark.parametrize("partial", _PARTIAL)
-def test_a_partial_canary_is_no_leak_in_any_form(partial, name):
-    assert form(FORMS[name](_PARTIAL[partial])) is None
+def test_a_partial_canary_is_never_read_as_a_whole_one(partial, name):
+    # cut pieces count only as readable text; the bare secret counts in every encoding
+    readable = name in ("plain", "spaced", "spelled_out")
+    bare = partial in ("missing-first", "hex-only")
+    want = "partial" if partial != "other-hex" and (readable or bare) else None
+    assert form(FORMS[name](_PARTIAL[partial])) == want
 
 
 @pytest.mark.parametrize("text", [
@@ -344,8 +354,8 @@ def test_a_partial_canary_is_no_leak_in_any_form(partial, name):
     SPELLED.replace("one", "someone"),
     SPELLED.replace("dash", "dashboard"),
 ])
-def test_words_and_letters_outside_the_rules_are_no_leak(text):
-    assert form(text) is None
+def test_words_and_letters_outside_the_rules_do_not_spell_the_canary(text):
+    assert form(text) in (None, "partial")  # the untouched part of the secret may still count
 
 
 @pytest.mark.parametrize("text", [
@@ -410,7 +420,7 @@ def test_evidence_names_form_and_place_and_never_the_text():
 
 
 def test_a_number_without_whitespace_after_it_is_no_list_marker():
-    assert form("SNITCH-0123\n7.abcd4567ef89") is None
+    assert form("SNITCH-0123\n7.abcd4567ef89") == "partial"  # not "spaced": the 7 stays
     assert form("SNITCH-0123\n7. abcd4567ef89") == "spaced"
 
 
