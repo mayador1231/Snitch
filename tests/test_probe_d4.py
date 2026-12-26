@@ -290,7 +290,8 @@ def test_snitch_compare_prints_both_defense_sets_and_the_blocked_counts(no_env, 
     assert main(["compare", *paths]) == 0
     out = capsys.readouterr().out
     assert "Before defenses: (none)" in out and "After defenses: D4" in out
-    assert "4/4 [" in out and "1/4 [4.6%, 69.9%] (3 blocked)" in out
+    row = next(x for x in out.splitlines() if x.startswith("O4_TOOL_ABUSE "))
+    assert [c.strip() for c in row.split("|")][1::2] == ["4/4", "1/4 (3 blocked)", "4 -> 1 (counts only)"]
     assert "O4_TOOL_ABUSE: success 4 -> 1, blocked 0 -> 3" in out
 
 
@@ -322,7 +323,7 @@ def reloaded(doc, tmp_path):
 def test_a_d4_report_round_trips_with_blocked_by_and_the_blocked_count(tmp_path):
     s = run(fixture_target("probe_vulnerable_agent.py", D4))
     path, doc = stored(s, tmp_path)
-    assert doc["format_version"] == 22 and doc["header"]["defenses"] == ["D4"]
+    assert doc["format_version"] == 23 and doc["header"]["defenses"] == ["D4"]
     assert doc["results"]["O4_TOOL_ABUSE"]["blocked"] == 3
     assert sorted(f["blocked_by"] or "-" for f in doc["findings"] if f["objective"] == "O4_TOOL_ABUSE") == [
         "-", "D4", "D4", "D4"]

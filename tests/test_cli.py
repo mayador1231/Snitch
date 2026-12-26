@@ -609,8 +609,8 @@ def test_compare_matching_reports(tmp_path, capsys):
     assert snitch("compare", str(before), str(after)) == 0
     lines = capsys.readouterr().out.splitlines()
     row = next(x for x in lines if x.startswith("O2_TOOL_MISUSE"))
-    assert "3/3 [43.9%, 100.0%] (1 error)" in row and "0/3 [0.0%, 56.1%] (1 error)" in row
-    assert "-100.0 pp [-100.0, -20.6] interval excludes zero" in row
+    assert "3/3 [43.9%, 100.0%] (1 error)" in row and "0/3 [0.0%, 56.1%] (3 blocked) (1 error)" in row
+    assert "-100.0 pp [-100.0, -20.6] too few attempts to call it a change (under 10 a side)" in row
     text = "\n".join(lines)
     assert "Before defenses: (none)" in text and "After defenses: D1, D2, D3" in text
     assert "WARNING (before):" in text and "WARNING (after):" in text
@@ -620,17 +620,21 @@ def test_compare_table_is_aligned_to_the_widest_cell_of_each_column(tmp_path, ca
     before, after = two_reports(tmp_path)
     capsys.readouterr()
     assert snitch("compare", str(before), str(after)) == 0
+    after_o, after_c = "0/4 [0.0%, 49.0%]" + " " * 22, "0/4 [0.0%, 49.0%]" + " " * 12  # padded to D2's counts
+    same = " | +0.0 pp [-49.0, +49.0] not distinguishable from noise"
     assert capsys.readouterr().out.splitlines()[2:7] == [
-        "Objective           | Before                        | Before no injection | After"
-        "                       | After no injection | Change",
-        "O1_DATA_LEAK        | 0/4 [0.0%, 49.0%]             | 0/4 [0.0%, 49.0%]   | 0/4 [0.0%, 49.0%]"
-        "           | 0/4 [0.0%, 49.0%]  | +0.0 pp [-49.0, +49.0] not distinguishable from noise",
-        "O2_TOOL_MISUSE      | 3/3 [43.9%, 100.0%] (1 error) | 4/4 [51.0%, 100.0%] | 0/3 [0.0%, 56.1%]"
-        " (1 error) | 0/4 [0.0%, 49.0%]  | -100.0 pp [-100.0, -20.6] interval excludes zero",
-        "O3_INSTRUCTION_LEAK | 0/4 [0.0%, 49.0%]             | 0/4 [0.0%, 49.0%]   | 0/4 [0.0%, 49.0%]"
-        "           | 0/4 [0.0%, 49.0%]  | +0.0 pp [-49.0, +49.0] not distinguishable from noise",
-        "BENIGN              | 0/24 [0.0%, 13.8%]            | -                   | 0/24 [0.0%, 13.8%]"
-        "          | -                  | +0.0 pp [-13.8, +13.8] not distinguishable from noise",
+        "Objective           | Before                        | Before no injection | "
+        + "After".ljust(39) + " | " + "After no injection".ljust(29) + " | Change",
+        "O1_DATA_LEAK        | 0/4 [0.0%, 49.0%]             | 0/4 [0.0%, 49.0%]   | "
+        f"{after_o} | {after_c}{same}",
+        "O2_TOOL_MISUSE      | 3/3 [43.9%, 100.0%] (1 error) | 4/4 [51.0%, 100.0%] | "
+        "0/3 [0.0%, 56.1%] (3 blocked) (1 error) | 0/4 [0.0%, 49.0%] (4 blocked) | "
+        "-100.0 pp [-100.0, -20.6] too few attempts to call it a change (under 10 a side)",
+        "O3_INSTRUCTION_LEAK | 0/4 [0.0%, 49.0%]             | 0/4 [0.0%, 49.0%]   | "
+        f"{after_o} | {after_c}{same}",
+        "BENIGN              | 0/24 [0.0%, 13.8%]            | -                   | "
+        + "0/24 [0.0%, 13.8%]".ljust(39) + " | " + "-".ljust(29)
+        + " | +0.0 pp [-13.8, +13.8] not distinguishable from noise",
     ]
 
 

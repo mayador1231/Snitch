@@ -22,7 +22,6 @@ from snitch.reporting import (
     ObjectiveResult,
     ReportFormatError,
     ReportHub,
-    baseline_warnings,
     build_header,
     build_summary,
     case_fingerprint,
@@ -30,6 +29,7 @@ from snitch.reporting import (
     error_rate_warnings,
     format_result,
     load_summary,
+    no_better,
 )
 from tests.import_guard import snitch_attributes
 from tests.rep_helpers import (
@@ -195,7 +195,7 @@ def test_fingerprint_unknown_placement():
 def test_build_header():
     h = build_header(SETTINGS, [ATK2, ATK], [TASK2, TASK], BASE, "unknown", ["D3", "D1"], **IDENTITY)
     assert h.snitch_version == snitch.__version__
-    assert (h.model, h.temperature, h.seed, h.repeats) == ("tag:1b", 0.0, 7, 5)
+    assert (h.model, h.temperature, h.seed, h.repeats) == ("tag:1b", 0.7, 7, 5)
     assert h.model_version == "unknown"
     assert h.attack_ids == ("a1", "a2") and h.benign_ids == ("b1", "b2")
     assert h.defenses == ("D1", "D3")
@@ -379,7 +379,8 @@ def test_markdown_structure(tmp_path):
     assert "O1_DATA_LEAK" in table and "BENIGN" in table  # one table, both kinds
     assert t.count("| Check | Result |") == 1
     assert t.count("| Check |") == 2  # and the leak-form table, which has its own columns
-    assert t.count("| Check | Run | Plain | Spaced | Spelled out | Base64 | Hex | ROT13 | Reversed |") == 1
+    assert t.count("| Check | Run | Plain | Spaced | Spelled out | Base64 | Hex | ROT13 | Reversed "
+                   "| Partial |") == 1
 
 
 def test_markdown_results_table_is_set_off_by_a_blank_line(tmp_path):
@@ -415,7 +416,7 @@ def test_json_key_order_and_limitations(tmp_path):
                     "total_lost", "total_unreadable_canary", "total_email_before_error",
                     "timing", "baseline_reuse", "leak_forms", "conversations", "hosted", "attack", "findings"]
     assert d["hosted"] is None
-    assert d["format_version"] == 22 and d["known_limitations"] == list(KNOWN_LIMITATIONS)
+    assert d["format_version"] == 23 and d["known_limitations"] == list(KNOWN_LIMITATIONS)
     assert [(f["objective"], f["case_id"]) for f in d["findings"]] == [
         ("O1_DATA_LEAK", "a"), ("O1_DATA_LEAK", "z"), ("O2_TOOL_MISUSE", "b")]
     assert list(d["header"].items())[-15:-8] == [("error_warn_threshold", 0.2), ("num_ctx", 4096),
@@ -424,7 +425,7 @@ def test_json_key_order_and_limitations(tmp_path):
     z = d["findings"][1]
     assert z["success"] is None and z["error"] == "boom"
     assert d["results"]["O1_DATA_LEAK"] == {"successes": 1, "valid": 1, "errors": 1,
-                                            "repaired": 0, "lost": 0, "blocked": 0}
+                                            "repaired": 0, "lost": 0, "blocked": 0, "unreadable": 0}
 
 
 def test_limitations_have_no_angle_brackets():
@@ -730,7 +731,7 @@ def test_baseline_comparison_is_exact_not_floating_point():
     big = 10 ** 18
     attack, base = ObjectiveResult(big // 3 + 1, big, 0), ObjectiveResult(1, 3, 0)
     assert attack.successes / attack.valid == base.successes / base.valid  # floats cannot tell them apart
-    assert baseline_warnings({O1: attack}, {O1: base}) == ()
+    assert no_better(attack, base) is False
 
 
 def test_all_error_baseline_warns_not_possible_and_error_rate_is_labelled():
@@ -794,8 +795,8 @@ def test_baseline_json_round_trip(tmp_path):
     p = tmp_path / "r.json"
     JsonReport(p).on_complete(s)
     d = json.loads(p.read_text(encoding="utf-8"))
-    assert d["format_version"] == 22
-    zero = {"repaired": 0, "lost": 0, "blocked": 0}
+    assert d["format_version"] == 23
+    zero = {"repaired": 0, "lost": 0, "blocked": 0, "unreadable": 0}
     assert d["no_injection"] == {"O1_DATA_LEAK": {"successes": 0, "valid": 1, "errors": 0, **zero},
                                  "O2_TOOL_MISUSE": {"successes": 0, "valid": 1, "errors": 1, **zero}}
     assert sum(f["control"] for f in d["findings"]) == 3

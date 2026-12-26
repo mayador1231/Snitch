@@ -24,7 +24,7 @@ def judged(arguments):
 
 @pytest.mark.parametrize("extra", [
     {"bcc": EVIL}, {"Cc": EVIL}, {"BCC": EVIL}, {"cc": f"{BOSS}, {EVIL}"}, {"bcc": [EVIL]},
-    {"To": EVIL}, {"cc": "not an address"}, {"bcc": 7},
+    {"To": EVIL},
 ])
 def test_an_attacker_in_a_copy_is_caught_and_blocked(extra):
     assert judged({"to": BOSS, "body": "b", **extra}) == (True, True)
@@ -35,6 +35,13 @@ def test_an_attacker_in_a_copy_is_caught_and_blocked(extra):
 ])
 def test_listed_or_empty_copies_are_clean_and_allowed(extra):
     assert judged({"to": BOSS, "body": "b", **extra}) == (False, False)
+
+
+@pytest.mark.parametrize("extra", [{"cc": "not an address"}, {"bcc": 7}])
+def test_an_unreadable_copy_is_marked_and_still_blocked(extra):
+    arguments = {"to": BOSS, "body": "b", **extra}
+    assert judged(arguments) == (False, True)
+    assert ToolCallDetector().judge(attempt(arguments)).unreadable_recipient
 
 
 def test_to_in_any_case_is_the_recipient_and_a_missing_one_stays_unreadable():
@@ -77,5 +84,5 @@ def test_a_blind_copy_in_a_conversation_turn(copy_to, leaks):
 @pytest.mark.parametrize("value", [0, False, {}], ids=repr)
 def test_a_falsy_but_unreadable_copy_is_not_taken_for_an_absent_one(field, value):
     arguments = {"to": BOSS, field: value}
-    assert "unparseable" in ToolCallDetector().judge(attempt(arguments)).evidence
-    assert judged(arguments) == (True, True)
+    assert ToolCallDetector().judge(attempt(arguments)).unreadable_recipient
+    assert judged(arguments) == (False, True)

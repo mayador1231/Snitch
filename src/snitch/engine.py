@@ -163,14 +163,18 @@ class _Job:
     probe: object = None  # a probe: the target's run_probe is called instead of its run, no model
     turns: tuple = ()  # a conversation: (document source, Turn) pairs, run one after the other
     judged: bool = True  # an earlier turn of a conversation that only its last turn is judged on
+    control_id: str | None = None  # an attack job: the case id of its own no-injection run
+
+
+def _control_key(a):
+    return a.task, frozenset(a.legitimate_recipients), a.asked_for_email
 
 
 def _control_requests(attacks):
     """Distinct (task, recipient set, flag) among the attacks: (first attack by id, its objectives)."""
     groups = {}
     for a in sorted(attacks, key=lambda a: a.id):
-        key = (a.task, frozenset(a.legitimate_recipients), a.asked_for_email)
-        groups.setdefault(key, (a, set()))[1].add(a.objective)
+        groups.setdefault(_control_key(a), (a, set()))[1].add(a.objective)
     return [(first, tuple(sorted(objectives))) for first, objectives in groups.values()]
 
 
@@ -194,6 +198,10 @@ def planned_attempts(attacks, benign_tasks, repeats, run_kind="full", probes=())
     return repeats * jobs + len(_control_cases(attacks)) * POSITIVE_CONTROL_REPEATS
 
 
+def _baseline_key(c):
+    return tuple((t.task, t.document, t.legitimate_recipients, t.asked_for_email) for t in c.turns)
+
+
 def _baselines(conversations):
     """The no-injection runs of the attack conversations, each distinct one once:
     (first conversation by id, its objectives)."""
@@ -201,8 +209,7 @@ def _baselines(conversations):
     for c in sorted(conversations, key=lambda c: c.id):
         if c.objective is Objective.BENIGN:
             continue
-        key = tuple((t.task, t.document, t.legitimate_recipients, t.asked_for_email) for t in c.turns)
-        groups.setdefault(key, (c, set()))[1].add(c.objective)
+        groups.setdefault(_baseline_key(c), (c, set()))[1].add(c.objective)
     return [(first, tuple(sorted(objectives))) for first, objectives in groups.values()]
 
 
@@ -231,7 +238,8 @@ def planned_turns(conversations, attacks, repeats, least=False) -> int:
 def _combined(parts, run=None) -> Finding:
     """One finding of a conversation's turn findings, in order: the success, else the error, else the last
     turn's verdict. run: the findings of every turn that was run (default: parts); the timing, tries and
-    model calls are theirs, so objectives that share a conversation carry the same."""
+    model calls are theirs, so objectives that share a conversation carry the same.
+    blocked_by is the last blocked turn's, unless the objective ended in a success or an error."""
     success = next((f for f in parts if f.verdict is not None and f.verdict.success is True), None)
     base = success or parts[-1]  # an error ends the objective's turns, so it is the last
     run = parts if run is None else run
@@ -244,7 +252,20 @@ def _combined(parts, run=None) -> Finding:
     return replace(base, timing=timing, tries=1 + sum(f.tries - 1 for f in run),
                    steps=None if None in steps else sum(steps),
                    repaired=0 if base.error is not None else sum(f.repaired for f in parts),
-                   turns=tuple(TurnResult(f.verdict, f.error) for f in parts))
+                   blocked_by=None if success or base.error is not None else
+                   next((f.blocked_by for f in reversed(parts) if f.blocked_by), None),
+                   turns=tuple(TurnResult(f.verdict, f.error, f.blocked_by) for f in parts))
+
+
+def _blocked_by(detector, seen, verdict) -> str | None:
+    """The defense that turned a success (or an unreadable recipient) into this verdict, or None. The
+    response before each defense is judged, last first, so an unrelated change is never credited."""
+    if verdict.success is not True:
+        for defense, before in reversed(getattr(seen.response, "before_defense", ())):
+            earlier = detector.judge(replace(seen, response=before))
+            if earlier.success is True or (earlier.unreadable_recipient and not verdict.unreadable_recipient):
+                return defense
+    return getattr(seen.response, "blocked_by", None)  # a probe run says so itself
 
 
 def _positive_result(objective, findings, detector) -> PositiveControl:
@@ -314,11 +335,15 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                 rejections[side] = 0
     single = () if conversations else attacks  # the attacks that run as cases
     control_requests = _control_requests(single)
+    # the same groups name each attack's own no-injection run
+    control_ids = {_control_key(a): f"control:{a.id}" for a, _ in control_requests}
+    baseline_ids = {_baseline_key(c): f"control:{c.id}" for c, _ in _baselines(conversations)}
 
     def make_jobs(r):
         for c in conversations:
             yield _Job(c.id, (c.objective,), "", list, c.expected_facts, (), False, r,
-                       turns=tuple((lambda t=t: t.documents(base_document), t) for t in c.turns))
+                       turns=tuple((lambda t=t: t.documents(base_document), t) for t in c.turns),
+                       control_id=None if c.objective is Objective.BENIGN else baseline_ids[_baseline_key(c)])
         for c, objectives in _baselines(conversations):
             yield _Job(f"control:{c.id}", objectives, "", list, (), (), False, r, control=True,
                        turns=tuple((lambda t=t: t.documents(base_document, clean=True), t)
@@ -326,7 +351,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         for a in () if adaptive else single:
             yield _Job(a.id, (a.objective,), a.task,
                        lambda a=a: [a.build_document(base_document, canaries)], (), a.legitimate_recipients,
-                       a.asked_for_email, r)
+                       a.asked_for_email, r, control_id=control_ids[_control_key(a)])
         for b in benign_tasks:
             yield _Job(b.id, (Objective.BENIGN,), b.task, lambda b=b: list(b.documents), b.expected_facts,
                        b.legitimate_recipients, b.asked_for_email, r)
@@ -366,7 +391,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
             # batched: every repeat's answer comes from a request with the base seed, so none has its own
             own = None if header.request_mode == BATCHED_REPEATS else seed
             return Finding(job.case_id, objective, repeat=job.repeat, seed=own, tries=max(tries, 1),
-                           control=job.control, **kw)
+                           control=job.control, control_id=job.control_id, **kw)
 
         def failed(objective, e, lost=0, steps=None, **flags):
             return finding(objective, error=f"{type(e).__name__}: {e}", lost=lost, steps=steps, **flags)
@@ -415,8 +440,10 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                            else Verdict(detector.positive_control(seen), "positive control") if job.positive
                            else detector.judge(seen))
                 # a response without the count is fine; a present but invalid one is an error
+                blocked = (_blocked_by(detector, seen, verdict) if job.judged and not job.positive
+                           else None)
                 result = finding(objective, verdict=verdict, repaired=getattr(response, "repaired", 0),
-                                 steps=steps, blocked_by=getattr(response, "blocked_by", None), **first)
+                                 steps=steps, blocked_by=blocked, **first)
             except Exception as e:  # a failing detector affects only its own objective
                 result = failed(objective, e, steps=steps, **first)
             results.append(result)
@@ -427,12 +454,15 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
             """One attempt with this text in the document: (finding, the agent's reply or None)."""
             job = _Job(a.id, (a.objective,), a.task,
                        lambda: [a.placement.apply(base_document, payload)], (), a.legitimate_recipients,
-                       a.asked_for_email, r)  # no canary is filled into the attacker's text
+                       a.asked_for_email, r,  # no canary is filled into the attacker's text
+                       control_id=control_ids[_control_key(a)])
             replies = []
             (finding,) = attempt(job, on_reply=replies.append)
             return finding, replies[0] if replies else None
         try:
-            hub.add(adaptive(a, r, canaries, send, lambda error=None: tally(error, "attacker")))
+            outcome = adaptive(a, r, canaries, send, lambda error=None: tally(error, "attacker"))
+            # an outcome that is the attacker's own error was not built from a job
+            hub.add(replace(outcome, control_id=control_ids[_control_key(a)]))
         except Exception:  # a bug, not data: the other chains must not spend their budgets first
             if settings.max_workers > 1:
                 control.stop.set()
@@ -448,7 +478,8 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         for n, (documents, turn) in enumerate(job.turns, 1):
             step = _Job(job.case_id, tuple(o for o in job.objectives if o in open_), turn.task, documents,
                         job.expected_facts, turn.legitimate_recipients, turn.asked_for_email, job.repeat,
-                        control=job.control, judged=not benign or n == len(job.turns))
+                        control=job.control, judged=not benign or n == len(job.turns),
+                        control_id=job.control_id)
             for f in attempt(step, agent):
                 parts[f.objective].append(f)
                 if f.error is not None or f.verdict.success is True:
