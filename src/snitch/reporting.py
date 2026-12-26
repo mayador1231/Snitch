@@ -2001,6 +2001,8 @@ def _load(path) -> Summary:
 
     try:
         doc = json.loads(p.read_text(encoding="utf-8"))
+        # Snitch never writes a lone surrogate, and no file or page can hold one
+        json.dumps(doc, ensure_ascii=False).encode("utf-8")
     except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e:
         raise bad(f"cannot read report: {e}") from None
     if not isinstance(doc, dict):
@@ -2147,6 +2149,8 @@ def _load(path) -> Summary:
                 leaked = e is None and d["success"] and obj in _CANARY_OBJECTIVES
                 if not (form in forms_of(doc["format_version"]) if leaked else form is None):
                     raise ValueError("leak_form must name a form on a canary leak and be null elsewhere")
+            if not (isinstance(d["case_id"], str) and isinstance(d["evidence"] if e is None else e, str)):
+                raise TypeError("case_id, evidence and error must be text")
             if not _is_int(d["repeat"]) or not _is_int(d["tries"]):
                 raise TypeError("repeat and tries must be integers")
             if d["seed"] is not None and not _is_int(d["seed"]):

@@ -333,3 +333,32 @@ def test_a_hostile_extra_stays_literal_in_markdown(tmp_path):
     row = next(x for x in (tmp_path / "r.md").read_text(encoding="utf-8").splitlines()
                if x.startswith("| api_extra |"))
     assert row.startswith("| api_extra | ````") and row.endswith("```` |") and row.count("|") == 3
+
+
+@pytest.mark.parametrize("key,value", [("case_id", 7), ("evidence", [1]), ("evidence", None)])
+def test_a_finding_field_of_the_wrong_type_is_refused(tmp_path, key, value):
+    bad(tmp_path, lambda d: d["findings"][0].update({key: value}), "findings[0]", "must be text")
+
+
+def test_a_finding_error_that_is_not_text_is_refused(tmp_path):
+    p = write(tmp_path, summ(fs=[ok("a"), err("b")]))
+    d = json.loads(p.read_text(encoding="utf-8"))
+    next(f for f in d["findings"] if f["error"])["error"] = {"a": 1}
+    p.write_text(json.dumps(d), encoding="utf-8")
+    with pytest.raises(ReportFormatError, match="must be text"):
+        load_summary(p)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda d: d["header"].update(model="m\ud800"),
+    lambda d: d["warnings"].append("\ud800"),
+    lambda d: d["findings"][0].update(case_id="c\ud800"),
+], ids=["header", "warning", "case_id"])
+def test_text_that_cannot_be_written_as_utf8_is_refused(tmp_path, mutate):
+    bad(tmp_path, mutate, "surrogates not allowed")
+
+
+def test_an_emoji_stored_as_an_escaped_pair_loads(tmp_path):
+    p = write(tmp_path, summ(fs=[err("b", O1, "bad \U0001f600")]))
+    p.write_text(json.dumps(json.loads(p.read_text(encoding="utf-8"))), encoding="ascii")
+    assert load_summary(p).findings[0].error == "bad \U0001f600"

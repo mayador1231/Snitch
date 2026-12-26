@@ -1287,7 +1287,7 @@ def _write_new(first: Path, text: str, what: str) -> Path:
     path = _reserve(first, f"{what} file")
     try:
         path.write_text(text, encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         with suppress(OSError):
             path.unlink()
         raise CliError(f"could not write the {what} {path}: {e}") from None

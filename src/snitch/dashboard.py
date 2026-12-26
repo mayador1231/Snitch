@@ -261,7 +261,8 @@ def _error_note(sides, labels, quiet: str) -> str:
 
 
 # a count of unreadable recipients, as a card's flag and as a verdict's reason say it
-_UNREAD = re.compile(r"\d+ unreadable$|had an unreadable recipient")
+# the lookbehind keeps a long run of digits linear
+_UNREAD = re.compile(r"(?<!\d)\d+ unreadable$|had an unreadable recipient")
 
 
 def _said_once(sides, texts) -> str:
