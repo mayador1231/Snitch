@@ -13,8 +13,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
 
 from snitch.attacks import ATTACK_FIELDS, ATTACK_OBJECTIVES, BENIGN_FIELDS, PLACEMENTS
 
@@ -825,7 +823,8 @@ FIRST_SHARD = "startsWith(matrix.shard, '1/')"
 # Steps that ci.yml and macos.yml share.
 SETUP_STEPS = [
     {"uses": CHECKOUT, "with": {"persist-credentials": False}},
-    {"uses": SETUP_PYTHON, "with": {"python-version": "3.12", "cache": "pip"}},
+    {"uses": SETUP_PYTHON, "with": {"python-version": "3.12", "cache": "pip",
+                                  "cache-dependency-path": "requirements-ci.txt"}},
     # One command per step: the default Windows shell reports only the last exit code.
     {"run": "python -m pip install --require-hashes --only-binary :all: -r requirements-ci.txt"},
     {"run": "python -m pip install --no-build-isolation --no-deps -e ."},
@@ -1112,16 +1111,23 @@ def lock_problems(lock, pyproject):
         if not entry.strip() or entry.startswith("#"):
             continue
         requirement, *hashes = entry.split(" --hash=sha256:")
-        requirement = Requirement(requirement)
-        (spec,) = requirement.specifier
-        if spec.operator == "==" and hashes and all(re.fullmatch(r"[0-9a-f]{64}\s*", h) for h in hashes):
-            pinned[canonicalize_name(requirement.name)] = spec.version
+        pin = re.match(r"([\w.-]+)==([\d.]+)\s*(?:;|$)", requirement)
+        if pin and hashes and all(re.fullmatch(r"[0-9a-f]{64}\s*", h) for h in hashes):
+            pinned[pin[1].lower()] = pin[2]
     project = pyproject["project"]
     wanted = [*pyproject["build-system"]["requires"], *project["dependencies"],
               *project["optional-dependencies"]["dev"]]
-    return [w for w in wanted
-            if (found := pinned.get(canonicalize_name(Requirement(w).name))) is None
-            or not Requirement(w).specifier.contains(found)]
+    return [w for w in wanted if not _satisfied(w, pinned)]
+
+
+def _satisfied(wanted, pinned):
+    """Only the forms pyproject.toml uses: a bare name, ==X or >=X. Any other form fails."""
+    name, op, version = re.fullmatch(r"([\w.-]+)\s*(==|>=)?\s*([\d.]*)", wanted).groups()
+    found = pinned.get(name.lower())
+    if found is None or op is None:
+        return found is not None
+    parts = [tuple(map(int, v.split("."))) for v in (found, version)]
+    return parts[0] == parts[1] if op == "==" else parts[0] >= parts[1]
 
 
 def lock_text():

@@ -38,6 +38,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: requirements-ci.txt
       # One command per step, so every failure fails the job.
       # Every package is pinned and hash-checked; the second line fetches nothing.
       - run: >-
