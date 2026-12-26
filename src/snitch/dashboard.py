@@ -21,6 +21,7 @@ from snitch.reporting import (
     ARMS_NOTE,
     ATTACK_ERROR_NOTE,
     ATTACK_INTERVAL_NOTE,
+    HELD,
     HOSTED_NOTE,
     HTTP_NO_O4,
     MIN_ATTEMPTS,
@@ -169,6 +170,8 @@ def _side(method: str, summaries, o: Objective, n: int, labels, judged) -> dict:
             "unreadable": r.unreadable, "reason": "", "rate": None, "percent": "n/a", "errors": r.errors,
             "interval": "", "baseline": "",
             "within": [], "parts": [], "forms": "", "flag": judged.flag}
+    if r.unreadable and judged.word != HELD:  # the verdict flags them only on a held side
+        side["flag"] = "; ".join(filter(None, (side["flag"], f"{r.unreadable} unreadable")))
     if judged.word in NO_RATE:
         return {**side, "word": judged.word, "count": f"n/a{_errors(r.errors)}",
                 "short": f"n/a{_errors(r.errors)}", "reason": judged.reason}
@@ -513,9 +516,22 @@ def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
             views = {v: _talk_row(by, found, words, labels, _at(labels, v)) for v in _keys(len(labels) == 2)}
         else:
             views = {v: _case_row(method, by, words, labels, _at(labels, v)) for v in _keys(len(labels) == 2)}
-        rows.append({"objective": name, "case": case_id, "track": "no injection" if control else "attack",
-                     "views": views})
+        row = {"objective": name, "case": case_id, "track": "no injection" if control else "attack",
+               "views": views}
+        if control:
+            row |= _control_label(summaries, o, case_id)
+        rows.append(row)
     return {"rows": rows}
+
+
+def _control_label(summaries, o: Objective, control_id: str) -> dict:
+    """A no-injection run is named after the first case that shares its task, which may belong to another
+    objective. Name it by this objective's own cases instead. A report keeps no task text."""
+    own = list(dict.fromkeys(f.case_id for s in summaries for f in s.findings
+                             if f.objective is o and not f.control and f.control_id == control_id))
+    own = own or [control_id.removeprefix("control:")]  # an older report recorded no control_id
+    more = f" (+{len(own) - 1})" if len(own) > 1 else ""
+    return {"label": f"{OBJECTIVES[o].title[:2]} control: same task as {own[0]}{more}", "cases": own}
 
 
 def _side_titles(labels, defenses) -> list[str]:

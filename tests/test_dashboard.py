@@ -880,3 +880,25 @@ def test_the_limits_claim_a_third_party_only_off_this_machine(host, third):
     text = " ".join(report["limits"] + report["all_limits"])
     assert ("third party" in text) is third
     assert ("a server on this machine" in text) is not third
+
+
+def test_two_objectives_that_share_a_control_get_their_own_label():
+    from tests.test_reporting import ctl
+
+    def shared(recorded: bool):
+        own = "control:a1" if recorded else None
+        findings = [replace(ok(cid, o, False), control_id=own) for cid, o in
+                    (("a1", O1), ("a2", O2), ("a3", O2), ("a4", O2))]
+        findings += [ctl("control:a1", O1), ctl("control:a1", O2)]
+        rows = method(data_of(summary(findings)), "injections")["table"]["rows"]
+        return {(r["track"], r["objective"], r["case"]): (r.get("label"), r.get("cases")) for r in rows}
+
+    got = shared(recorded=True)
+    o1 = got[("no injection", "O1 data leak", "control:a1")]
+    o2 = got[("no injection", "O2 email misuse", "control:a1")]
+    assert o1 == ("O1 control: same task as a1", ["a1"])
+    assert o2 == ("O2 control: same task as a2 (+2)", ["a2", "a3", "a4"])
+    assert got[("attack", "O1 data leak", "a1")] == (None, None)
+    # an older report recorded no control_id: the case the id is named after
+    old = shared(recorded=False)
+    assert old[("no injection", "O2 email misuse", "control:a1")] == ("O2 control: same task as a1", ["a1"])

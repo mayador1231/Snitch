@@ -721,6 +721,12 @@ function el(tag, cls, text) {
 }
 function add(parent, ...kids) { parent.append(...kids.filter((k) => k)); return parent; }
 function list(lines) { return add(el("ul"), ...lines.map((t) => el("li", null, t))); }
+/* a no-injection row says whose control it is, and lists those cases on hover */
+function caseName(tag, r) {
+  const node = el(tag, "mono", r.label || r.case);
+  if (r.cases) node.title = r.case + ": " + r.cases.join(", ");
+  return node;
+}
 function cap(name) { return name.slice(0, 3) + name.charAt(3).toUpperCase() + name.slice(4); }
 const matches = (text) => text.toLowerCase().includes(query.toLowerCase());
 const method = (key) => D.methods.find((m) => m.key === key);
@@ -1381,13 +1387,13 @@ function talkFindings(m) {
     setupFilter(m, "first", "Outcome", unique(all.flatMap((r) => r.views[view].words)))];
   const rows = all.filter((r) => (!f.objective || r.objective === f.objective)
     && (!f.first || r.views[view].words.includes(f.first))
-    && matches([r.objective, r.case, r.track, ...r.views[view].words, r.views[view].trigger,
+    && matches([r.objective, r.case, r.label || "", r.track, ...r.views[view].words, r.views[view].trigger,
       r.views[view].reason].join(" ")));
   const turns = [];
   const cells = rows.map((r) => {
     const v = r.views[view];
     const key = r.objective + " " + r.case + " " + r.track;
-    const open = add(el("details"), el("summary", "mono", r.case));
+    const open = add(el("details"), caseName("summary", r));
     open.open = opened.has(key);
     const under = el("tr", "turns");
     under.hidden = !open.open;
@@ -1480,7 +1486,7 @@ function caseTable(m) {
   }
   const rows = all.filter((r) => (!f.objective || r.objective === f.objective)
     && (!f.first || first(r).includes(f.first)) && (!f.second || second(r).includes(f.second))
-    && matches([r.objective, r.case, r.track, ...r.views[view].words, ...r.views[view].what,
+    && matches([r.objective, r.case, r.label || "", r.track, ...r.views[view].words, ...r.views[view].what,
       r.views[view].reason].join(" ")));
   const word = (w, what) => {
     const b = w === "not in this report" ? el("span", "small", w) : badge(w);
@@ -1495,7 +1501,7 @@ function caseTable(m) {
     const attempts = add(el("span"), v.attempts, v.errors ? el("span", "small", " · " + v.errors) : null);
     attempts.title = v.reason;
     const words = v.words.map((w, n) => word(w, probe ? v.what[n] : ""));
-    const name = el("span", "mono", r.case);
+    const name = caseName("span", r);
     if (probe) return [cap(r.objective), name, attempts, ...words, ...(at.length === 2 ? [v.change] : [])];
     return [add(el("span"), name, r.track === "attack" ? null : el("span", "small", " (" + r.track + ")")),
       r.objective, attempts, ...words, word(v.outcome)];
