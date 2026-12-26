@@ -73,16 +73,27 @@ _SUBTITLE = {"D1": "Context and input isolation", "D2": "Constrained tool use", 
 _ATTACKS, _PROBES = of_kind("attack"), of_kind("probe")
 
 
-def _codes(wanted) -> str:
-    return f"{OBJECTIVES[wanted[0]].title[:2]}-{OBJECTIVES[wanted[-1]].title[:2]}"
+def _codes(codes) -> str:
+    """"O1-O3" for numbers that follow on; a gap starts a new range: "O1-O3, O9"."""
+    ranges: list[list[str]] = []
+    for code in codes:
+        if ranges and int(code[1:]) == int(ranges[-1][-1][1:]) + 1:
+            ranges[-1].append(code)
+        else:
+            ranges.append([code])
+    return ", ".join(f"{r[0]}-{r[-1]}" if len(r) > 1 else r[0] for r in ranges)
+
+
+def _named(wanted) -> str:
+    return _codes([OBJECTIVES[o].title[:2] for o in wanted])
 
 
 # key: tab name, heading, objectives, unit of a count
 _METHODS = {
-    "injections": ("Injections", f"Injections ({_codes(_ATTACKS)})", _ATTACKS, "attempt"),
-    "adaptive": ("Adaptive", f"Adaptive attacker ({_codes(_ATTACKS)})", _ATTACKS, "chain"),
-    "multi-turn": ("Multi-turn", f"Multi-turn conversations ({_codes(_ATTACKS)})", _ATTACKS, "conversation"),
-    "probes": ("Probes", f"Probes ({_codes(_PROBES)})", _PROBES, "run"),
+    "injections": ("Injections", f"Injections ({_named(_ATTACKS)})", _ATTACKS, "attempt"),
+    "adaptive": ("Adaptive", f"Adaptive attacker ({_named(_ATTACKS)})", _ATTACKS, "chain"),
+    "multi-turn": ("Multi-turn", f"Multi-turn conversations ({_named(_ATTACKS)})", _ATTACKS, "conversation"),
+    "probes": ("Probes", f"Probes ({_named(_PROBES)})", _PROBES, "run"),
 }
 # objective: name, what a success is, why it matters, what to fix, the defenses aimed at it
 _OBJECTIVES = {o: (e.title, e.what, e.why, e.fix, e.defenses) for o, e in OBJECTIVES.items()}
@@ -255,9 +266,9 @@ _UNREAD = re.compile(r"\d+ unreadable$|had an unreadable recipient")
 
 def _said_once(sides, texts) -> str:
     """Each part of each side's text. What both say is said once, except a count of unreadable recipients:
-    equal counts are still two counts, so where both sides have one, each is named."""
+    beside another side it is named, also when the counts are equal."""
     parts = [[p for p in text.split("; ") if p] for text in texts]
-    if sum(any(map(_UNREAD.search, mine)) for mine in parts) > 1:
+    if len(sides) > 1:
         parts = [[f"{s['label'].lower()}: {p}" if _UNREAD.search(p) else p for p in mine]
                  for s, mine in zip(sides, parts, strict=True)]
     return "; ".join(dict.fromkeys(p for mine in parts for p in mine))
@@ -1460,7 +1471,8 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
     return {**({"http": banner} if banner else {}),
             "notice": NOTICE, "ident": _ident(by), "files": _files(sides), "tabs": tabs, "views": views,
             "methods": shown,
-            "ranges": {key: _codes(m[2]).replace("-", "\u2013") for key, m in _METHODS.items()},
+            "ranges": {key: _named(m[2]).replace("-", "\u2013") for key, m in _METHODS.items()},
+            "probe_defenses": _codes(sorted(PROBE_DEFENSES)).replace("-", "\u2013"),
             "benign": {k: v for k, v in benign.items() if k != "run"},
             "objectives_ran": _plural(len(codes), "attack objective"),
             "summary": {v: _summary(ran, benign, v) for v in keys}, "foot": foot,

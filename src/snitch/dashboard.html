@@ -1653,7 +1653,8 @@ function defenseResults(probe) {
     return [o.code, add(row, el("span", null, face.big), el("span", "muted", counted(m, o)), statusBadge(face.words))];
   })).sort((a, b) => a[0].localeCompare(b[0])).map((x) => x[1]).filter((x) => matches(x.textContent));
   const none = rows.length ? null : el("p", "muted", query ? "Nothing matches the search." : D.no_breach);
-  const title = probe ? changed ? "Probe objective mitigation (D4–D8)" : "Probe objectives (O4–O8)"
+  const title = probe ? changed ? `Probe objective mitigation (${D.probe_defenses})`
+    : `Probe objectives (${D.ranges.probes})`
     : (changed ? "Combined impact on " : "Results on ") + D.defenses.model_title + " objectives";
   if (probe) return [el("h2", null, title), add(el("article", "card panel round effects probe"), ...rows, none)];
   return [add(el("article", "card panel round effects"), el("h2", null, title), ...rows, none),
@@ -2033,7 +2034,7 @@ function pillItems() {
   if (tab !== "defenses") return [];
   const split = D.defenses.cards.some(modelDefense) && D.defenses.cards.some((c) => !modelDefense(c));
   const asked = talk ? D.defenses.model_title : "Injections & Adaptive";
-  return [["", "All defenses"], ...(split ? [["model", asked + " (D1–D3)"], ["probe", "Probe defenses (D4–D8)"]] : []),
+  return [["", "All defenses"], ...(split ? [["model", asked + " (D1–D3)"], ["probe", `Probe defenses (${D.probe_defenses})`]] : []),
     ["active", "Active"]];
 }
 

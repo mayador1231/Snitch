@@ -902,3 +902,9 @@ def test_two_objectives_that_share_a_control_get_their_own_label():
     # an older report recorded no control_id: the case the id is named after
     old = shared(recorded=False)
     assert old[("no injection", "O2 email misuse", "control:a1")] == ("O2 control: same task as a1", ["a1"])
+
+
+@pytest.mark.parametrize("codes,said", [
+    (("O1", "O2", "O3"), "O1-O3"), (("O1", "O2", "O3", "O9"), "O1-O3, O9"), (("D4",), "D4")])
+def test_a_range_of_codes_skips_the_gaps(codes, said):
+    assert dashboard._codes(codes) == said
