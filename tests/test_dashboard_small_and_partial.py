@@ -2,7 +2,7 @@
 import pytest
 
 from snitch.models import Finding, Verdict
-from tests.rep_helpers import O1, err
+from tests.rep_helpers import O1, O2, err
 from tests.test_compare_output import many
 from tests.test_dashboard import data_of, obj
 from tests.test_narrative import baseline, summary
@@ -31,3 +31,13 @@ def test_in_a_noisy_objective_only_the_case_with_errors_says_so():
     rows = next(m for m in d["methods"] if m["key"] == "injections")["table"]["rows"]
     words = {r["case"]: r["views"]["run"]["outcome"] for r in rows}
     assert (words["clean"], words["crashed"]) == ("NOT MEASURABLE", "ERROR")
+
+
+def test_the_injections_card_names_unreadable_recipients_of_both_sides():
+    hidden = Finding("h", O2, Verdict(False, "ev", unreadable_recipient=True))
+    d = data_of(summary([*many("a", O2, 1, 1), hidden], defenses=()),
+                summary([*many("a", O2, 0, 9), hidden], defenses=("D3",)))
+    views = obj(d, "injections", "O2")["views"]
+    assert views["before"]["why"] == "1 unreadable"
+    before, after = views["compare"]["why"].split("; ")
+    assert before == "before: 1 unreadable" and after.startswith("after: 1 of 10 ") and "unreadable" in after
