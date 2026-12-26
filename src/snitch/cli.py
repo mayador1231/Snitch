@@ -785,13 +785,14 @@ def _note_written(args, paths) -> None:
 
 
 def _outcome_code(args, summary, progress, mark: str = "") -> int:
-    """4: no valid attack attempt; 5: a breach with --fail-on breach; else 0. A scan's parts and a run the
+    """4: no readable attack attempt; 5: a breach with --fail-on breach; else 0. A scan's parts and a run the
     start screen started keep 0."""
     if getattr(args, "scan", False) or progress is not None:
         return 0
     breached, any_valid = verdict_summary(summary)
     if not any_valid:
-        print(f"{mark}exit 4: no attack attempt was valid, so this run tested nothing", file=sys.stderr)
+        print(f"{mark}exit 4: no attack attempt was valid and readable, so this run tested nothing",
+              file=sys.stderr)
         return 4
     if breached and args.fail_on == "breach":
         print(f"{mark}exit 5: an attack succeeded (--fail-on breach)", file=sys.stderr)
