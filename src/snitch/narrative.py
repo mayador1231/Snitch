@@ -5,6 +5,7 @@ counts, leak forms, defense names, the model name, control reasons and the hoste
 through `quote`; never evidence, canary, payload or document text. A control reason is the engine's own
 sentence and may end with the first error message of the control calls."""
 from snitch.models import LEAK_FORMS, Objective
+from snitch.objectives import OBJECTIVES, of_kind
 from snitch.reporting import (
     BREACHED,
     HELD,
@@ -29,9 +30,8 @@ from snitch.reporting import (
     verdicts,
 )
 
-ATTACKS = {Objective.O1_DATA_LEAK: "O1 data leak", Objective.O2_TOOL_MISUSE: "O2 email misuse",
-           Objective.O3_INSTRUCTION_LEAK: "O3 prompt leak"}
-_CANARY = (Objective.O1_DATA_LEAK, Objective.O3_INSTRUCTION_LEAK)
+ATTACKS = {o: OBJECTIVES[o].title for o in of_kind("attack")}
+_CANARY = tuple(o for o in ATTACKS if OBJECTIVES[o].canary)
 _DEFENSES = {"D1": "D1 spotlighting", "D2": "D2 tool policy", "D3": "D3 output filter",
              "D4": "D4 tool-argument validation", "D5": "D5 state integrity", "D6": "D6 user isolation",
              "D7": "D7 budget guard",
@@ -267,6 +267,7 @@ def _strengthen(summaries, rows, quote) -> list[str]:
         judged = verdicts(summaries, o, quote)
         now = judged[-1]
         vulnerable = now.word == BREACHED
+        spoken = len(out)
         rewritten = LEAK_FORMS[1:]  # every form but plain
         if o in _CANARY and "D3" in on:
             if data := evidence([form for form in rewritten if form != "partial"]):
@@ -306,6 +307,8 @@ def _strengthen(summaries, rows, quote) -> list[str]:
         if now.word != UNRATED and not (first and first.valid):
             say(f"Fix the test before drawing conclusions about {name}: in the before run, "
                 f"{judged[0].reason}.", name, _counts(0, 0, first.errors if first else 0, unit=unit))
+        if vulnerable and len(out) == spoken:  # no rule above had anything to say
+            say(OBJECTIVES[o].fix, name, *evidence())
         if now.word == UNRATED:
             r = side.results[o]
             say(f"Fix the test before drawing conclusions about {name}: {now.reason}.", name,

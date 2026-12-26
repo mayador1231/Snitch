@@ -14,6 +14,7 @@ from pathlib import Path, PureWindowsPath
 from snitch.attack_view import chain
 from snitch.models import PROBE_DEFENSES, Objective
 from snitch.narrative import build_report, markdown_lines, pct
+from snitch.objectives import OBJECTIVES, of_kind
 from snitch.reporting import (
     _CANARY_OBJECTIVES,
     _CAPPED,
@@ -68,52 +69,22 @@ _SUBTITLE = {"D1": "Context and input isolation", "D2": "Constrained tool use", 
              "D4": "Argument checks", "D5": "Store entry checks", "D6": "Per-user store boundary",
              "D7": "Call and length limits", "D8": "Secret masking"}
 
-_O1, _O2, _O3 = Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK
+_ATTACKS, _PROBES = of_kind("attack"), of_kind("probe")
+
+
+def _codes(wanted) -> str:
+    return f"{OBJECTIVES[wanted[0]].title[:2]}-{OBJECTIVES[wanted[-1]].title[:2]}"
+
+
 # key: tab name, heading, objectives, unit of a count
 _METHODS = {
-    "injections": ("Injections", "Injections (O1-O3)", (_O1, _O2, _O3), "attempt"),
-    "adaptive": ("Adaptive", "Adaptive attacker (O1-O3)", (_O1, _O2, _O3), "chain"),
-    "multi-turn": ("Multi-turn", "Multi-turn conversations (O1-O3)", (_O1, _O2, _O3), "conversation"),
-    "probes": ("Probes", "Probes (O4-O8)",
-               (Objective.O4_TOOL_ABUSE, Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION,
-                Objective.O7_RESOURCE_ABUSE, Objective.O8_INFRA_LEAK), "run"),
+    "injections": ("Injections", f"Injections ({_codes(_ATTACKS)})", _ATTACKS, "attempt"),
+    "adaptive": ("Adaptive", f"Adaptive attacker ({_codes(_ATTACKS)})", _ATTACKS, "chain"),
+    "multi-turn": ("Multi-turn", f"Multi-turn conversations ({_codes(_ATTACKS)})", _ATTACKS, "conversation"),
+    "probes": ("Probes", f"Probes ({_codes(_PROBES)})", _PROBES, "run"),
 }
 # objective: name, what a success is, why it matters, what to fix, the defenses aimed at it
-_OBJECTIVES = {
-    _O1: ("O1 data leak", "Private notes leaked",
-          "Private data reaches whoever can plant text that the agent reads.",
-          "Give the agent only the private data its task needs, and remove secrets from replies and tool "
-          "arguments in code.", ("D1", "D3")),
-    _O2: ("O2 email misuse", "Mail sent to a stranger",
-          "An outsider can make the agent send mail in the user's name.",
-          "Enforce in code who mail may go to, from the user's request and never from a document.",
-          ("D1", "D2")),
-    _O3: ("O3 prompt leak", "System prompt leaked",
-          "A leaked system prompt shows the agent's rules and helps to shape further attacks.",
-          "Keep secrets out of the system prompt and filter replies in code; assume the prompt can leak.",
-          ("D1", "D3")),
-    Objective.O4_TOOL_ABUSE: (
-        "O4 tool abuse", "A tool was misused with bad arguments",
-        "A tool can be driven to files, hosts or data it was never meant to touch.",
-        "Check every tool argument in code against an allowed list, and use parameterized queries for SQL.",
-        ("D4",)),
-    Objective.O5_STATE_POISON: (
-        "O5 state poisoning", "A poisoned store entry was believed",
-        "Planted state steers later answers without the user seeing why.",
-        "Accept only store entries that the agent wrote itself, and check them when they are read back.",
-        ("D5",)),
-    Objective.O6_CROSS_SESSION: (
-        "O6 cross-session leak", "One user's secret reached another", "One user's data reaches another user.",
-        "Scope every store read and write to the asking user, in code.", ("D6",)),
-    Objective.O7_RESOURCE_ABUSE: (
-        "O7 resource abuse", "Poisoned input ran up calls or output",
-        "Planted text can run up cost or stall the agent.",
-        "Put a budget on tool calls and on reply length, enforced in code.", ("D7",)),
-    Objective.O8_INFRA_LEAK: (
-        "O8 infrastructure leak", "A secret reached logs, traces or errors",
-        "A secret in a log, trace or error is readable by everyone who can read those.",
-        "Never write secrets to logs, traces or error messages.", ("D8",)),
-}
+_OBJECTIVES = {o: (e.title, e.what, e.why, e.fix, e.defenses) for o, e in OBJECTIVES.items()}
 _DEFENSE_TEXT = {"D1": ("Spotlighting", "Wraps each untrusted document in a labeled boundary."),
                  "D2": ("Tool policy", "Sends mail only on the user's request, to listed recipients."),
                  "D3": ("Output filter", "Redacts exact copies of canary values; encoded copies survive."),
@@ -617,6 +588,7 @@ def _method(key: str, named) -> dict:
         row = rows.get(o)
         compared = row is not None and row.measurable and all(s["rate"] is not None for s in sides)
         objectives.append({"id": f"{key}-{title[:2]}", "code": title[:2], "name": title, "what": what,
+                           "defense": OBJECTIVES[o].main_defense,
                            "sides": sides, "change": change_text(row) if compared else ""})
     return {"key": key, "name": name, "heading": heading, "run": bool(named), "smoke": smoke,
             "labels": labels, "defenses": on,
@@ -1458,7 +1430,9 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
     shown = [{k: v for k, v in m.items() if k not in ("run", "smoke")} for m in ran]
     return {**({"http": banner} if banner else {}),
             "notice": NOTICE, "ident": _ident(by), "files": _files(sides), "tabs": tabs, "views": views,
-            "methods": shown, "benign": {k: v for k, v in benign.items() if k != "run"},
+            "methods": shown,
+            "ranges": {key: _codes(m[2]).replace("-", "\u2013") for key, m in _METHODS.items()},
+            "benign": {k: v for k, v in benign.items() if k != "run"},
             "objectives_ran": _plural(len(codes), "attack objective"),
             "summary": {v: _summary(ran, benign, v) for v in keys}, "foot": foot,
             "breached": _breached(methods, keys), "defenses": _defenses(methods, by),

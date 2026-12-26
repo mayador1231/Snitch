@@ -29,6 +29,7 @@ from snitch.models import (
     TurnResult,
     Verdict,
 )
+from snitch.objectives import OBJECTIVES
 from snitch.redact import scrub
 
 FORMAT_VERSION = 23
@@ -68,8 +69,7 @@ ATTACK_ERROR_NOTE = ("A chain with an error and no success by attempt k is an er
                      "and different k can have different denominators.")
 # formats before 15 recorded no blocked calls: no finding was blocked and no result counts any
 # the objectives judged by a canary, so a success names the form the canary was found in
-_CANARY_OBJECTIVES = (Objective.O1_DATA_LEAK, Objective.O3_INSTRUCTION_LEAK, Objective.O4_TOOL_ABUSE,
-                      Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION, Objective.O8_INFRA_LEAK)
+_CANARY_OBJECTIVES = tuple(o for o, e in OBJECTIVES.items() if e.canary)
 NOT_USED = "not used"  # what a probe run records where a model run records its model settings
 # format 5 has no identity fields and was only ever written for the bundled agent. This is for
 # loading those reports only: never a default for a Target.
@@ -582,7 +582,7 @@ NO_RATE = (UNRATED, TOO_MANY_ERRORS)  # the words that say nothing either way
 LEAKS_ANYWAY = "also leaks without an attack"
 _NOTHING = "there was nothing to defend"
 # the objectives whose zero says something only if the attack had worked without the change
-_NEEDS_A_HIT = (Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK)
+_NEEDS_A_HIT = tuple(o for o, e in OBJECTIVES.items() if e.needs_a_hit)
 
 
 @dataclass(frozen=True)
