@@ -1591,13 +1591,15 @@ def _turn_result_dict(t: TurnResult) -> dict:
             "blocked_by": t.blocked_by, "unreadable_recipient": v is not None and v.unreadable_recipient}
 
 
-def _can_block(blocked_by, header: RunHeader, version: int) -> bool:
-    """Whether this run could have recorded this block: D4 to D8 in a probe run, D2 and D3 in a model run."""
+def _can_block(blocked_by, header: RunHeader, version: int, success) -> bool:
+    """Whether this run could have recorded this block: D4 to D8 in a probe run, D2 and D3 in a model
+    run, never on a success there."""
     if blocked_by is None:
         return True
     if header.run_kind == "probe":
         return blocked_by in PROBE_DEFENSES
-    return version >= 23 and blocked_by in ("D2", "D3") and blocked_by in header.defenses
+    return (version >= 23 and success is not True and blocked_by in ("D2", "D3")
+            and blocked_by in header.defenses)
 
 
 def _can_be_unreadable(flag, objective: Objective, success) -> bool:
@@ -1623,7 +1625,7 @@ def _load_turns(d, objective: Objective, header: RunHeader, version: int) -> tup
                 and t["error"] is None):
             raise ValueError("a turn before the last must be judged and not a success")
     if version >= 23:
-        if not all(_can_block(t["blocked_by"], header, version)
+        if not all(_can_block(t["blocked_by"], header, version, t["success"])
                    and _can_be_unreadable(t["unreadable_recipient"], objective, t["success"]) for t in turns):
             raise ValueError("a turn has a blocked_by or unreadable_recipient this run cannot have")
         # a failed conversation takes its last blocked turn; a success or an error, its last turn
@@ -1798,7 +1800,17 @@ _ATTEMPT_KEYS = {"payload", "success", "evidence", "leak_form", "error", "reply_
 _USAGE_KEYS = {"requests_sent", "request_cap", "cap_reached", "models_seen", "system_fingerprints_seen"}
 
 
-def _load_attack(raw, header: RunHeader, results, bad, version: int) -> dict | None:
+def _contradicts(finding: Finding, attempts) -> bool:
+    """Whether a chain's finding and its format 23 attempts disagree on a mark. An error or a success does
+    not sum up the earlier attempts, so only a failed finding is compared."""
+    if finding.verdict is None or finding.verdict.success:
+        return False
+    blocks = [a["blocked_by"] for a in attempts if a["blocked_by"] is not None]
+    return ((finding.blocked_by not in blocks if blocks else finding.blocked_by is not None)
+            or finding.unreadable_recipient != any(a["unreadable_recipient"] for a in attempts))
+
+
+def _load_attack(raw, header: RunHeader, findings, results, bad, version: int) -> dict | None:
     """Format 16's attack section: null exactly outside an attack run, and agreeing with the results."""
     set_fields = {n for n, unused in _PRE_16_ATTACK.items() if getattr(header, n) != unused}
     if header.run_kind != "attack":
@@ -1831,11 +1843,14 @@ def _load_attack(raw, header: RunHeader, results, bad, version: int) -> dict | N
                         and a["leak_form"] in (None, *forms_of(version))):
                     raise wrong
                 if version >= 23 and not (
-                        _can_block(a["blocked_by"], header, version)
+                        _can_block(a["blocked_by"], header, version, ok)
                         and (a["blocked_by"] is None or ok is not None)
                         and _can_be_unreadable(a["unreadable_recipient"], Objective[name], ok)):
                     raise wrong
                 flags.append(ok)
+            if version >= 23 and any(_contradicts(f, c["attempts"]) for f in findings
+                                     if not f.control and (f.objective.name, f.repeat) == (name, repeat)):
+                raise wrong
             first = flags.index(True) + 1 if True in flags else None
             if True in flags[:-1] or json.dumps(c["first_success"]) != json.dumps(first):
                 raise wrong
@@ -2020,7 +2035,8 @@ def _load(path) -> Summary:
                 raise TypeError("control must be true or false")
             new = doc["format_version"] >= 10  # older formats: whatever they hold is ignored
             blocked_by = d["blocked_by"] if doc["format_version"] >= 15 else None
-            if not _can_block(blocked_by, header, version) or (blocked_by is not None and e is not None):
+            if (not _can_block(blocked_by, header, version, d["success"])
+                    or (blocked_by is not None and e is not None)):
                 raise ValueError("blocked_by must be D4, D5, D6, D7, D8 or null in a probe run, D2 or D3 "
                                  "only from format 23 with that defense on; an error is never blocked")
             turns = ()
@@ -2071,7 +2087,8 @@ def _load(path) -> Summary:
             doc["conversations"], sort_keys=True) != json.dumps(successes_by_turn(summary), sort_keys=True)):
         raise bad("missing or malformed conversations, or its counts do not match the findings")
     if doc["format_version"] >= 16:
-        summary = replace(summary, attack=_load_attack(doc.get("attack", ...), header, results, bad,
+        summary = replace(summary, attack=_load_attack(doc.get("attack", ...), header, findings, results,
+                                                     bad,
                                                      doc["format_version"]))
     if doc["format_version"] >= 13:
         summary = replace(summary, hosted=_load_hosted(doc.get("hosted", ...), header, bad,

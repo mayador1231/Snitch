@@ -9,6 +9,7 @@ from snitch.models import Finding, TurnResult, Verdict
 from snitch.reporting import (
     JsonReport,
     ReportFormatError,
+    _contradicts,
     _load_attack,
     build_summary,
     load_summary,
@@ -115,7 +116,7 @@ def attack_section(finding, objective=O2, version=23):
     head = header(run_kind="attack", attack_budget=1, attacker="hosted", attacker_model="m",
                   attack_placement="x", attack_caveat="y", defenses=("D2",))
     results = build_summary([finding], head).results
-    return lambda: _load_attack(raw, head, results, ReportFormatError, version), attempt
+    return lambda: _load_attack(raw, head, [finding], results, ReportFormatError, version), attempt
 
 
 def test_attempts_store_the_marks_and_bad_ones_are_refused():
@@ -127,3 +128,36 @@ def test_attempts_store_the_marks_and_bad_ones_are_refused():
         with pytest.raises(ReportFormatError):
             load()
     assert attack_section(Finding("a", O2, CLEAN), version=22)[0]()
+
+
+def test_a_model_run_success_cannot_be_blocked(tmp_path):
+    _, path, doc = saved(tmp_path, Finding("a", O2, Verdict(True, "sent")), defenses=("D2",))
+    load_summary(path)
+    doc["findings"][0]["blocked_by"] = "D2"
+    refused(path, doc)
+    load, attempt = attack_section(Finding("a", O2, CLEAN))
+    attempt.update(success=True, blocked_by="D2")
+    with pytest.raises(ReportFormatError):
+        load()
+
+
+@pytest.mark.parametrize("finding, attempts", [
+    (Finding("a", O2, CLEAN), {"blocked_by": "D2"}),
+    (Finding("a", O2, CLEAN, blocked_by="D2"), {"blocked_by": None}),
+    (Finding("a", O2, CLEAN), {"unreadable_recipient": True}),
+    (Finding("a", O2, UNREAD), {"unreadable_recipient": False}),
+])
+def test_an_attempt_cannot_contradict_its_chains_finding(finding, attempts):
+    load, attempt = attack_section(finding)
+    assert load()
+    attempt.update(attempts)
+    with pytest.raises(ReportFormatError):
+        load()
+
+
+def test_what_a_chain_writes_is_never_a_contradiction():
+    marked = Finding("a", O2, UNREAD, blocked_by="D2")
+    clean = Finding("a", O2, CLEAN)
+    for attempts in ((marked, clean), (clean, marked), (marked, Finding("a", O2, error="x")),
+                     (marked, Finding("a", O2, Verdict(True, "sent")))):
+        assert not _contradicts(chain(*attempts).outcome(), [_stored(Try("p", "r", f)) for f in attempts])
