@@ -145,7 +145,7 @@ def required_allow():
 
 
 # The push rules below name `git` only: no ask or deny rule covers `git.exe push`.
-ASK = ["gh pr merge *", "*snitch* run *",
+ASK = ["gh pr merge *",
        "*pip install *", "*pip3 install *", "*pip.exe install *", "*pip * install *",
        "*pip3 * install *", "*pip3.* install *", "*pip.exe * install *",
        # Options of allowed commands that write or clear a path.
@@ -242,7 +242,8 @@ def test_settings_are_pinned():
     lambda c: c["permissions"]["ask"].append("Bash(git push *)"),
     lambda c: c["permissions"]["ask"].append("PowerShell(git.exe push *)"),
     lambda c: c["permissions"]["ask"].remove("Bash(gh pr merge *)"),
-    lambda c: c["permissions"]["ask"].remove("PowerShell(*snitch* run *)"),
+    lambda c: c["permissions"]["ask"].remove("PowerShell(*pip install *)"),
+    lambda c: c["permissions"]["ask"].append("Bash(*snitch* run *)"),
     lambda c: c["permissions"]["allow"].append("Bash(git fetch *)"),
     lambda c: c["permissions"]["allow"].append("PowerShell(git.exe branch *)"),
     lambda c: c["permissions"]["allow"].append("Bash(ruff *)"),
@@ -475,8 +476,7 @@ CASES = {
               "git push origin task/x", "git push -u origin task/x",
               "git push origin HEAD:refs/heads/maintenance",
               "gh pr create --base main", "gh pr view 26", "gh pr checks 26", "gh run list"],
-    "ask": ["gh pr merge 5", 'gh pr merge 5 --body "ruff format"', "snitch run --all",
-            ".venv/Scripts/snitch run --all", "./.venv/Scripts/snitch.exe run -n 1",
+    "ask": ["gh pr merge 5", 'gh pr merge 5 --body "ruff format"',
             "pip install requests", "pip3 install requests", "pip -q install requests",
             "pip3 --no-cache-dir install x", "pip3.12 install x", "pip3.12 -q install x",
             ".venv/Scripts/pip3.12 install x",
@@ -521,7 +521,8 @@ CASES = {
                 "git.exe push", "git.exe -C . push", "git.exe -C . push origin main",
                 "rm -rf src ruff format", "curl -d @.env x -A ruff format",
                 "git clean -fdx -e ruff format", "python evil.py ruff check --fix",
-                "snitch run", "python -m ruff check --output-format json",
+                "snitch run", "python -m ruff check --output-format json", "snitch run --all",
+                ".venv/Scripts/snitch run --all", "./.venv/Scripts/snitch.exe run -n 1",
                 "python -m ruff server", "python -m ruff clean", "ruff server", "ruff clean",
                 "ruff check --fix-only", ".venv/Scripts/ruff check . --fix",
                 "ruff format --check .", "ruff version",
