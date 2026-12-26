@@ -19,7 +19,8 @@ def test_a_delta_under_ten_attempts_a_side_is_not_shown_as_a_change(total, cavea
                                                 ("plain", "", "1/1 attempt")])
 def test_a_partial_leak_is_counted_apart_on_the_card_and_the_case_row(form, flag, attempts):
     d = data_of(summary([Finding("a", O1, Verdict(True, "ev", form))], defenses=()))
-    assert obj(d, "injections", "O1")["views"]["run"]["flag"] == flag
+    face = obj(d, "injections", "O1")["views"]["run"]
+    assert face["flag"] == flag and ("partial leak" in face["why"]) is bool(flag)
     rows = next(m for m in d["methods"] if m["key"] == "injections")["table"]["rows"]
     assert next(r for r in rows if r["case"] == "a")["views"]["run"]["attempts"] == attempts
 

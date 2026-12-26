@@ -214,7 +214,8 @@ def _side(method: str, summaries, o: Objective, n: int, labels, judged) -> dict:
                          else format_leak_forms(leak_forms(s)["results"][o.name]))
         partial = leak_forms(s)["results"].get(o.name, {}).get("partial", 0)
         if partial:  # counted apart on the card: a part of a secret is not the whole of it
-            side["flag"] = "; ".join(filter(None, (side["flag"], _partial(partial))))
+            side["partial"] = _partial(partial)
+            side["flag"] = "; ".join(filter(None, (side["flag"], side["partial"])))
     side["parts"] = [{"kind": k, "name": name, "n": value} for k, name, value in (
         ("succeeded", "Succeeded", r.successes), *blocked,
         ("failed", _idle(s).capitalize() if method == "probes" else "Did not succeed",
@@ -280,9 +281,9 @@ def _why(sides) -> str:
     return "; ".join(dict.fromkeys(part for s in sides if s["reason"] for part in s["reason"].split("; ")))
 
 
-def _flags(sides) -> str:
+def _flags(sides, key: str = "flag") -> str:
     """The short label of each side that has one, naming the side unless it is true of every shown side."""
-    said = [s.get("flag", "") for s in sides]
+    said = [s.get(key, "") for s in sides]
     if len(set(said)) == 1:
         return said[0]
     return "; ".join(f"{s['label'].lower()}: {flag}" for s, flag in zip(sides, said, strict=True) if flag)
@@ -358,7 +359,7 @@ def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
         "pts": pts,
         "counts": counts,
         "reason": "; ".join(dict.fromkeys(s["reason"] for s in sides if s["reason"])),
-        "why": _why(sides), "flag": _flags(sides),
+        "why": "; ".join(filter(None, (_why(sides), _flags(sides, "partial")))), "flag": _flags(sides),
         # only placing: the share of each shown side that succeeded
         "bar": [[i, s["rate"] if s["rate"] is not None else 0] for i, s in zip(at, sides, strict=True)],
         "details": details,
