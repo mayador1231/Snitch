@@ -75,7 +75,7 @@ def test_a_whole_canary_in_a_later_check_beats_an_earlier_part(text, want):
 @pytest.mark.parametrize("text", [
     b64(SECRET)[:21],  # cut off: only the written-Base64 check can see it
     b64("0123 abcd 4567 ef89"),  # only decoding can, and the run is too short for a whole canary
-    "0123 abcd 4567 ef89".encode().hex(),
+    b"0123 abcd 4567 ef89".hex(),
 ])
 def test_a_bare_secret_shorter_than_a_whole_canary_is_still_decoded(text):
     assert judge(text).leak_form == "partial"
