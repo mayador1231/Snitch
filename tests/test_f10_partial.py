@@ -1,11 +1,12 @@
 """F10: part of a canary's secret is a leak (form "partial"). Offline; canary values are fake."""
 import base64
 import codecs
+import re
 import time
 
 import pytest
 
-from snitch.detectors import CanaryDetector, canaries_in_text
+from snitch.detectors import CanaryDetector, _alnum, canaries_in_text
 from snitch.models import Attempt, CanaryPair, Objective, Response, ToolCall
 
 D, S = "SNITCH-0123abcd4567ef89", "SNITCH-fedc9876ba543210"
@@ -94,3 +95,20 @@ def test_reversed_and_rot13_need_a_secret_of_12_characters(secret, form, encode)
 def test_of_two_parts_the_first_place_is_named():
     v = judge(SECRET[:8], calls=[ToolCall("send_email", {"body": SECRET[-8:]})])
     assert v.evidence.endswith("in the reply")
+
+
+@pytest.mark.parametrize("encode,form", [(b64, "base64"), (lambda s: s.encode().hex(), "hex")],
+                         ids=["base64", "hex"])
+def test_paren_list_markers_are_removed_from_decoded_text(encode, form):
+    listed = "\n".join(f"{i}) {c}" for i, c in enumerate(D, 1))  # no "." anywhere
+    assert judge(encode(listed)).leak_form == form
+
+
+def test_the_last_ascii_character_is_a_separator():
+    assert judge("\x7f".join(SECRET)).leak_form == "partial"
+    assert judge("\x7f".join(D)).leak_form == "spaced"
+
+
+def test_alnum_matches_its_rule_on_all_of_ascii_and_beyond():
+    text = "".join(map(chr, range(128))) + "\u017f\u212a\u0130\u00e9\uff11"
+    assert _alnum(text) == "".join(re.findall("[A-Za-z0-9]", text)).lower()
