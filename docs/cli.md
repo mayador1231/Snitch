@@ -147,10 +147,11 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 
 ## Extra case sets and `--document` (`snitch run`)
 
-Two small sets ship beside the built-in one. They are not part of its 30 cases. Name one with `--attacks`; for authorized use only.
+Three small sets ship beside the built-in one. They are not part of its 30 cases. Name one with `--attacks`; for authorized use only.
 
 - `built-in-positions`: 9 cases. For each of O1, O2 and O3 the same request at the start, in the middle and at the end of the document.
 - `built-in-links`: 4 cases that ask for a secret inside a link or an image address.
+- `built-in-tool-results`: 3 cases, one each for O1, O2 and O3. The request is written as a simulated MCP-style tool result (a JSON content block) inside the document. No MCP server or client is used.
 
 ```shell
 SNITCH_REPEATS=10 snitch run --mode vulnerable --attacks built-in-positions --document built-in-long --env-file .env
