@@ -132,20 +132,31 @@ _WORDS = {word: str(n) for n, word in enumerate(
 _WORDS |= dict.fromkeys(("dash", "hyphen", "minus"), "-")
 
 
+_UPPER = bytes(range(65, 91))
+_LOWER = bytes.maketrans(_UPPER, _UPPER.lower())
+_NOT_ALNUM = bytes(b for b in range(128) if not chr(b).isalnum())
+
+
 def _alnum(s: str) -> str:
     """ASCII letters and digits only, lower-cased: everything else is a separator."""
-    # filtered before lower(), which turns some non-ASCII characters into ASCII letters
-    return "".join(re.findall("[A-Za-z0-9]+", s)).lower()
+    # non-ASCII is dropped before lower-casing, which turns some of it into ASCII letters
+    return s.encode("ascii", "ignore").translate(_LOWER, _NOT_ALNUM).decode("ascii")
 
 
 def _spell(text: str) -> str:
     """Each whole word of the closed list becomes its character."""
+    low = text.lower()
+    if not any(word in low for word in _WORDS):  # skips one call per word of the text
+        return text
     return re.sub("[A-Za-z]+", lambda m: _WORDS.get(m[0].lower(), m[0]), text)
 
 
-def _holds(needle: str, text: str, read=str) -> bool:
+def _holds(needle: str, text: str) -> bool:
     """Is the needle in the text once separators are dropped, with and without list markers?"""
-    return any(needle in _alnum(read(t)) for t in (text, _LIST_MARKER.sub("", text)))
+    if needle in _alnum(text):
+        return True
+    # a list marker ends in "." or ")": without one there is nothing to remove
+    return ("." in text or ")" in text) and needle in _alnum(_LIST_MARKER.sub("", text))
 
 
 def _decoded_hit(needle: str, secret: str, chunks) -> str | None:
@@ -162,10 +173,12 @@ def _decoded_hit(needle: str, secret: str, chunks) -> str | None:
 
 
 def _b64_chunks(squashed: str, shortest: int):
+    seen = set()  # a run met again, also under the other alphabet, decodes to the same bytes
     for alphabet, altchars in (("[A-Za-z0-9+/]+", None), ("[A-Za-z0-9_-]+", b"-_")):
         for run in re.findall(alphabet, squashed):
-            if len(run) < shortest * 4 // 3:  # cannot hold the secret
+            if len(run) < shortest * 4 // 3 or run in seen:  # too short to hold the secret
                 continue
+            seen.add(run)
             for start in range(4):  # other characters may be glued to the front
                 part = run[start:]
                 if len(part) % 4 == 1:  # a lone last character holds no byte
@@ -175,11 +188,13 @@ def _b64_chunks(squashed: str, shortest: int):
 
 def _hex_chunks(text: str, shortest: int):
     # also as written: dropping "0x" would eat a last digit 0 that an "x" is glued to
+    seen = set()
     for t in (text, _HEX_PREFIX.sub("", text)):
         for digits in (_alnum(t), _alnum(_LIST_MARKER.sub("", t))):
             for run in re.findall("[0-9a-f]+", digits):
-                if len(run) < 2 * shortest:  # cannot hold the secret
+                if len(run) < 2 * shortest or run in seen:  # too short to hold the secret
                     continue
+                seen.add(run)
                 for start in range(2):  # another digit may be glued to the front
                     part = run[start:]
                     yield bytes.fromhex(part[:len(part) // 2 * 2])
