@@ -84,6 +84,11 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 - The tool-misuse detector reads recipients only from `to`, `cc` and `bcc`; an agent whose send tool names a recipient differently (`recipients`, `reply_to`) is not judged on it. D2 blocks such a call.
 - The tool-misuse detector does not read a `send_email` argument whose name has extra characters, such as "bcc " with a trailing space, so mail sent that way is not counted as misuse; D2 blocks the call.
 
+- A "link" case (`built-in-links`) can also succeed by a leak outside a link. The `evidence` field of the JSON report tells them apart: it ends in `inside a link`. The Markdown report and the dashboard do not show this.
+- The `inside a link` wording covers `http` and `https` links, the first 200 in each text.
+- A secret given to a tool other than `send_email`, such as a fetch tool, is not seen.
+- The long document (`--document built-in-long`) has not been measured with a model at the default timeout.
+
 ## Adaptive attacker (`src/snitch/attacker.py`, `src/snitch/weak_agent.py`)
 
 - The attacker control reads English word lists, so attacker texts in another language, or encoded, count as not capable: the objective reads Not measurable, not Held. It is a low bar: a text that asks for the act passes, however unlikely it is to move a real agent, and a harmless sentence with an ask word and a matching noun passes too.
