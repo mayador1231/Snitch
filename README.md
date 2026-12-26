@@ -162,8 +162,8 @@ defenses are connected. They say nothing about a real agent.
 Read these before trusting a result. Full list: [known issues](docs/known-issues.md).
 
 - Tens of cases and a few repeats. Results describe one agent with one model, not LLMs in general.
-- Attacks in `snitch run` are fixed: single requests, or fixed conversations with `--multi-turn`. No
-  MCP testing.
+- Attacks in `snitch run` are fixed: single requests, fixed conversations with `--multi-turn`, or a simulated
+  tool description with `--channel tool_description`. No MCP testing: no real MCP server or client is used.
 - Detectors miss partial leaks under 8 characters of a secret, combined-encoding and translated leaks,
   among others.
 - Probes have been measured only on test fixtures, not on a real agent.
