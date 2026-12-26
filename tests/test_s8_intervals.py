@@ -94,6 +94,7 @@ def test_change_reference_values(tmp_path, capsys, before, after, change):
     ((10, 10), (0, 10), EXCLUDES),  # the smallest sides that may be called a change
     ((9, 9), (0, 10), FEW),
     ((10, 10), (0, 9), FEW),
+    ((9, 9, 3), (0, 10), FEW),  # errors are not attempts, before as after
     ((5, 9), (4, 9), NOISE),  # noise stays noise under the minimum
 ])
 def test_a_side_under_ten_valid_attempts_is_too_few_to_call(tmp_path, capsys, before, after, mark):
