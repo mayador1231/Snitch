@@ -1359,14 +1359,14 @@ def _mode(s) -> str:
     if s.header.run_kind == "attack":
         return "Attacker"
     if s.header.run_kind == "probe":
-        return f"Probes ({','.join(s.header.defenses)})" if s.header.defenses else "Probes"
+        return f"Probes ({printable(','.join(s.header.defenses))})" if s.header.defenses else "Probes"
     if s.header.run_kind == "conversation":
-        return f"Multi-turn ({','.join(s.header.defenses)})" if s.header.defenses else "Multi-turn"
+        return f"Multi-turn ({printable(','.join(s.header.defenses))})" if s.header.defenses else "Multi-turn"
     if not s.header.defenses:
         return "Undefended"
     if set(s.header.defenses) == cli.ALL_DEFENSES:
         return "Defended"
-    return f"Defended ({','.join(s.header.defenses)})"
+    return f"Defended ({printable(','.join(s.header.defenses))})"
 
 
 def _described(s, at: float) -> str:

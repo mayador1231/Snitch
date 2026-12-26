@@ -156,6 +156,12 @@ def test_the_card_before_a_run_keeps_settings_on_their_lines():
     assert_one_line_each(start_screen._card(settings, None, "", FORGED, parts, 1))
 
 
+@pytest.mark.parametrize("kind", ["full", "probe", "conversation"])
+def test_the_compare_choice_keeps_report_defenses_on_their_line(kind):
+    s = build_summary([ok("a", O1, False)], header(run_kind=kind, defenses=(FORGED,)))
+    assert_one_line_each(start_screen._mode(s))
+
+
 def test_the_notes_of_the_run_screen_are_cleaned():
     board = start_screen.Board(start_screen.Io(), None, (), color=False, fancy=False, chip="", chips=[],
                                config=[], summary="", hosted=False)
