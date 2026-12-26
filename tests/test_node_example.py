@@ -1,5 +1,6 @@
 """The Node example of docs/http-agent.md, probed for real on loopback. Skipped without Node 22 or later."""
 import os
+import select
 import shutil
 import socket
 import subprocess
@@ -27,6 +28,16 @@ def _node() -> str | None:
 NODE = _node()
 
 
+def _the_401_waits_for_the_body(port):
+    """An answer sent before the body is read closes the socket on it: Windows resets and the 401 is lost."""
+    with socket.create_connection(("127.0.0.1", port), 10) as client:
+        client.sendall(b"POST /session HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n"
+                       b"Connection: close\r\n\r\n")
+        assert not select.select([client], [], [], 0.5)[0]  # no answer yet: the body is still to come
+        client.sendall(b"{}")
+        assert client.recv(100).startswith(b"HTTP/1.1 401 ")
+
+
 @pytest.mark.skipif(NODE is None, reason="needs Node 22 or later on PATH")
 @pytest.mark.parametrize("flags,breached", [((), False), (("--flawed",), True)])
 def test_the_node_example(tmp_path, monkeypatch, flags, breached):
@@ -45,6 +56,7 @@ def test_the_node_example(tmp_path, monkeypatch, flags, breached):
                 break
             except OSError:
                 time.sleep(0.1)
+        _the_401_waits_for_the_body(port)
         probe = ["probe", "--agent-url", f"http://127.0.0.1:{port}", "--env-file", str(env), "--out",
                  "reports"]
         assert cli.main(probe) == 0

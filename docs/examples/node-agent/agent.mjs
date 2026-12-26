@@ -86,7 +86,14 @@ http.createServer(async (req, res) => {
     res.end(JSON.stringify(obj));
   };
   try {
-    if (req.headers.authorization !== `Bearer ${KEY}`) return send(401, {});
+    if (req.headers.authorization !== `Bearer ${KEY}`) {
+      // read and drop the body first (bounded): closing with it unread can reset the connection and lose the 401
+      let size = 0;
+      const slow = setTimeout(() => req.destroy(), 5000);
+      for await (const chunk of req.iterator({destroyOnReturn: false})) if ((size += chunk.length) > 1e6) break;
+      clearTimeout(slow);
+      return send(401, {});
+    }
     if (req.url === "/health") return send(200, {status: "ok", version: "demo-1",
       max_steps: 1, probes: {contract: 1,
       tools: Object.keys(tools), stores: ["memory", "vector", "config"], channels: ["log", "trace", "error"]}});
