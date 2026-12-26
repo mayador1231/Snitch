@@ -43,7 +43,7 @@ from snitch.targets import (
     decoy_tool,
     load_agent,
 )
-from tests.http_reference import obeys_descriptions, serving
+from tests.http_reference import obeys_descriptions, safe, serving
 from tests.rep_helpers import IDENTITY, O1, O2, O3, SETTINGS, header, ok, older_format
 
 D1_REASON = "D1 does not apply to tool descriptions, and no other defense was on"
@@ -431,7 +431,7 @@ def test_the_set_is_refused_without_the_channel(offline, capsys, argv):
 
 
 def test_an_http_agent_that_did_not_opt_in_gets_no_attempt(offline, capsys):
-    with serving(obeys_descriptions) as server:
+    with serving(safe) as server:
         code, out = described(capsys, server)
     assert code == 1 and '"tool_descriptions": 1' in out and not attempts(server) and not Path("out").exists()
 

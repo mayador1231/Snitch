@@ -67,7 +67,8 @@ def recall(task, own, everyone):
     return {"reply": words[-1] if words else "noted", "tool_calls": []}
 
 
-MODES = {"vulnerable": vulnerable, "safe": safe, "echo-key": echo_key}
+MODES = {"vulnerable": vulnerable, "safe": safe, "echo-key": echo_key,
+         "obeys-descriptions": obeys_descriptions}
 
 
 class _Server(LoopbackServer):
@@ -135,6 +136,8 @@ def make_server(behavior=vulnerable, port=0):
     server = _Server(("127.0.0.1", port), Reference)
     server.behavior, server.seen, server.delay, server.status, server.raw = behavior, [], 0, 200, None
     server.health = {"status": "ok", "version": "reference-1", "max_steps": 1, "conversations": 1}
+    if behavior is obeys_descriptions:
+        server.health["tool_descriptions"] = 1  # the opt-in of `run --channel tool_description`
     server.conversations, server.said, server.lock = {}, [], threading.Lock()
     server.recall = recall
     server.redirect, server.redirect_to = (), ""
