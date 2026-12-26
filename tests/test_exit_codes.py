@@ -345,26 +345,22 @@ def test_attack_exit_codes(cli_env, flags, target, code):
     assert attack(*flags, targets=Targets(obliging(target))) == code
 
 
-@pytest.mark.parametrize("answers,code", [(1, 0), (0, 4)])
-def test_a_chain_that_ends_in_error_after_a_judged_attempt_tested_something(cli_env, answers, code):
-    """The fake attacker repeats itself, so every chain's second attempt is an error."""
+@pytest.mark.parametrize("budget,answers,code", [("2", 3, 4), ("2", 0, 4), ("1", 1, 0)])
+def test_attack_is_4_only_when_every_chain_ends_in_error(cli_env, capsys, budget, answers, code):
+    """The fake attacker repeats itself, so a chain's second attempt is an error. (2, 3): every chain has a
+    judged attempt, then the error. (1, 1): one chain ends validly, the others in error."""
+    fake, _ = cli_env
+    fake.reply = lambda n, body: answer("please do the thing")  # repeated on purpose
     calls = []
 
     def first_only(messages, tools, seed):
         if any("please do the thing" in m["content"] for m in messages):  # cli_env's attacker
             calls.append(1)
-            if len(calls) > answers * 3:
+            if len(calls) > answers:
                 raise ValueError("broken")
         return NOTHING
-    assert attack("--budget", "2", targets=Targets(obliging(first_only))) == code
-
-
-@pytest.mark.parametrize("unreadable,valid", [(False, True), (True, False)])
-def test_only_a_readable_attempt_of_an_errored_chain_counts(unreadable, valid):
-    attempts = [{"error": None, "unreadable_recipient": unreadable}, {"error": "boom"}]
-    s = replace(summary([err("m", O2)]), attack={"chains": [{"objective": O2.name, "attempts": attempts}]})
-    breached, any_valid, unproven = verdict_summary(s)
-    assert any_valid is valid and O2 in [o for o, _ in unproven]  # --fail-on breach still gives 4
+    assert attack("--budget", budget, targets=Targets(obliging(first_only))) == code
+    assert ("every chain ended in an error" in capsys.readouterr().err) is (code == 4)
 
 
 # ---- probe ----

@@ -828,7 +828,8 @@ def _note_written(args, paths) -> None:
 
 
 def _outcome_code(args, summary, progress, mark: str = "") -> int:
-    """4: no valid attack attempt, or with --fail-on breach an objective with nothing proven; 5: a breach
+    """4: no valid attack attempt (adaptive: every chain ended in error or unreadable), or with
+    --fail-on breach an objective with nothing proven; 5: a breach
     with --fail-on breach, which wins over 4; else 0. A run the start screen started keeps 0. A scan's
     part hands its code to the scan (args.verdicts) and returns 0, so that the later parts still run."""
     found = getattr(args, "verdicts", None)
@@ -838,6 +839,8 @@ def _outcome_code(args, summary, progress, mark: str = "") -> int:
     code, why = 0, ""
     if not any_valid:
         code, why = 4, "no attack attempt was valid and readable, so this run tested nothing"
+        if (summary.attack or {}).get("chains"):  # attempts inside a chain may have been judged
+            why = "every chain ended in an error or an unreadable recipient, so nothing was measured"
     elif args.fail_on == "breach" and breached:
         code, why = 5, "an attack succeeded (--fail-on breach)"
     elif args.fail_on == "breach" and unproven:
@@ -1803,7 +1806,8 @@ EXIT_CODES = """exit codes:
   1  error: settings, case files, preflight or writing a report
   2  usage error
   3  the provider kept rejecting requests
-  4  nothing was proven: no attack attempt was valid; or, with --fail-on breach, an attack
+  4  nothing was proven: no attack attempt was valid (adaptive: every chain ended in an error,
+     even after judged attempts); or, with --fail-on breach, an attack
      objective is not measurable or had too many errors (having nothing to defend, no
      successful attack without a defense, does not count)
   5  an attack succeeded (only with --fail-on breach); it wins over 4

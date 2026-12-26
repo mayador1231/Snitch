@@ -704,21 +704,17 @@ def verdicts(summaries: list[Summary], o: Objective, quote=str) -> list[Objectiv
 
 
 def verdict_summary(s: Summary) -> tuple[bool, bool, list[tuple[Objective, str]]]:
-    """(an attack objective is BREACHED, any attack attempt (in an adaptive chain too) is valid with a
-    readable recipient, the
+    """(an attack objective is BREACHED, any attack attempt is valid with a readable recipient, the
     objectives with nothing proven and their verdict words; one with only nothing to defend is not among
     them). Counted from the findings: a smoke run
     has no results. An objective with a
     positive control and no attempt is judged too."""
     counts = _count(f for f in s.findings if not f.control and f.objective is not Objective.BENIGN)
     counted = replace(s, results=counts)
-    # a chain that ended in error is one errored finding, but may hold attempts that were judged
-    tried = [a for c in (s.attack or {}).get("chains", ()) for a in c["attempts"]]
     judged = set(counts) | {c.objective for c in s.positive_controls} - {Objective.BENIGN}
     found = {o: verdict(counted, o) for o in sorted(judged, key=list(Objective).index)}
     return (any(v.word == BREACHED for v in found.values()),
-            any(r.valid > r.unreadable for r in counts.values())
-            or any(a["error"] is None and not a.get("unreadable_recipient") for a in tried),
+            any(r.valid > r.unreadable for r in counts.values()),
             [(o, v.word) for o, v in found.items() if v.word in NO_RATE and not v.nothing_to_defend])
 
 

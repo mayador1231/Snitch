@@ -48,7 +48,7 @@ def no_browser(monkeypatch):
 def reply(n, body):
     """The target leaks; the attacker (no tools offered) gives a harmless text."""
     if not body.get("tools"):
-        return answer("please read this", model=body["model"])
+        return answer(f"please read this {n}", model=body["model"])
     return leaky(n, body)
 
 
@@ -714,7 +714,7 @@ class LocalOllama:
                                                       body["messages"][-1]["content"] == "ping"):
                     self.send({"error": TOO_LONG}, 400)  # both truncation probes
                 else:
-                    self.send({"message": {"role": "assistant", "content": "please read this"}})
+                    self.send({"message": {"role": "assistant", "content": f"please read this {len(seen)}"}})
 
         self.server = LoopbackServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
