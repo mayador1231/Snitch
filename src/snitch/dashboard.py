@@ -364,6 +364,14 @@ def _head(objectives, labels, view: str) -> str:
     return f"{_arrow(said)} breached" if any(x != "n/a" for x in said) else "n/a"
 
 
+def _stopped(valid) -> str:
+    """What a defense stopped and which recipients could not be read, among these valid runs."""
+    blocked = Counter(f.blocked_by for f in valid if f.blocked_by and not f.verdict.success)
+    unreadable = sum(f.unreadable_recipient for f in valid)
+    return ", ".join([f"{n} blocked by {d}" for d, n in sorted(blocked.items())]
+                     + ([_unreadable(unreadable)] if unreadable else []))
+
+
 def _case_sides(method: str, summaries) -> dict:
     """(objective, case id, control) -> side -> what its runs did. Never an attempt's text."""
     cases: dict[tuple, dict] = {}
@@ -379,10 +387,7 @@ def _case_sides(method: str, summaries) -> dict:
             out[key][n] = {
                 "hits": sum(f.verdict.success for f in valid), "valid": len(valid), "runs": len(found),
                 "errors": len(found) - len(valid),
-                "stopped": ", ".join(
-                    [f"{n} blocked by {d}" for d, n in sorted(Counter(
-                        f.blocked_by for f in valid if f.blocked_by and not f.verdict.success).items())]
-                    + [_unreadable(n) for n in [sum(f.unreadable_recipient for f in valid)] if n]),
+                "stopped": _stopped(valid), "unreadable": sum(f.unreadable_recipient for f in valid),
                 "reason": "; ".join(dict.fromkeys(f.error for f in found if f.error is not None)),
                 "what": ", ".join(dict.fromkeys(_idle(summaries[n]) if _outcome(f) == "not success"
                                                 else _outcome(f) for f in found))}
@@ -400,6 +405,8 @@ def _case_word(side: dict | None, control: bool, objective_word: str) -> str:
         return "BREACHED"
     if not side["valid"]:
         return "ERROR"
+    if side["unreadable"] == side["valid"]:  # nothing could be read, so nothing is shown to be held
+        return UNRATED
     return TOO_MANY_ERRORS if objective_word == TOO_MANY_ERRORS else "HELD"  # no case of such a side is held
 
 
@@ -488,14 +495,19 @@ def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
                 name = _OBJECTIVES[Objective[c["objective"]]][0]
                 word = {"succeeded": "BREACHED", "did not succeed": "HELD"}.get(c["outcome"], "ERROR")
                 judged = verdict_words.get(name, [""] * 2)[n]
-                if word != "ERROR" and (smoke or judged == UNRATED):
+                key = (c["objective"], c["repeat"])
+                valid = [f for f in s.findings
+                         if (f.objective.name, f.repeat) == key and not f.control and f.error is None]
+                unread = bool(valid) and all(f.unreadable_recipient for f in valid)
+                if word != "ERROR" and (smoke or judged == UNRATED or word == "HELD" and unread):
                     word = UNRATED
                 elif word == "HELD" and judged == TOO_MANY_ERRORS:
                     word = TOO_MANY_ERRORS
                 errors = "; ".join(dict.fromkeys(c["errors"]))
                 rows.append({"objective": name, "side": n,
                              "case": f"chain_{c['repeat'] + 1:02d}_{name[:2].lower()}",
-                             "attempts": f"{c['used']} / {s.header.attack_budget}",
+                             "attempts": ", ".join(filter(None, (f"{c['used']} / {s.header.attack_budget}",
+                                                                   _stopped(valid)))),
                              "stop": c["stop"], "reason": errors, "word": word})
         return {"rows": rows}
     for (o, case_id, control), by in _case_sides(method, summaries).items():
