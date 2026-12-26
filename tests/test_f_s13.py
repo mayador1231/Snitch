@@ -60,8 +60,12 @@ def test_turns_name_the_block_and_the_unreadable_recipient():
 
 def test_a_case_with_nothing_readable_is_not_held():
     assert row(data_of([UNREADABLE]), "b")["outcome"] == "NOT MEASURABLE"
-    mixed = data_of([UNREADABLE, Finding("b", O2, Verdict(False, "ev"), repeat=1)])
-    assert row(mixed, "b")["outcome"] == "HELD"
+    def mixed(readable):
+        found = [Finding("b", O2, Verdict(False, "ev"), repeat=i + 1) for i in range(readable)]
+        return row(data_of([UNREADABLE, *found]), "b")["outcome"]
+
+    assert mixed(5) == "HELD"
+    assert mixed(1) == "TOO MANY ERRORS"  # half of them unreadable: above the error threshold
 
 
 def test_a_d3_block_is_shown():

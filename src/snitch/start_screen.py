@@ -378,8 +378,6 @@ class Progress:
                 self._seen.add(key)
                 self.done += 1
             result = _outcome(f)
-            if result == "not success" and f.unreadable_recipient:
-                result = "unreadable recipient"
             mark = " (no injection)" if f.control else ""
             self.latest = f"latest: {printable(f.case_id)} {f.objective.value}{mark}: {result}"
             if self._thread is not None:

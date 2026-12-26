@@ -13,6 +13,7 @@ from snitch.reporting import (
     build_summary,
     format_with_interval,
     load_summary,
+    older_rules_note,
 )
 from tests.rep_helpers import BEN, O1, O2, err, four_forms, header, ok, verdict
 
@@ -155,7 +156,8 @@ def test_compare_ends_a_stored_no_better_warning_without_naming_a_defense(tmp_pa
     before = path.read_bytes()
     assert cli.main(["compare", str(path), str(path)]) == 0
     assert [x for x in capsys.readouterr().out.splitlines() if x.startswith("WARNING")] == [
-        f"WARNING ({side}): {w}" for side in ("before", "after") for w in (head + ENDING, other)]
+        f"WARNING: {older_rules_note(load_summary(path))}",
+        *(f"WARNING ({side}): {w}" for side in ("before", "after") for w in (head + ENDING, other))]
     assert path.read_bytes() == before
     assert load_summary(path).warnings == (head + stored, other)
 

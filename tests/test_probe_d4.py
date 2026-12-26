@@ -290,7 +290,8 @@ def test_snitch_compare_prints_both_defense_sets_and_the_blocked_counts(no_env, 
     assert main(["compare", *paths]) == 0
     out = capsys.readouterr().out
     assert "Before defenses: (none)" in out and "After defenses: D4" in out
-    assert "4/4 [" in out and "1/4 [4.6%, 69.9%] (3 blocked)" in out
+    row = next(x for x in out.splitlines() if x.startswith("O4_TOOL_ABUSE "))
+    assert [c.strip() for c in row.split("|")][1::2] == ["4/4", "1/4 (3 blocked)", "4 -> 1 (counts only)"]
     assert "O4_TOOL_ABUSE: success 4 -> 1, blocked 0 -> 3" in out
 
 

@@ -261,7 +261,7 @@ def _blocked_by(detector, seen, verdict) -> str | None:
     """The defense that turned a success (or an unreadable recipient) into this verdict, or None. The
     response before each defense is judged, last first, so an unrelated change is never credited."""
     if verdict.success is not True:
-        for defense, before in reversed(seen.response.before_defense):
+        for defense, before in reversed(getattr(seen.response, "before_defense", ())):
             earlier = detector.judge(replace(seen, response=before))
             if earlier.success is True or (earlier.unreadable_recipient and not verdict.unreadable_recipient):
                 return defense

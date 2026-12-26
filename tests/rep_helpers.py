@@ -41,10 +41,14 @@ def older_format(doc, version):
     for section in ("results", "no_injection"):
         for counts in doc[section].values():
             counts.pop("unreadable", None)
+            if doc["header"]["run_kind"] != "probe" and "blocked" in counts:
+                counts["blocked"] = 0
     for finding in doc["findings"]:
         for entry in (finding, *finding.get("turns", ())):
             entry.pop("unreadable_recipient", None)
         finding.pop("control_id", None)
+        if finding.get("blocked_by") in ("D2", "D3"):  # format 23; only a probe run named a block before
+            finding["blocked_by"] = None
         for turn in finding.get("turns", ()):
             turn.pop("blocked_by", None)
     if version < 21:
