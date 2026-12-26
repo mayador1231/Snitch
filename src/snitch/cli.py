@@ -120,6 +120,11 @@ class CliError(Exception):
         self.lines = lines
 
 
+def error_text(e) -> str:
+    """An error as it is shown: only a CliError's own lines break; quoted text cannot add one."""
+    return "\n".join(printable(x) for x in getattr(e, "lines", (e,)))
+
+
 # ---- env file ----
 def read_env_file(path) -> dict[str, str]:
     try:
@@ -903,7 +908,7 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
             print(f"error: Arm {name}: {type(e).__name__}: {printable(e)}", file=sys.stderr)
             code = max(code, 1)
     if first.unsupported:
-        print(f"error: {first.unsupported}", file=sys.stderr)
+        print(f"error: {error_text(first.unsupported)}", file=sys.stderr)
     if halted:
         halted[0].others = halted[1:]
         raise halted[0]
@@ -1595,8 +1600,7 @@ def _scan_parts(args, settings, agent, attacks, benign, base_document, parts, ca
                         ProbeError)
             # the menu shows only the type: an unexpected error's text may hold a setting's value
             why = e if isinstance(e, expected) else type(e).__name__ + ("" if ui else f": {e}")
-            said = "\n".join(printable(x) for x in getattr(why, "lines", (why,)))  # only our own breaks
-            print(f"error: {said}", file=sys.stderr)
+            print(f"error: {error_text(why)}", file=sys.stderr)
             code = 1
         finally:
             found = []
@@ -1979,7 +1983,7 @@ def _command(argv, fetch, make_target, sleep, progress) -> int:
         return _run(args, defenses, fetch, make_target, sleep, progress)
     except (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError,
             ProbeError, ConversationsUnsupported) as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(f"error: {error_text(e)}", file=sys.stderr)
         if (isinstance(e, MissingSetting) and progress is None  # the menu passes one
                 and e.name not in os.environ  # blank there, it would still win over the file
                 and args.env_file is None and Path(".env").is_file()):

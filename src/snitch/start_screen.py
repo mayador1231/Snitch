@@ -747,7 +747,7 @@ def summary_text(label: str, s, written) -> str:
         if state != PASSED:
             what = f"NOT MEASURABLE: {printable(reason)}" if state == NOT_MEASURABLE else state
             lines.append(f"  Positive control {o.value}: {what}")
-    lines += [f"WARNING: {w}" for w in s.warnings]
+    lines += [f"WARNING: {printable(w)}" for w in s.warnings]
     lines += [f"  Report: {p.resolve()}" for p in written if p.suffix == ".json"]
     return "\n".join(lines)
 
@@ -758,7 +758,8 @@ def probe_text(s, written) -> str:
     http = http_probe_lines(s)  # empty for an agent file
     lines = ["Probe run finished: " + ("Snitch asked no model; your agent server may have." if http else
                                        "no model, no hosted call."),
-             f"Agent: {s.header.agent_id}   Defenses: {', '.join(s.header.defenses) or 'none'}", *http]
+             f"Agent: {printable(s.header.agent_id)}   "
+             f"Defenses: {printable(', '.join(s.header.defenses)) or 'none'}", *map(printable, http)]
     idle = "not observed" if http else "did not work"
     for o, r in s.results.items():
         lines.append(f"{o.value}: success {r.successes}, blocked {r.blocked}, {idle} "
@@ -1274,7 +1275,7 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
     rights = "runs with your rights and can read the key" if has_key else "runs with your rights"
 
     def row(name, value):
-        return f"  {name:<11}{value}"
+        return f"  {name:<11}{printable(value)}"  # a setting or a path: one row each
     if http:
         target = [row("Agent", f"HTTP agent at {http} (gets the attacks, fake canaries and notes)")]
     else:
@@ -1385,7 +1386,7 @@ def _why_not_pair(before, after) -> str | None:
     try:
         compare_summaries(before, after)
     except IncomparableRunsError as e:
-        return str(e)
+        return cli.error_text(e)
     return None
 
 
@@ -2060,7 +2061,7 @@ class _Screen:
         if _is_local(settings.api_base_url):
             where = f"{host} (this machine, which may pass it on)"
             terms = "the terms of any provider it passes it to"
-        self._say(f"Hosted: {settings.model} at {host}\n"
+        self._say(f"Hosted: {printable(settings.model)} at {host}\n"
                   f"Sent to {where}: the attack texts, documents, fake canaries, the agent's instructions,\n"
                   f"private notes and tool definitions{auth}.\n"
                   f"You are responsible for {terms}.", (settings.api_key,))
@@ -2111,7 +2112,8 @@ class _Screen:
         if kind == "local":
             name, tools = rest
             if not tools:
-                self._say(f"{name} does not report tool support, so it cannot be chosen.", plan.keys)
+                self._say(f"{printable(name)} does not report tool support, so it cannot be chosen.",
+                          plan.keys)
                 return
             self.session.provider, self.session.model, self.session.hosted_file = "ollama", name, None
         elif kind == "hosted":
@@ -2124,7 +2126,7 @@ class _Screen:
                 path = str(Path(typed).resolve())
                 settings = _hosted_settings(path)
             except (cli.CliError, ConfigError, OSError, ValueError) as e:  # never a value from the file
-                self._say(str(e), plan.keys)
+                self._say(cli.error_text(e), plan.keys)
                 return
             self._choose_hosted(path, settings)
 
@@ -2166,7 +2168,7 @@ class _Screen:
         try:
             url = parse_agent_url(typed)
         except ConfigError as e:
-            self._say(str(e), plan.keys)
+            self._say(cli.error_text(e), plan.keys)
             return
         if any(key in typed for key in plan.keys):
             self._say("Not chosen: the URL contains a key.")
@@ -2240,12 +2242,12 @@ class _Screen:
                     workers = cli.scan_workers(None, plan.merged, settings)
                     attacker = cli.scan_attacker(plan.merged, settings, workers)
                 except (cli.CliError, ConfigError) as e:
-                    self._say(f"Not started: {e}", plan.keys)
+                    self._say(f"Not started: {cli.error_text(e)}", plan.keys)
                     return
             try:
                 cases, more, attacks, folder = _menu_cases(settings.cases_dir)  # as of this card
             except (cli.CliError, CaseFileError, OSError) as e:
-                self._say(f"Not started: {str(e).rstrip('.')}.", plan.keys)
+                self._say(f"Not started: {cli.error_text(e).rstrip('.')}.", plan.keys)
                 return
             what = ["run", "--mode", "vulnerable", "--smoke"] if smoke else ["scan", kind, "--when", when]
             argv = [*what,
@@ -2280,7 +2282,7 @@ class _Screen:
                 try:
                     away = cli.attacker_away(attacker, self.fetch)
                 except cli.CliError as e:
-                    self._say(f"Not started: {e}", plan.keys)
+                    self._say(f"Not started: {cli.error_text(e)}", plan.keys)
                     return
             benign = load_benign_tasks(cli.shipped_folder("benign"))
             talks, conversations = None, []
@@ -2300,7 +2302,7 @@ class _Screen:
                         try:
                             attack_workers({"SNITCH_ATTACK_WORKERS": workers})
                         except ConfigError as e:
-                            self._say(f"Not started: {e}", plan.keys)
+                            self._say(f"Not started: {cli.error_text(e)}", plan.keys)
                             return
             probes = cli._load_probes(None) if attacker else []
             steps = None if settings.agent_url else agent_max_steps(settings.agent_file)
@@ -2520,7 +2522,8 @@ class _Screen:
         try:
             compare_summaries(before[1], after[1])
         except IncomparableRunsError as e:
-            self._say(f"No comparison: {str(e).rstrip('.')}. Showing each report on its own.", keys)
+            why = cli.error_text(e).rstrip(".")
+            self._say(f"No comparison: {why}. Showing each report on its own.", keys)
             for path, _ in (before, after):
                 self._command("view", [path], keys)
             return

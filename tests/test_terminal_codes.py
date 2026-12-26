@@ -1,15 +1,18 @@
 """No text from a file, report, agent or server reaches the terminal as raw control codes (F21)."""
 import io
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from snitch import start_screen
+from snitch import cli, reporting, start_screen
 from snitch.cli import main
+from snitch.config import Settings
 from snitch.models import Objective
 from snitch.redact import Redacted, excepthook
-from snitch.reporting import ConsoleProgress, printable
+from snitch.reporting import ConsoleProgress, build_summary, printable
+from tests.rep_helpers import O1, header, ok
 
 # OSC title, screen clear, C1 CSI and OSC, bidi override and isolate, line overwrite, backspace, DEL
 HOSTILE = "a\x1b]0;pwn\x07\x1b[2Jb\x9b2J\x9d0;x\x9c\u202ec\u2066d\re\x08f\x7fg\u2028h\x00"
@@ -95,3 +98,66 @@ def test_a_stored_name_cannot_add_a_console_line():
                               error="boom", verdict=None, blocked_by=None)
     ConsoleProgress(stream=out).on_finding(finding)
     assert out.getvalue().count("\n") == 1
+
+
+FORGED = "x\n\x1b[32mWARNING: forged"
+
+
+def assert_one_line_each(text: str) -> None:
+    """The hostile value stayed inside its own line and brought no colour."""
+    assert "forged" in text
+    assert "\x1b" not in text
+    assert not [x for x in text.split("\n") if x.lstrip().startswith(("WARNING: forged", "[32m"))], text
+
+
+def test_an_error_message_cannot_forge_a_line(capsys):
+    assert main(["compare", FORGED, "missing.json"]) == 1
+    seen = capsys.readouterr().err
+    assert seen.count("\n") == 1
+    assert_one_line_each(seen)
+
+
+def test_the_lines_of_our_own_multi_line_errors_stay():
+    assert cli.error_text(cli.CliError("first:", "  second\nforged")) == "first:\n  second forged"
+    assert cli.error_text(ValueError(FORGED)) == "x  [32mWARNING: forged"
+
+
+def test_compare_keeps_a_reports_defenses_and_warnings_on_their_lines(monkeypatch, capsys):
+    plain = build_summary([ok("a", O1, False)], header())
+    before = replace(plain, header=header(defenses=(FORGED,)))
+    real = cli.compare_summaries
+    monkeypatch.setattr(cli, "_load_report", lambda which, path: before if which == "before" else plain)
+    monkeypatch.setattr(cli, "compare_summaries",
+                        lambda a, b: replace(real(a, b), after_warnings=(FORGED,)))
+    assert cli._compare(SimpleNamespace(before="a", after="b")) == 0
+    assert_one_line_each(capsys.readouterr().out)
+
+
+def test_a_stored_attack_caveat_cannot_forge_a_line(monkeypatch):
+    monkeypatch.setattr(reporting, "_attack_rates", lambda s, show: [])
+    monkeypatch.setattr(reporting, "_attacker_rate", lambda s: [])
+    s = SimpleNamespace(header=header(attacker_model="m", attack_budget=1, attack_caveat=FORGED),
+                        attack={"chains": []})
+    assert_one_line_each("\n".join(reporting._attack_console(s)))
+
+
+def test_the_result_cards_keep_report_text_on_its_lines(tmp_path):
+    summary = build_summary([ok("a", O1, False)], header())
+    summary = replace(summary, warnings=(FORGED,))
+    assert_one_line_each(start_screen.summary_text("Run", summary, []))
+    probe = replace(summary, header=header(run_kind="probe", agent_id=FORGED), warnings=())
+    assert_one_line_each(start_screen.probe_text(probe, tmp_path / "r.json"))
+
+
+def test_the_card_before_a_run_keeps_settings_on_their_lines():
+    settings = Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_AGENT_FILE": "a.py"})
+    settings = replace(settings, model=FORGED, agent_file="dir/" + FORGED)
+    parts = [cli.Part("smoke", (frozenset(),), [], 3, 0)]
+    assert_one_line_each(start_screen._card(settings, None, "", FORGED, parts, 1))
+
+
+def test_the_notes_of_the_run_screen_are_cleaned():
+    board = start_screen.Board(start_screen.Io(), None, (), color=False, fancy=False, chip="", chips=[],
+                               config=[], summary="", hosted=False)
+    board.note(FORGED)
+    assert_one_line_each("\n".join(board.notes))
