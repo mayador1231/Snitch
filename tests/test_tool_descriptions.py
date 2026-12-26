@@ -595,3 +595,40 @@ def test_the_dashboard_does_not_mix_the_two_channels():
                 dashboard._check(reports, dashboard.split(reports))
         else:
             dashboard._check(reports, dashboard.split(reports))
+
+
+def test_a_channel_run_is_never_called_single_shot():
+    for channel, noted in ((TOOL_DESCRIPTION, True), (DOCUMENT, False)):
+        data = dashboard.build_data([("a.json", summary([ok("a1")], channel=channel)),
+                                     ("b.json", summary([ok("a1", success=False)], ["D2"], channel=channel))])
+        way = "Simulated tool description"
+        assert [m.get("way") for m in data["methods"]] == [way if noted else None]
+        written = json.dumps([data["breached"], data["report"], data["side_reports"]])
+        assert ("Single-shot" in written) is not noted
+        assert (way in written) is noted
+
+
+def test_one_rejected_try_among_other_failures_is_not_wired(offline, capsys):
+    errors = [HostedRequestError("slow down", status=429), RuntimeError("boom"), RuntimeError("boom")]
+
+    class Failing:
+        def without_defenses(self):
+            return self
+
+        def run(self, *args):
+            raise errors.pop(0)
+
+    with opted_in() as server:
+        code = cli.main(["run", "--mode", "vulnerable", "--out", "out", "--agent-url", server.url,
+                         "--channel", TOOL_DESCRIPTION], make_target=lambda *a, **kw: Failing())
+    out, err = capsys.readouterr()
+    assert code == 4 and cli.NOT_WIRED in out + err and not errors
+
+
+def test_the_dashboard_leaves_probe_reports_aside_when_comparing_channels():
+    probe = summary([ok("a1")], channel=DOCUMENT)
+    probe = replace(probe, header=replace(probe.header, run_kind="probe"))
+    reports = [("a.json", summary([ok("a1")])), ("p.json", probe)]
+    by = dashboard.split(reports)
+    assert by["probes"]
+    dashboard._check(reports, by)

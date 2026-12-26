@@ -69,6 +69,7 @@ _KIND = {"injections": "Single-shot", "adaptive": "Adaptive", "multi-turn": "Mul
 _LONG = {"injections": "Injections (Single-shot)", "adaptive": "Adaptive attacker",
          "multi-turn": "Multi-turn conversation", "probes": "Probes"}
 NOT_RUN_MULTI = "Multi-turn: not run."
+CHANNEL_WAY = "Simulated tool description"  # said wherever a document run says "Single-shot"
 _SUBTITLE = {"D1": "Context and input isolation", "D2": "Constrained tool use", "D3": "Output leak filtering",
              "D4": "Argument checks", "D5": "Store entry checks", "D6": "Per-user store boundary",
              "D7": "Call and length limits", "D8": "Secret masking"}
@@ -640,7 +641,9 @@ def _method(key: str, named) -> dict:
         objectives.append({"id": f"{key}-{title[:2]}", "code": title[:2], "name": title, "what": what,
                            "defense": OBJECTIVES[o].main_defense,
                            "sides": sides, "change": change_text(row) if compared else ""})
-    return {"key": key, "name": name, "heading": heading, "run": bool(named), "smoke": smoke,
+    way = ({"way": CHANNEL_WAY} if key != "probes" and summaries
+           and summaries[0].header.channel == TOOL_DESCRIPTION else {})
+    return {**way, "key": key, "name": name, "heading": heading, "run": bool(named), "smoke": smoke,
             "labels": labels, "defenses": on,
             "note": NO_AFTER if len(named) == 1 else "",
             # a defense was tested only if the after run had it on and the before run did not
@@ -828,7 +831,8 @@ def _breached(methods, views) -> list[dict]:
                 if two and len(m["labels"]) == 1:  # the column is headed "Before", which this is not
                     words = [f"{words[0]} (one run)", "-"][:2 if v == "compare" else 1]
                 cells[v] = words if any(w.startswith("BREACHED") for w in words) else None
-            out.append({"id": o["id"], "finding": o["code"], "method": _LONG[m["key"]], "name": o["name"],
+            out.append({"id": o["id"], "finding": o["code"], "method": m.get("way", _LONG[m["key"]]),
+                        "name": o["name"],
                         "cells": cells})
     return out
 
@@ -991,12 +995,16 @@ def _outcome_line(m: dict, o: dict, tested: str) -> str:
         noun = f" {unit}{plural}" if not said else ""
         rate = "" if m["key"] == "probes" else f" ({s['percent']})"
         said.append(f"{s['successes']} of {s['valid']}{noun}{when}{rate}{_errors(s['errors'])}")
-    line = f"{_KIND[m['key']]}: {_arrow(said)}"
+    line = f"{_kind(m)}: {_arrow(said)}"
     if len(o["sides"]) == 1 and not m.get("side"):
         line += f"; {NO_AFTER}"
     elif tested not in ("none", ""):
         line += f", with {tested} on after"
     return line
+
+
+def _kind(m: dict) -> str:
+    return m.get("way", _KIND[m["key"]])
 
 
 def _by_code(methods) -> dict[str, list[tuple]]:
@@ -1015,15 +1023,15 @@ def _findings_report(methods) -> list[dict]:
         if not any(s["word"] == "BREACHED" for _, o in mine for s in o["sides"]):
             continue
         name = mine[0][1]["name"]
-        flags = [(_KIND[m["key"]], said) for m, o in mine if (said := _flags(o["sides"]))]
+        flags = [(_kind(m), said) for m, o in mine if (said := _flags(o["sides"]))]
         objective = next(x for x, text in _OBJECTIVES.items() if text[0] == name)
         got, parts = [], []
         for m, o in mine:
             runs = [run for run, s in zip(_runs(m), o["sides"], strict=True) if s["word"] == "BREACHED"]
             if runs:
-                got.append(f"in the {' and the '.join(runs)} ({_KIND[m['key']]})")
+                got.append(f"in the {' and the '.join(runs)} ({_kind(m)})")
             tested = "" if m.get("side") else _tested(m, o, objective)
-            parts.append({"id": o["id"], "method": _KIND[m["key"]],
+            parts.append({"id": o["id"], "method": _kind(m),
                           "status": _status(o["sides"]), "change": o["change"],
                           "tested": tested, "line": _outcome_line(m, o, tested)})
         out.append({"id": code, "name": _cap(name), "parts": parts,
@@ -1043,7 +1051,7 @@ def _status_lines(methods) -> list[str]:
     """Every objective that was tried, with its status per method."""
     out = []
     for mine in _by_code(methods).values():
-        said = (f"{_status(o['sides'])} ({_KIND[m['key']]})" for m, o in mine)
+        said = (f"{_status(o['sides'])} ({_kind(m)})" for m, o in mine)
         out.append(f"{_cap(mine[0][1]['name'])}: {' | '.join(said)}")
     return out
 
