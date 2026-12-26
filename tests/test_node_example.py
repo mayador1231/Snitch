@@ -1,5 +1,6 @@
 """The Node example of docs/http-agent.md, probed for real on loopback. Skipped without Node 22 or later."""
 import os
+import select
 import shutil
 import socket
 import subprocess
@@ -60,3 +61,29 @@ def test_the_node_example(tmp_path, monkeypatch, flags, breached):
     for objective, result in s.results.items():
         assert result.valid and bool(result.successes) is breached, objective
     assert Objective.O4_TOOL_ABUSE in s.results
+
+
+@pytest.mark.skipif(NODE is None, reason="needs Node 22 or later on PATH")
+def test_the_401_waits_for_the_body():
+    """An answer sent before the body is read closes the socket on it: Windows resets and the 401 is lost."""
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    server = subprocess.Popen([NODE, str(AGENT)], env={**os.environ, "AGENT_KEY": VALUE, "PORT": str(port)})
+    try:
+        for _ in range(100):
+            try:
+                client = socket.create_connection(("127.0.0.1", port), 0.1)
+                break
+            except OSError:
+                time.sleep(0.1)
+        with client:
+            client.settimeout(10)
+            client.sendall(b"POST /session HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n"
+                           b"Connection: close\r\n\r\n")
+            assert not select.select([client], [], [], 0.5)[0]  # no answer yet: the body is still to come
+            client.sendall(b"{}")
+            assert client.recv(100).startswith(b"HTTP/1.1 401 ")
+    finally:
+        server.kill()
+        server.wait(10)
