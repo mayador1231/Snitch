@@ -595,6 +595,8 @@ def _reserve_report_paths(out: Path) -> tuple[Path, Path]:
         for n in itertools.count(1):
             stem = f"snitch-{stamp}" + (f"-{n}" if n > 1 else "")
             js, md = out / f"{stem}.json", out / f"{stem}.md"
+            if (out / f"{stem}{PARTIAL_SUFFIX}").exists():  # an earlier run's, kept: not to append to
+                continue
             try:
                 open_private(js, "x").close()
             except FileExistsError:
@@ -941,6 +943,8 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
                 e = outcomes.get(n)  # the arms have ended: what each finished is said or saved now
                 if e is None:
                     pair.announce(f"[{names[n]}] ", progress)
+                elif isinstance(e, ProviderRejecting):
+                    _provider_rejecting(e, pair)
                 elif isinstance(e, RunStopped):
                     _save_incomplete(pair, e.summary)
             pair.settle()

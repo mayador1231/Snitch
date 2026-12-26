@@ -115,3 +115,13 @@ def test_a_report_without_the_fields_reads_not_recorded(tmp_path):
     compare_summaries(old, old)
     with pytest.raises(IncomparableRunsError, match="snitch_fingerprint"):
         compare_summaries(old, new)
+
+
+def test_the_scheme_is_part_of_the_address():
+    assert endpoint_fingerprint("http://localhost/a") != endpoint_fingerprint("https://localhost/a")
+
+
+def test_an_unknown_snitch_source_is_refused():
+    s = build_summary([ok("a", O1, False)], header(snitch_fingerprint="unknown"))
+    with pytest.raises(IncomparableRunsError, match="the Snitch source"):
+        compare_summaries(s, s)

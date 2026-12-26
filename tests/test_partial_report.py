@@ -14,7 +14,9 @@ import pytest
 
 from snitch import cli, reporting
 from snitch.probes import ProbeTarget
-from snitch.reporting import load_summary
+from snitch.reporting import build_summary, load_summary
+from snitch.stop import ProviderRejecting
+from tests.rep_helpers import O1, header, ok
 from tests.test_arms import leaky, setup
 from tests.test_attacker import attack, cli_env  # noqa: F401
 from tests.test_cli import (  # noqa: F401 (clean_env is an autouse fixture)
@@ -200,3 +202,41 @@ def test_compare_and_view_refuse_a_partial_file(tmp_path, capsys, monkeypatch):
         assert cli.main(argv) == 1
         assert "partial file of a run that did not finish" in capsys.readouterr().err
     assert cli.main(["view", str(js), "--no-open", "--out", "v.html"]) == 0
+
+
+def test_a_key_in_the_header_is_not_in_the_partial_file(tmp_path):
+    planted = "sk-" + secrets.token_hex(16)
+    hub = reporting.ReportHub([reporting.PartialReport(tmp_path / "p.partial.jsonl")])
+    hub.start(header(agent_id=f"agent {planted}"))
+    text = (tmp_path / "p.partial.jsonl").read_text(encoding="utf-8")
+    assert "agent " in text and planted not in text
+
+
+def test_a_stem_with_a_partial_file_is_not_used_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.time, "strftime", lambda *a: "20260101-000000")
+    kept = tmp_path / "snitch-20260101-000000.partial.jsonl"
+    kept.write_text("kept", encoding="utf-8")
+    js, md = cli._reserve_report_paths(tmp_path)
+    assert (js.name, md.name) == ("snitch-20260101-000000-2.json", "snitch-20260101-000000-2.md")
+    assert kept.read_text(encoding="utf-8") == "kept"
+
+
+def test_ctrl_c_with_arms_keeps_the_reason_of_a_rejected_arm(monkeypatch, fake, key, tmp_path, capsys):
+    setup(monkeypatch, fake, key, tmp_path)
+
+    def rejected(*a, **kw):
+        raise ProviderRejecting(build_summary([ok("a", O1, False)], header()), 3)
+
+    def pressed(ended, controls, outer=None):
+        for e in ended:
+            assert e.wait(5)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli, "run_engine", rejected)
+    monkeypatch.setattr(cli, "_wait_arms", pressed)
+    assert cli.main(["run", "--arms", "none", "D1", "--out", "o"], sleep=lambda s: None) == 130
+    assert "the provider kept rejecting requests" in capsys.readouterr().err
+    reports = files("o", "*-incomplete.md")
+    assert len(reports) == 2
+    for path in reports:
+        text = path.read_text(encoding="utf-8")
+        assert "rejecting requests" in text and "stopped by hand" not in text
