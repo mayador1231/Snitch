@@ -39,6 +39,7 @@ from snitch.config import (
     attacker_provider,
     attacker_settings,
     cause_of,
+    endpoint_fingerprint,
     endpoint_host,
     is_local_url,
     parse_agent_url,
@@ -1037,7 +1038,8 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
                                   attacker_config.max_retries, sleep,
                                   endpoint_host(attacker_config.ollama_url), attacker_config.temperature,
                                   attacker_config.max_tokens, thinking=attacker_config.thinking,
-                                  name="ollama", model_version=version)
+                                  name="ollama", model_version=version,
+                                  endpoint_fingerprint=endpoint_fingerprint(attacker_config.ollama_url))
         # a hosted target's request cap still ends the chains
         capped, usage = lambda: client is not None and client.cap_reached, lambda: None
     else:
@@ -1051,7 +1053,8 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
                                   attacker_client.waited_ms, attacker_client.paced_ms,
                                   attacker_config.thinking,
                                   model_version=_attacker_version(*seen, "; fingerprint "),
-                                  api_extra=attacker_config.api_extra)
+                                  api_extra=attacker_config.api_extra,
+                                  endpoint_fingerprint=endpoint_fingerprint(attacker_config.api_base_url))
         capped, usage = lambda: attacker_client.cap_reached, attacker_client.usage
     adaptive = AdaptiveRun(attacker, args.budget, settings.seed, run_loop, capped, usage,
                            **({} if progress is None else {"stepped": progress.advance}))
@@ -1106,7 +1109,8 @@ def _http_probe_target(args, defenses) -> tuple[HttpProbeTarget, Settings]:
     target = HttpProbeTarget(agent, health, defenses)
     check_key_required(agent, timeout, bool(target.tools))
     # only these sizes reach the header
-    return target, Settings("not used", 0.0, 0, 1, args.repeats or 1, settings.timeout_s, 0, "not used")
+    return target, Settings("not used", 0.0, 0, 1, args.repeats or 1, settings.timeout_s, 0, "not used",
+                            agent_url=settings.agent_url)
 
 
 def _run_probes(args, defenses, progress=None) -> int:

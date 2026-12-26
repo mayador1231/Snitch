@@ -14,7 +14,15 @@ from pathlib import Path
 import snitch
 from snitch import weak_agent
 from snitch.attacks import PLACEMENTS
-from snitch.config import MAX_ANSWER_TOKENS, MAX_REQUEST_CAP, MAX_RPM, PROVIDERS, endpoint_host, is_local_url
+from snitch.config import (
+    MAX_ANSWER_TOKENS,
+    MAX_REQUEST_CAP,
+    MAX_RPM,
+    PROVIDERS,
+    endpoint_fingerprint,
+    endpoint_host,
+    is_local_url,
+)
 from snitch.models import (
     BATCHED_REPEATS,
     LEAK_FORMS,
@@ -326,6 +334,23 @@ class ReportFormatError(ValueError):
     pass
 
 
+def source_fingerprint(root: Path) -> str:
+    """SHA-256 over the package's code and the bundled agent's prompts, by sorted path, with CRLF read
+    as LF. Case files are left to case_fingerprint; "unknown" if a file cannot be read."""
+    try:
+        files = {p.relative_to(root).as_posix(): p
+                 for p in (*root.rglob("*.py"), *root.glob("target_app/**/*.md"))}
+        lines = [f"{name} {hashlib.sha256(files[name].read_bytes().replace(b'\r\n', b'\n')).hexdigest()}"
+                 for name in sorted(files)]
+    except OSError:
+        return "unknown"
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest() if lines else "unknown"
+
+
+# once, at import: a long menu session records the code it loaded
+SNITCH_FINGERPRINT = source_fingerprint(Path(snitch.__file__).parent)
+
+
 @dataclass(frozen=True)
 class RunHeader:
     snitch_version: str
@@ -368,6 +393,9 @@ class RunHeader:
     request_mode: str = SEPARATE_REQUESTS  # or SHARED_FIRST_CALLS, BATCHED_REPEATS: a hosted `run`
     api_extra: str = ""  # SNITCH_API_EXTRA as canonical JSON; written only when set
     attacker_api_extra: str = ""  # SNITCH_ATTACKER_API_EXTRA, the same
+    endpoint_fingerprint: str = NOT_USED  # endpoint_host alone does not tell two paths apart
+    snitch_fingerprint: str = "not recorded"  # the code that ran: source_fingerprint
+    attacker_endpoint_fingerprint: str = NOT_USED
 
 
 @dataclass(frozen=True)
@@ -487,10 +515,12 @@ def build_header(settings, attacks, benign_tasks, base_document, model_version, 
     ran = [c for c in conversations if c.objective is not Objective.BENIGN] if conversations else attacks
     benign = [c for c in conversations if c.objective is Objective.BENIGN] if conversations else benign_tasks
     url = settings.ollama_url if settings.provider == "ollama" else settings.api_base_url
+    address = endpoint_fingerprint(settings.agent_url if adapter_kind == "http" else url)
     provider, host, model = settings.provider, endpoint_host(url), settings.model
     if adapter_kind == "http":  # the agent has its own model; agent_id is its host and port
         provider = host = model = NOT_USED
     return RunHeader(
+        endpoint_fingerprint=address, snitch_fingerprint=SNITCH_FINGERPRINT,
         provider=provider, endpoint_host=host,
         system_fingerprint=system_fingerprint,
         snitch_version=snitch.__version__, run_kind=run_kind, adapter_kind=adapter_kind, agent_id=agent_id,
@@ -555,6 +585,8 @@ def build_probe_header(settings, probes, surface_version, defenses=(), *, adapte
     """The header of a probe run: no model, so every model setting reads "not used"."""
     return RunHeader(
         provider=NOT_USED, endpoint_host=NOT_USED, system_fingerprint=NOT_USED,
+        endpoint_fingerprint=endpoint_fingerprint(settings.agent_url) if settings.agent_url else NOT_USED,
+        snitch_fingerprint=SNITCH_FINGERPRINT,
         snitch_version=snitch.__version__, run_kind="probe", adapter_kind=adapter_kind, agent_id=agent_id,
         agent_fingerprint=agent_fingerprint, agent_fingerprint_method=agent_fingerprint_method,
         agent_max_steps=agent_max_steps, model=NOT_USED, model_version=NOT_USED, ollama_version=NOT_USED,
@@ -1602,8 +1634,8 @@ def _header_names(h: RunHeader) -> list[str]:
     return [f.name for f in fields(h) if (h.run_kind == "attack" or f.name != "attacker_max_tokens")
             and (f.name != "attacker_thinking" or h.attacker_thinking != "default")
             and (f.name not in ("api_extra", "attacker_api_extra") or getattr(h, f.name))
-            and (f.name != "attacker_model_version" or h.run_kind == "attack"
-                 or h.attacker_model_version != NOT_USED)]
+            and (f.name not in ("attacker_model_version", "attacker_endpoint_fingerprint")
+                 or h.run_kind == "attack" or getattr(h, f.name) != NOT_USED)]
 
 
 def _header_dict(h: RunHeader) -> dict:
@@ -1951,6 +1983,11 @@ def _load(path) -> Summary:
     hd = {"attacker_max_tokens": 0, "attacker_thinking": "default", **hd}  # absent: nothing extra was sent
     hd.setdefault("attacker_model_version", "not recorded" if hd.get("run_kind") == "attack" else NOT_USED)
     hd = {"api_extra": "", "attacker_api_extra": "", **hd}  # absent: nothing was added or removed
+    offline = hd.get("run_kind") == "probe" and hd.get("adapter_kind") != "http"  # asked no address
+    hd.setdefault("endpoint_fingerprint", NOT_USED if offline else "not recorded")
+    hd.setdefault("attacker_endpoint_fingerprint",
+                  "not recorded" if hd.get("run_kind") == "attack" else NOT_USED)
+    hd.setdefault("snitch_fingerprint", "not recorded")
     probing = hd.get("run_kind") == "probe"  # only a probe run may record "not used" for these
     kw = {}
     for f in fields(RunHeader):
@@ -1989,7 +2026,8 @@ def _load(path) -> Summary:
         if not ok_:
             raise bad(f"header field '{f.name}' has the wrong type: {v!r}")
         if f.name in (*_FORMAT_5_IDENTITY, *_FINGERPRINT_FIELDS, *_PRE_13_PROVIDER,
-                      "attacker_model_version") and not v.strip():
+                      "attacker_model_version", "endpoint_fingerprint", "snitch_fingerprint",
+                      "attacker_endpoint_fingerprint") and not v.strip():
             raise bad(f"header field '{f.name}' is blank")
         unused = probing or hd.get("adapter_kind") == "http"
         if f.name == "provider" and v not in (*PROVIDERS, *((NOT_USED,) if unused else ())):
@@ -2153,7 +2191,7 @@ def _with_timing(summary: Summary, stored, bad) -> Summary:
 
 # ---- comparison ----
 def _short(name, v):
-    return v[:12] if name in ("case_fingerprint", "agent_fingerprint") else v
+    return v[:12] if name.endswith("_fingerprint") and name != "system_fingerprint" else v
 
 
 _COMPARED = ("run_kind", "adapter_kind", "agent_id", *_FINGERPRINT_FIELDS, "agent_max_steps", "model",
@@ -2164,7 +2202,8 @@ _COMPARED = ("run_kind", "adapter_kind", "agent_id", *_FINGERPRINT_FIELDS, "agen
              "attacker_endpoint_host", "attacker_temperature", "attacker_max_tokens", "attacker_thinking",
              "attacker_model_version",
              "attack_budget",
-             "attack_placement", "attack_caveat", "request_mode", "api_extra", "attacker_api_extra")
+             "attack_placement", "attack_caveat", "request_mode", "api_extra", "attacker_api_extra",
+             "endpoint_fingerprint", "snitch_fingerprint", "attacker_endpoint_fingerprint")
 
 
 # "unknown" in one of these means comparability cannot be confirmed
@@ -2173,7 +2212,10 @@ _VERSIONS = (("model_version", "the model version"),
              ("agent_max_steps", "the agent step limit"),
              ("agent_fingerprint", "the agent fingerprint"),
              ("system_fingerprint", "the system fingerprint"),
-             ("attacker_model_version", "the attacker model version"))
+             ("attacker_model_version", "the attacker model version"),
+             ("endpoint_fingerprint", "the model or agent address (endpoint_fingerprint)"),
+             ("snitch_fingerprint", "the Snitch source (snitch_fingerprint)"),
+             ("attacker_endpoint_fingerprint", "the attacker address (attacker_endpoint_fingerprint)"))
 
 _CAPPED = "reached its request cap, so it is not a complete run"
 

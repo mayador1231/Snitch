@@ -1,4 +1,5 @@
 """Validated, immutable settings built once from a mapping of env vars."""
+import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -78,6 +79,18 @@ def endpoint_host(url: str) -> str:
         return "unknown"
     host = f"[{host}]" if ":" in host else host
     return host if port in (None, {"http": 80, "https": 443}.get(parts.scheme)) else f"{host}:{port}"
+
+
+def endpoint_fingerprint(url: str) -> str:
+    """SHA-256 of the scheme, host[:port] and path, so that two endpoints on one host differ. User info,
+    query and fragment are never hashed; "unknown" for a URL that cannot be told safely.
+    shortcut: unsalted, so a guessed path can be confirmed offline; a salt would stop comparing machines."""
+    host = endpoint_host(url)
+    if host == "unknown":
+        return host
+    parts = urlsplit(url)
+    text = "\n".join(("snitch endpoint", parts.scheme, host, parts.path.rstrip("/")))
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _base_url(url: str) -> str:

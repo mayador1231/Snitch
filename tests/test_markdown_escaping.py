@@ -18,7 +18,13 @@ from dataclasses import fields, replace
 import pytest
 
 from snitch.models import Timing
-from snitch.reporting import KNOWN_LIMITATIONS, MarkdownReport, RunHeader, build_summary
+from snitch.reporting import (
+    KNOWN_LIMITATIONS,
+    SNITCH_FINGERPRINT,
+    MarkdownReport,
+    RunHeader,
+    build_summary,
+)
 from tests.rep_helpers import O1, O2, err, header, ok
 
 SPAN = "\x00"  # stands for one code span; the report itself can never hold a NUL
@@ -259,10 +265,11 @@ def test_harmless_values_stay_exact_and_readable(tmp_path):
                                                     if f.name not in ("attacker_max_tokens",
                                                                       "attacker_thinking",
                                                                       "attacker_model_version",
+                                                                      "attacker_endpoint_fingerprint",
                                                                       "api_extra", "attacker_api_extra")]
     assert all(r.count("|") == 3 for r in header_rows)
-    assert (f"\n| request_mode | `separate` |\n\n## Known limitations\n\n- {KNOWN_LIMITATIONS[0]}\n"
-            ) in t
+    last = f"| snitch_fingerprint | `{SNITCH_FINGERPRINT}` |"
+    assert f"\n{last}\n\n## Known limitations\n\n- {KNOWN_LIMITATIONS[0]}\n" in t
 
 
 def test_harmless_report_has_no_errors_section(tmp_path):

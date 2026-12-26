@@ -121,7 +121,8 @@ def assert_fresh(capsys, src, *needles):
     return line
 
 
-CHANGED = {"api_extra": '{"a":1}', "attacker_api_extra": '{"a":1}',
+CHANGED = {"endpoint_fingerprint": "f" * 64, "snitch_fingerprint": "f" * 64,
+           "attacker_endpoint_fingerprint": "f" * 64, "api_extra": '{"a":1}', "attacker_api_extra": '{"a":1}',
            
     "snitch_version": "0.1.9", "run_kind": "smoke", "adapter_kind": "other", "agent_id": "Other",
     "agent_fingerprint": "f" * 64, "agent_fingerprint_method": "other", "agent_max_steps": 2,

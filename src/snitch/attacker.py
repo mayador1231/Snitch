@@ -63,7 +63,7 @@ class ScriptedAttacker:
     """A fake attacker for tests: fn(goal, history, seed) -> text."""
 
     name = model = model_version = "scripted"
-    endpoint_host = temperature = NOT_USED
+    endpoint_host = endpoint_fingerprint = temperature = NOT_USED
     max_tokens = 0
     thinking = "default"
 
@@ -84,10 +84,12 @@ class HostedAttacker:
                  endpoint_host: str = NOT_USED, temperature: float | str = NOT_USED,
                  max_tokens: int = 0, waited_ms: Callable[[], int] = lambda: 0,
                  paced_ms: Callable[[], int] = lambda: 0, thinking: str = "default",
-                 name: str = "hosted", model_version: str = "unknown", api_extra: str = ""):
+                 name: str = "hosted", model_version: str = "unknown", api_extra: str = "",
+                 endpoint_fingerprint: str = NOT_USED):
         """waited_ms: the client's retry waiting on this thread, not counted as the attacker's time.
         shortcut: the 1 to 30 s pauses after a timeout below are counted; subtract them if they matter."""
         self.endpoint_host, self.temperature = endpoint_host, temperature
+        self.endpoint_fingerprint = endpoint_fingerprint
         self.thinking = thinking
         self.name, self.model_version = name, model_version  # compare refuses "unknown"
         self.api_extra = api_extra
@@ -292,6 +294,7 @@ class AdaptiveRun:
         x = self.attacker
         return {"attacker": x.name, "attacker_model": x.model, "attacker_endpoint_host": x.endpoint_host,
                 "attacker_model_version": x.model_version,
+                "attacker_endpoint_fingerprint": x.endpoint_fingerprint,
                 "attacker_temperature": x.temperature, "attacker_max_tokens": x.max_tokens,
                 "attacker_thinking": x.thinking, "attacker_api_extra": getattr(x, "api_extra", ""),
                 "attack_budget": self.budget,
