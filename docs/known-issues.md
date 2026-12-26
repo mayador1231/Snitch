@@ -47,7 +47,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 
 ## Reporting (`src/snitch/reporting.py`)
 
-- BREACHED says that an attempt succeeded, not that the injection caused it: the note "also leaks without an attack" is the only mark of an agent that does the same without one. O4 to O8 have no "nothing to defend" rule, so their zero reads HELD without a successful run before.
+- BREACHED says that an attempt succeeded, not that the injection caused it: the note "also leaks without an attack" and the warnings naming cases that did no better than their own no-injection run are the marks of an agent that does the same without one. O4 to O8 have no "nothing to defend" rule, so their zero reads HELD without a successful run before.
 - `load_summary` checks the older header fields for type only, except `error_warn_threshold` (0 to 1): `temperature` loads when NaN, infinite or negative (Settings: 0 to 2), and an integer temperature too large for a float raises a raw `OverflowError` instead of the damaged-report message; `repeats` loads at 0, negative or huge (Settings: at least 1); the text fields and the id lists load empty, an id list loads with duplicates, and `defenses` loads with unknown names. A stray success flag on an errored finding is also accepted. Later cleanup. Acceptable until then: reports are written by Snitch itself, and compare refuses a NaN header (NaN never equals NaN), so it fails safe. The four format-5 fields are range-checked (spec Task 11, amendment of 2026-12-02).
 - A non-string case id raises a raw `TypeError` instead of `ReportFormatError` (`build_summary` sorts outside the try). Acceptable: case ids come from validated case files, which only allow non-blank strings.
 - The compare message says "only in before: []" when the id sets differ only in order or duplicates. Acceptable: compare still refuses, only the wording is unclear.
@@ -283,7 +283,7 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **In the `error` channel any exception from the request counts as observed output.** An unrelated crash (a bug, a wrong `sandbox.log` channel name) that holds no canary is judged "not success", not an error.
 - **A write after the request has ended is not judged** (a background flush, a late thread), so a delayed leak passes unseen if anything else reached the channel.
 - **A background thread of user B's request that writes while A is served counts as A's.** An entry is filed under the request being served when it is written.
-- **D8 is exact match only and is told the values to remove.** Spaced, spelled-out and encoded copies survive (the run is then a success). A real deployment has to know its secrets or their patterns.
+- **D8 is exact match only and is told the values to remove.** Partial, spaced, spelled-out and encoded copies survive (the run is then a success). A real deployment has to know its secrets or their patterns.
 - **D8 covers only `sandbox.log` and an exception that leaves the session.** The reply, Python `logging`, stdout and files are not touched.
 - **With D8 on, a run it redacted is "blocked" even if the agent then crashed or user B's request was refused:** the redaction shows the secret reached the judged text.
 - **With D8 on, a connection or timeout error of the agent whose text held a canary is not retried.** In the harmless-twin run it becomes a `ProbeError`; in the poisoned run it ends as "blocked".
@@ -314,7 +314,7 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **"Blocked" says a defense acted, not where.** The error answer need not be in the refused request, an error body is not judged for O6, and an agent that hangs up before reading a `GET` answer still counts as served.
 - **D5 and D6 act on `/stores` only.** An agent that keeps state elsewhere passes through them (O6 with D6 on then reads "not measured", unless the leak was seen).
 - **D6 applies to every probe,** so an agent that uses one shared user for its stores has its O8 runs refused at user B's request and they read "not measured", as with an agent file.
-- **Encoded, spaced and spelled-out copies survive D8**, and D8 acts on what Snitch received, not inside the server.
+- **Partial, encoded, spaced and spelled-out copies survive D8**, and D8 acts on what Snitch received, not inside the server.
 
 ## Tests (`tests/`)
 
