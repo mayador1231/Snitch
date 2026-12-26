@@ -90,7 +90,7 @@ def test_an_unmeasurable_objective_fails_only_with_the_flag(capsys, smoke):
     assert all(f"{o} NOT MEASURABLE" in err for o in ("O1_DATA_LEAK", "O2_TOOL_MISUSE",
                                                         "O3_INSTRUCTION_LEAK"))
     assert snitch("run", "--mode", "vulnerable", *smoke, targets=refuses()) == 0
-    assert "exit " not in capsys.readouterr().err
+    assert "exit " not in capsys.readouterr().err  # the attacks ran and were read: only unproven
 
 
 ZERO = [ok("m", O2, False)] * 4
@@ -285,13 +285,12 @@ def scanned(when, targets, *more):
     return local_scan("injection", "--when", when, *more, targets=targets)
 
 
-@pytest.mark.parametrize("flags,code", [((), 0), (FAIL, 4)])
-def test_a_scan_with_every_injection_erroring_runs_its_later_parts(monkeypatch, tmp_path, capsys, flags,
-                                                                   code):
+@pytest.mark.parametrize("flags", [(), FAIL])
+def test_a_scan_with_every_injection_erroring_runs_its_later_parts(monkeypatch, tmp_path, capsys, flags):
     local(monkeypatch, talking_file(tmp_path))
-    assert scanned("before", Targets(broken), *flags) == code
+    assert scanned("before", Targets(broken), *flags) == 4
     out, err = capsys.readouterr()
-    assert "Part 2 of 2" in out and ("exit 4" in err) == (code == 4)
+    assert "Part 2 of 2" in out and "exit 4" in err
 
 
 def test_a_scan_breach_fails_only_with_the_flag_and_runs_every_part(monkeypatch, tmp_path, capsys):
@@ -326,8 +325,10 @@ def test_a_scan_combines_its_parts_and_its_failures(monkeypatch, tmp_path, failu
     assert scanned("after", Targets(chat())) == code
 
 
-def test_a_run_started_by_the_menu_keeps_0():
-    args = cli._parse_args(["run", "--mode", "vulnerable", "--fail-on", "breach"])[0]
+@pytest.mark.parametrize("command", [("run", "--mode", "vulnerable", "--fail-on", "breach"),
+                                     ("attack", "--attacker", "ollama", "--mode", "vulnerable"), ("probe",)])
+def test_a_run_started_by_the_menu_keeps_0(command):
+    args = cli._parse_args(list(command))[0]
     assert cli._outcome_code(args, None, progress=object()) == 0
 
 
@@ -338,7 +339,7 @@ def echo(messages, tools, seed):
 
 @pytest.mark.parametrize("flags,target,code", [
     (FAIL, echo, 5), ((), echo, 0), (FAIL, lambda m, t, s: NOTHING, 4), ((), lambda m, t, s: NOTHING, 0),
-    ((), broken, 0), (FAIL, broken, 4)])
+    ((), broken, 4), (FAIL, broken, 4)])
 def test_attack_exit_codes(cli_env, flags, target, code):
     flags = (*flags, "--budget", "1")  # the fake attacker repeats itself: a second attempt is an error
     assert attack(*flags, targets=Targets(obliging(target))) == code
@@ -356,13 +357,13 @@ def test_probe_exit_codes(flags, agent, code):
     assert probed(agent, *flags) == code
 
 
-@pytest.mark.parametrize("flags,code", [((), 0), (FAIL, 4)])
-def test_a_probe_run_that_measured_nothing(monkeypatch, capsys, flags, code):
+@pytest.mark.parametrize("flags", [(), FAIL])
+def test_a_probe_run_that_measured_nothing(monkeypatch, capsys, flags):
     def fail(self, *a, **k):
         raise ValueError("broken")
     monkeypatch.setattr(ProbeTarget, "run_probe", fail)
-    assert probed("probe_v3_safe_agent.py", *flags) == code
-    assert ("exit 4" in capsys.readouterr().err) == (code == 4)
+    assert probed("probe_v3_safe_agent.py", *flags) == 4
+    assert "exit 4" in capsys.readouterr().err
 
 
 # ---- --yes ----

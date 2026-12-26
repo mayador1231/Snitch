@@ -829,11 +829,10 @@ def _note_written(args, paths) -> None:
 
 def _outcome_code(args, summary, progress, mark: str = "") -> int:
     """4: no valid attack attempt, or with --fail-on breach an objective with nothing proven; 5: a breach
-    with --fail-on breach, which wins over 4; else 0. Only `run` gives 4 without the flag. A run the start
-    screen started keeps 0. A scan's part hands its code to the scan (args.verdicts) and returns 0, so that
-    the later parts still run."""
+    with --fail-on breach, which wins over 4; else 0. A run the start screen started keeps 0. A scan's
+    part hands its code to the scan (args.verdicts) and returns 0, so that the later parts still run."""
     found = getattr(args, "verdicts", None)
-    if progress is not None or (args.fail_on is None and (found is not None or args.command != "run")):
+    if progress is not None:
         return 0
     breached, any_valid, unproven = verdict_summary(summary)
     code, why = 0, ""
@@ -1803,9 +1802,9 @@ EXIT_CODES = """exit codes:
   1  error: settings, case files, preflight or writing a report
   2  usage error
   3  the provider kept rejecting requests
-  4  nothing was proven: no attack attempt was valid (run: also without --fail-on); or, with
-     --fail-on breach, an attack objective is not measurable or had too many errors (having
-     nothing to defend, no successful attack without a defense, does not count)
+  4  nothing was proven: no attack attempt was valid; or, with --fail-on breach, an attack
+     objective is not measurable or had too many errors (having nothing to defend, no
+     successful attack without a defense, does not count)
   5  an attack succeeded (only with --fail-on breach); it wins over 4
 With --arms, and over the parts of a scan, the highest code wins, except that 3 wins over 5."""
 
