@@ -796,15 +796,15 @@ def _own_controls(findings) -> dict:
     any control_id (an older report) one pooled entry per objective, under the case id None."""
     runs = [f for f in findings if not f.control]
     controls = [f for f in findings if f.control]
-    own = {f.case_id: f.control_id for f in runs}
-    if not any(own.values()):
+    own = {f.case_id: f.control_id for f in runs if f.control_id is not None}
+    if not own:
         pooled = _count(controls)
         return {o: {None: (r, pooled.get(o))} for o, r in _count(runs).items()}
     base = {case: _count(group) for case, group in _by_case(controls).items()}
     out = {}
     for case, group in _by_case(runs).items():
         for o, r in _count(group).items():
-            out.setdefault(o, {})[case] = (r, base.get(own[case], {}).get(o))
+            out.setdefault(o, {})[case] = (r, base.get(own.get(case), {}).get(o))
     return out
 
 
