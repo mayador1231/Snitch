@@ -441,3 +441,32 @@ def test_an_oversize_ollama_answer_is_a_one_line_error(tmp_path, monkeypatch, ca
     out, err = capsys.readouterr()
     assert code == 1 and seen == ["/api/tags"] and not (tmp_path / "reports").exists()
     assert out == "" and len(err.splitlines()) == 1 and "Cannot use Ollama at" in err and "over 10 MiB" in err
+
+
+UNRECORDABLE = ["ab\ud800", "ab\x1b[2J", "a\nb", "a" * 201]
+UNRECORDABLE_IDS = ["surrogate", "escape", "newline", "long"]
+
+
+def tags_with(digest):
+    return {"models": [{"name": MODEL + ":latest", "digest": digest, "capabilities": ["tools"]}]}
+
+
+@pytest.mark.parametrize("digest", UNRECORDABLE, ids=UNRECORDABLE_IDS)
+def test_a_digest_that_cannot_be_recorded_stops_preflight(digest):
+    with pytest.raises(cli.CliError, match="unusable digest") as e:
+        cli.ollama_attacker_preflight(ATTACKER, chat_server(tags=tags_with(digest)))
+    assert digest not in str(e.value)
+    with pytest.raises(cli.CliError, match="unusable digest"):
+        cli._ollama_entry(S, lambda *a: json.dumps(tags_with(digest)))
+
+
+@pytest.mark.parametrize("digest", ["sha256:" + "a" * 64, "a" * 200], ids=["sha256", "200"])
+def test_an_ordinary_digest_is_accepted(digest):
+    assert cli._ollama_entry(S, lambda *a: json.dumps(tags_with(digest)))[1] == digest
+
+
+@pytest.mark.parametrize("version,recorded", [
+    *((v, "unknown") for v in UNRECORDABLE), ("0.40.19-\xe9", "0.40.19-\xe9"), (" 0.40.19\n", "0.40.19"),
+], ids=[*UNRECORDABLE_IDS, "accented", "padded"])
+def test_only_a_recordable_version_is_recorded(version, recorded):
+    assert cli._ollama_version("http://x", lambda *a: json.dumps({"version": version})) == recorded

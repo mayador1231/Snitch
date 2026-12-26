@@ -1,6 +1,9 @@
 """Dashboard wording: small samples, partial leaks and errors that did not happen. Fake findings only."""
+import time
+
 import pytest
 
+from snitch import dashboard
 from snitch.models import Finding, Verdict
 from tests.rep_helpers import O1, O2, err
 from tests.test_compare_output import many
@@ -41,3 +44,11 @@ def test_the_injections_card_names_unreadable_recipients_of_both_sides():
     assert views["before"]["why"] == "1 unreadable"
     before, after = views["compare"]["why"].split("; ")
     assert before == "before: 1 unreadable" and after.startswith("after: 1 of 10 ") and "unreadable" in after
+
+
+def test_a_long_run_of_digits_is_searched_quickly():
+    start = time.perf_counter()
+    assert not dashboard._UNREAD.search("1" * 60_000)
+    assert time.perf_counter() - start < 5
+    assert dashboard._UNREAD.search("12 unreadable") and dashboard._UNREAD.search("HELD, 12 unreadable")
+    assert not dashboard._UNREAD.search("12 unreadable files")

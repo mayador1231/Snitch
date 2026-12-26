@@ -333,3 +333,40 @@ def test_sets_yaml_refuses_merge_keys_before_loading(root, monkeypatch):
     monkeypatch.setattr(yaml, "safe_load_all", lambda *a: pytest.fail("the file was loaded"))
     with pytest.raises(CaseFileError, match=r"sets\.yaml: merge keys \('<<'\) are not supported"):
         case_sets.local_sets(str(root))
+
+
+@pytest.mark.parametrize("folder", [
+    "//h.test/s/y", r"\\h.test\s\y", "//h.test", r"\\?\UNC\h.test\s", r"\\?\C:\x", r"\\.\pipe\x",
+    r"\??\UNC\h.test\s", "C:sub", "C:/x", "/x", r"\x"])
+def test_a_rooted_folder_is_refused_without_looking_at_it(root, monkeypatch, folder):
+    asked = []
+    def guard(real):
+        def spy(self, *a, **k):
+            # nothing outside the temporary folder is ever really looked up
+            if not str(self).startswith(str(root)) or "h.test" in str(self):
+                asked.append(str(self))
+                raise OSError("stub")
+            return real(self, *a, **k)
+        return spy
+
+    for name in ("resolve", "is_dir", "stat"):
+        monkeypatch.setattr(Path, name, guard(getattr(Path, name)))
+    sets_yaml(root, f"x: ['{folder}']\n")
+    with pytest.raises(CaseFileError, match="is outside"):
+        case_sets.local_sets(str(root))
+    assert asked == []
+
+
+@pytest.mark.parametrize("folder", ["attacks/encoding", "./attacks", "attacks/../attacks-o2"])
+def test_a_relative_folder_inside_the_case_folder_loads(root, folder):
+    sets_yaml(root, f"x: ['{folder}']\n")
+    assert len(case_sets.local_sets(str(root))["x"]) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "a: !!bool nope\n", "a: !!timestamp nope\n", "a: !!int ''\n", 'a: ["x\\0y"]\n', f'a: ["{"n" * 5000}"]\n'],
+    ids=["bool", "timestamp", "int", "nul", "long"])
+def test_a_malformed_sets_yaml_is_a_case_file_error(root, text):
+    sets_yaml(root, text)
+    with pytest.raises(CaseFileError, match=r"sets\.yaml"):
+        case_sets.local_sets(str(root))

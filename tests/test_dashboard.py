@@ -915,3 +915,9 @@ def test_a_before_vs_after_chart_title_needs_two_runs_of_its_method():
     assert 'view === "compare" && at.length === 2 ? title' in title
     header = TEMPLATE[TEMPLATE.index("function renderHeader("):TEMPLATE.index("function renderHttp(")]
     assert 'm && m.labels.length < 2 ? "One run"' in header  # nor does the line under the page's title
+
+
+def test_text_that_cannot_be_encoded_leaves_no_file(tmp_path):
+    with pytest.raises(cli.CliError, match="could not write"):
+        cli._write_new(tmp_path / "x.html", "\ud800", "dashboard")
+    assert list(tmp_path.iterdir()) == []

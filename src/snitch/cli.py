@@ -225,6 +225,11 @@ def _raise_advice(error: Exception, base: str) -> None:
         raise CliError(f"Cannot use Ollama at {_shown_url(base)}. {why}") from None
 
 
+def _recordable(label: str) -> bool:
+    """Can this label from Ollama go into a report? The rule of a hosted model's label."""
+    return label.isprintable() and len(label) <= 200
+
+
 def _ollama_entry(settings: Settings, fetch, attacker: bool = False) -> tuple[dict, str]:
     """(the model's entry in Ollama's list, its digest)."""
     base = settings.ollama_url.rstrip("/")
@@ -247,6 +252,9 @@ def _ollama_entry(settings: Settings, fetch, attacker: bool = False) -> tuple[di
     digest = entry.get("digest")
     if not isinstance(digest, str) or not digest.strip():
         raise CliError(f"Ollama reports no digest for model '{tag}', so its exact version is unknown.")
+    if not _recordable(digest):
+        raise CliError(f"Ollama reports an unusable digest for model '{tag}': it must be printable and at "
+                       "most 200 characters.")
     return entry, digest
 
 
@@ -270,9 +278,8 @@ def _ollama_version(base: str, fetch) -> str:
     """Never fails preflight. Compare refuses exactly "unknown", so every unusable answer is that."""
     try:
         version = json.loads(fetch(base + "/api/version", PREFLIGHT_TIMEOUT_S))["version"].strip()
-        version.encode()  # a lone surrogate would crash the JSON report write
-        return version or "unknown"
-    except Exception:  # network, HTTP, bad JSON or shape, not text, not encodable as UTF-8
+        return version if version and _recordable(version) else "unknown"
+    except Exception:  # network, HTTP, bad JSON or shape, not text
         return "unknown"
 
 
@@ -1287,7 +1294,7 @@ def _write_new(first: Path, text: str, what: str) -> Path:
     path = _reserve(first, f"{what} file")
     try:
         path.write_text(text, encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         with suppress(OSError):
             path.unlink()
         raise CliError(f"could not write the {what} {path}: {e}") from None
