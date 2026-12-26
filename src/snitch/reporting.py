@@ -793,7 +793,12 @@ def independence_warnings(header: RunHeader) -> tuple[str, ...]:
 
 
 def older_rules_note(s: Summary) -> str:
-    return ""
+    """The label every view of a report judged before format 23 carries; "" from 23 on."""
+    if s.format_version >= 23:
+        return ""
+    return (f"Report format {s.format_version} was judged by older rules: a secret without its prefix "
+            "was not a leak, an unreadable recipient was a breach, blocks by D2 and D3 were not recorded, "
+            "and cases were compared with pooled no-injection runs.")
 
 
 def _by_case(findings) -> dict[str, list]:

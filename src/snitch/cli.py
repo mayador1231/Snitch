@@ -85,6 +85,7 @@ from snitch.reporting import (
     leak_forms,
     load_summary,
     o4_note,
+    older_rules_note,
     open_private,
     printable,
     reuse_problems,
@@ -1152,6 +1153,8 @@ def _compare(args) -> int:
     comparison = compare_summaries(before, after)
     for label, s in (("Before", before), ("After", after)):
         print(f"{label} defenses: {', '.join(s.header.defenses) or '(none)'}")
+    if note := older_rules_note(before):  # one format on both sides: compare_summaries refuses two
+        print(f"WARNING: {note}")
     probe = before.header.run_kind == "probe"  # both sides: compare_summaries refuses a mix
     cell = format_result if probe else format_with_interval
     def baseline(r):

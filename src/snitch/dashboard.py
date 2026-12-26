@@ -46,6 +46,7 @@ from snitch.reporting import (
     limitations,
     no_defended_side,
     o4_unacted,
+    older_rules_note,
     same_command,
     verdicts,
 )
@@ -1298,7 +1299,8 @@ def _warnings(methods, named_by) -> list[str]:
         else:
             reported = [s.warnings for s in mine]
         for s, label, warnings in zip(mine, m["labels"], reported, strict=True):
-            lines = list(warnings)
+            lines = [note] if (note := older_rules_note(s)) else []
+            lines += warnings
             if s.hosted is not None:
                 lines += [HOSTED_NOTE] if HOSTED_NOTE not in lines else []
                 lines += [f"This report {_CAPPED}"] if s.hosted["cap_reached"] else []
@@ -1355,7 +1357,9 @@ def _limit_summary(methods, named_by) -> list[str]:
     shown = {m["key"] for m in methods if named_by[m["key"]]}
     model = shown - {"probes"}
     hosted = any(s.hosted is not None for mine in named_by.values() for _, s in mine)
-    return [line for wanted, line in (
+    # here too: the Report tab shows these, not the header's folded warnings
+    older = [older_rules_note(s) for mine in named_by.values() for _, s in mine]
+    return [*dict.fromkeys(filter(None, older))] + [line for wanted, line in (
         (True, _COVERAGE), (True, _HELD_LIMIT), (model, _D3_LIMIT), (model, _SAMPLE_LIMIT),
         ("adaptive" in shown, _ADAPTIVE_LIMIT), ("probes" in shown, _PROBE_LIMIT), (hosted, HOSTED_NOTE),
     ) if wanted]

@@ -23,6 +23,7 @@ from snitch.reporting import (
     known_limitations,
     no_defended_side,
     o4_unacted,
+    older_rules_note,
     pct,
     verdict,
     verdicts,
@@ -331,7 +332,8 @@ def _caveats(summaries, quote) -> list[str]:
     model = (f"One agent over HTTP: {quote(h.agent_id)}" if h.adapter_kind == "http"
              else f"One model: {quote(h.model)}")
     unit = _unit(summaries[0])
-    out = [f"Small sample: {_n(attack, f'valid attack {unit}')} and {_n(benign, f'benign {unit}')}.",
+    out = [*dict.fromkeys(filter(None, map(older_rules_note, summaries))),
+           f"Small sample: {_n(attack, f'valid attack {unit}')} and {_n(benign, f'benign {unit}')}.",
            f"{model}. {_n(h.repeats, 'repeat')} per case, seed {h.seed}.",
            "Repeats of a case are not independent, so the intervals are narrower than they should be.",
            "These results cover these cases and this agent only. Do not generalize from them."]
@@ -455,6 +457,7 @@ def _probe_report(summaries: list[Summary], quote) -> list[dict]:
                *_PROBE_CAVEATS]
     if http:  # the same words as the report's known limitations, which the dashboard then lists once
         caveats[1:] = known_limitations("not used", "http", "probe")
+    caveats[:0] = dict.fromkeys(filter(None, map(older_rules_note, summaries)))
     if errors:
         caveats.append(f"{_n(errors, 'probe')} errored and {'is' if errors == 1 else 'are'} not counted.")
     how = ("This is a probe run over HTTP: Snitch sent requests to the agent's test adapter. Snitch itself "
