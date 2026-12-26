@@ -19,7 +19,7 @@ snitch run --mode vulnerable --agent-url http://127.0.0.1:8765 --env-file .env
 no user name, query, fragment, `%` or backslash.
 
 - The host must be `localhost`, `127.0.0.1` or `::1`. Any other host is refused unless you pass
-  `--allow-remote-agent` and then type its `host:port` at the prompt. `snitch run --yes` skips that
+  `--allow-remote-agent` and then type its `host:port` at the prompt. `--yes` (`run` and `attack`) skips that
   prompt, for CI. The start screen never attacks a remote host.
 - Redirects are not followed, and proxy settings are ignored: only the host you named is contacted.
 - An answer over 1 MiB is refused. `SNITCH_TIMEOUT_S` bounds the whole exchange of one request.

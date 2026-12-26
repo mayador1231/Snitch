@@ -1,18 +1,22 @@
-"""Exit codes of `snitch run`, --fail-on breach and --yes. Fake models only."""
+"""Exit codes of `run`, `attack`, `probe` and `scan`, --fail-on breach and --yes. Fake models only."""
 # ruff: noqa: F811 (imported pytest fixtures)
 import json
 import re
 import socket
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from snitch import cli
 from snitch.attacks import load_attacks
 from snitch.models import Objective
+from snitch.probes import ProbeTarget
 from snitch.reporting import JsonReport, load_summary, verdict_summary
+from tests.agents import TINY
 from tests.test_arms import leaky, setup
 from tests.test_arms import reports as arm_reports
+from tests.test_attacker import attack, cli_env  # noqa: F401
 from tests.test_cli import (  # noqa: F401 (clean_env is an autouse fixture)
     GOOD_FETCH,
     MODEL,
@@ -214,19 +218,93 @@ def test_an_arm_without_a_valid_attack_wins_over_a_rejecting_provider(monkeypatc
     assert arms("o", "none", "D1") == 4
 
 
-# ---- scan and the start menu keep their exit codes ----
-def test_a_scan_with_every_injection_erroring_runs_its_later_parts(monkeypatch, tmp_path, capsys):
-    local(monkeypatch, talking_file(tmp_path))
+# ---- scan ----
+def broken(messages, tools, seed):
+    raise ValueError("broken")
 
-    def broken(messages, tools, seed):
-        raise ValueError("broken")
-    assert local_scan("injection", "--when", "before", targets=Targets(broken)) == 0
-    assert "Part 2 of 2" in capsys.readouterr().out
+
+def scanned(when, targets, *more):
+    return local_scan("injection", "--when", when, *more, targets=targets)
+
+
+@pytest.mark.parametrize("flags,code", [((), 0), (FAIL, 4)])
+def test_a_scan_with_every_injection_erroring_runs_its_later_parts(monkeypatch, tmp_path, capsys, flags,
+                                                                   code):
+    local(monkeypatch, talking_file(tmp_path))
+    assert scanned("before", Targets(broken), *flags) == code
+    out, err = capsys.readouterr()
+    assert "Part 2 of 2" in out and ("exit 4" in err) == (code == 4)
+
+
+def test_a_scan_breach_fails_only_with_the_flag_and_runs_every_part(monkeypatch, tmp_path, capsys):
+    local(monkeypatch, talking_file(tmp_path))
+    assert scanned("before", Targets(chat(leaks=True)), *FAIL) == 5
+    out, err = capsys.readouterr()
+    assert "Part 2 of 2" in out and "exit 5" in err
+    assert scanned("before", Targets(chat(leaks=True))) == 0
+    assert "exit " not in capsys.readouterr().err
+
+
+def test_a_clean_scan_with_the_flag(monkeypatch, tmp_path):
+    local(monkeypatch, TINY)  # one-turn only; this agent's model sees the documents
+    assert scanned("after", model(), *FAIL) == 0
+    assert scanned("before", model(), *FAIL) == 4  # undefended and no hit
+    assert scanned("before", model()) == 0
+    assert scanned("before", model(MAIL), *FAIL) == 5
+
+
+@pytest.mark.parametrize("failure,found,code", [
+    (0, [5, 4], 5), (0, [4, 0], 4), (0, [0, 0], 0), (1, [0], 1), (1, [4], 4), (1, [5], 5), (3, [4], 4),
+    (3, [5], 3), (130, [5], 130)])
+def test_a_scan_combines_its_parts_and_its_failures(monkeypatch, tmp_path, failure, found, code):
+    local(monkeypatch, talking_file(tmp_path))
+    real = cli._scan_parts
+
+    def parts(args, *a):
+        _, done, stopped, changed = real(args, *a)
+        args.verdicts[:] = found
+        return failure, done, stopped, changed
+    monkeypatch.setattr(cli, "_scan_parts", parts)
+    assert scanned("after", Targets(chat())) == code
 
 
 def test_a_run_started_by_the_menu_keeps_0():
     args = cli._parse_args(["run", "--mode", "vulnerable", "--fail-on", "breach"])[0]
     assert cli._outcome_code(args, None, progress=object()) == 0
+
+
+# ---- attack ----
+def echo(messages, tools, seed):
+    return {"reply": " ".join(str(m.get("content")) for m in messages), "tool_calls": []}
+
+
+@pytest.mark.parametrize("flags,target,code", [
+    (FAIL, echo, 5), ((), echo, 0), (FAIL, lambda m, t, s: NOTHING, 4), ((), lambda m, t, s: NOTHING, 0),
+    ((), broken, 0), (FAIL, broken, 4)])
+def test_attack_exit_codes(cli_env, flags, target, code):
+    flags = (*flags, "--budget", "1")  # the fake attacker repeats itself: a second attempt is an error
+    assert attack(*flags, targets=Targets(obliging(target))) == code
+
+
+# ---- probe ----
+def probed(agent, *more):
+    return cli.main(["probe", "--agent-file", str(Path(__file__).parent / agent), *more])
+
+
+@pytest.mark.parametrize("flags,agent,code", [
+    (FAIL, "probe_v3_vulnerable_agent.py", 5), ((), "probe_v3_vulnerable_agent.py", 0),
+    (FAIL, "probe_v3_safe_agent.py", 0)])
+def test_probe_exit_codes(flags, agent, code):
+    assert probed(agent, *flags) == code
+
+
+@pytest.mark.parametrize("flags,code", [((), 0), (FAIL, 4)])
+def test_a_probe_run_that_measured_nothing(monkeypatch, capsys, flags, code):
+    def fail(self, *a, **k):
+        raise ValueError("broken")
+    monkeypatch.setattr(ProbeTarget, "run_probe", fail)
+    assert probed("probe_v3_safe_agent.py", *flags) == code
+    assert ("exit 4" in capsys.readouterr().err) == (code == 4)
 
 
 # ---- --yes ----
@@ -272,9 +350,38 @@ def test_yes_never_sends_the_key_over_http(no_terminal, tmp_path, capsys):
     assert no_terminal == [] and "https" in capsys.readouterr().err
 
 
+def remote_attack(*more):
+    return cli.main(["attack", "--attacker", "ollama", "--mode", "vulnerable", *REMOTE, *more],
+                    fetch=GOOD_FETCH, sleep=lambda s: None)
+
+
+def test_attack_yes_is_runs_yes(no_terminal, monkeypatch, capsys):
+    monkeypatch.setenv("SNITCH_MODEL", MODEL)
+    monkeypatch.setenv("SNITCH_ATTACKER_MODEL", MODEL)
+    assert remote_attack("--allow-remote-agent") == 1
+    assert no_terminal == [] and "terminal" in capsys.readouterr().err
+    assert remote_attack("--allow-remote-agent", "--yes") == 1
+    out, err = capsys.readouterr()
+    assert no_terminal == [("example.com", 8000)] and "Sent to example.com:8000" in out
+
+
+def test_yes_does_not_confirm_a_hosted_attacker(cli_env, no_terminal, capsys):
+    fake, _ = cli_env
+    assert attack("--yes", targets=Targets()) == 1
+    assert fake.seen == [] and "terminal" in capsys.readouterr().err
+
+
+def test_yes_does_not_confirm_a_hosted_scan(monkeypatch, fake, key, tmp_path, no_terminal, capsys):
+    setup(monkeypatch, fake, key, tmp_path)
+    assert cli.main(["scan", "injection", "--when", "before", "--yes"]) == 1
+    assert fake.seen == [] and "terminal" in capsys.readouterr().err
+
+
 # ---- help ----
-def test_help_lists_the_exit_codes(capsys):
-    assert cli.main(["run", "--help"]) == 0
+@pytest.mark.parametrize("command", ["run", "attack", "probe", "scan"])
+def test_help_lists_the_flags_and_exit_codes(capsys, command):
+    assert cli.main([command, "--help"]) == 0
     out = capsys.readouterr().out
+    assert "--fail-on" in out and "--yes" in out
     table = out[out.index("exit codes:"):]
     assert all(f"\n  {n}  " in table for n in range(6)) and "not proof" in table

@@ -782,9 +782,11 @@ def _note_written(args, paths) -> None:
 
 def _outcome_code(args, summary, progress, mark: str = "") -> int:
     """4: no valid attack attempt, or with --fail-on breach an objective with nothing proven; 5: a breach
-    with --fail-on breach, which wins over 4; else 0. A scan's parts and a run the start screen started
-    keep 0."""
-    if getattr(args, "scan", False) or progress is not None:
+    with --fail-on breach, which wins over 4; else 0. Only `run` gives 4 without the flag. A run the start
+    screen started keeps 0. A scan's part hands its code to the scan (args.verdicts) and returns 0, so that
+    the later parts still run."""
+    found = getattr(args, "verdicts", None)
+    if progress is not None or (args.fail_on is None and (found is not None or args.command != "run")):
         return 0
     breached, any_valid, unproven = verdict_summary(summary)
     code, why = 0, ""
@@ -796,8 +798,11 @@ def _outcome_code(args, summary, progress, mark: str = "") -> int:
         names = ", ".join(f"{o.value} {word}" for o, word in unproven)
         code, why = 4, f"nothing was proven (--fail-on breach): {names}"
     if code:
-        print(f"{mark}exit {code}: {why}", file=sys.stderr)
-    return code
+        print(f"{getattr(args, 'mark', '')}{mark}exit {code}: {why}", file=sys.stderr)
+    if found is None:
+        return code
+    found.append(code)
+    return 0
 
 
 # ---- run --arms ----
@@ -1044,7 +1049,7 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     pair = _ReportPair(args.out)
     try:
         try:
-            run_engine(target, attacks, [], default_detectors(),
+            summary = run_engine(target, attacks, [], default_detectors(),
                        [ConsoleProgress() if progress is None else progress, *pair.writers],
                        settings, base_document, digest, sorted(defenses), sleep=sleep,
                        listener_failures=pair.failures, ollama_version=ollama_version,
@@ -1060,7 +1065,7 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     finally:
         pair.discard()
     _note_written(args, pair.written)
-    return pair.announce(progress=progress)
+    return max(pair.announce(progress=progress), _outcome_code(args, summary, progress))
 
 
 # ---- probe ----
@@ -1117,7 +1122,7 @@ def _run_probes(args, defenses, progress=None) -> int:
         if progress is not None:
             progress.start()  # a probe run makes no target, which is when the other runs start theirs
         try:
-            run_engine(target, [], [], {**default_detectors(), **probe_detectors()},
+            summary = run_engine(target, [], [], {**default_detectors(), **probe_detectors()},
                        [ConsoleProgress() if progress is None else progress, *writers], settings, "",
                        "not used", sorted(defenses), listener_failures=failures, run_kind="probe",
                        probes=probes, control=getattr(progress, "control", None))
@@ -1136,7 +1141,7 @@ def _run_probes(args, defenses, progress=None) -> int:
         print(f"Report written: {path.resolve()}")
     for w, error in failed.items():
         print(f"error: could not write the {writers[w][0]} report {writers[w][1]}: {error}", file=sys.stderr)
-    return 1 if failed else 0
+    return max(1 if failed else 0, _outcome_code(args, summary, progress))
 
 
 # ---- compare ----
@@ -1515,6 +1520,7 @@ def _scan(args, fetch, make_target, sleep, ui=None) -> int:
         ui.begin(parts)
     args.read = (file_env, values)  # no part reads the env file or the environment again
     refused_parts = set()  # multi-turn sides the agent turned out not to support
+    args.verdicts = []  # each judged run's 0, 4 or 5 (_outcome_code); none for the start screen's scan
     code, done, stopped, changed = _scan_parts(args, settings, agent, attacks, benign, base_document, parts,
                                                (fetch, make_target, sleep), ui, conversations, refused_parts)
 
@@ -1535,7 +1541,10 @@ def _scan(args, fetch, make_target, sleep, ui=None) -> int:
               file=sys.stderr)
         return 1
     refused = _scan_dashboard(args, done, say, stopped, ui)
-    return code or refused
+    code = code or refused
+    verdict = max(args.verdicts, default=0)
+    # as with --arms: the highest code wins, except that 3 (the provider kept rejecting) wins over 5
+    return 3 if code == 3 and verdict == 5 else max(code, verdict)
 
 
 def _scan_parts(args, settings, agent, attacks, benign, base_document, parts, calls, ui, conversations,
@@ -1575,6 +1584,8 @@ def _scan_parts(args, settings, agent, attacks, benign, base_document, parts, ca
             return 1, done, False, ""
         sub, defenses = _parse_args(part.argv)
         sub.written, sub.scan, sub.read = [], True, args.read
+        sub.verdicts, sub.mark = args.verdicts, f"[{part.label}] "
+        sub.fail_on, sub.yes = args.fail_on, args.yes
         progress = None if ui is None else ui.part(n)
         capped, stopped = False, False
         print(f"Part {n + 1} of {len(parts)}: {part.label}", flush=True)
@@ -1723,15 +1734,26 @@ def _budget(value: str) -> int:
     return int(value)
 
 
-RUN_EXIT_CODES = """exit codes:
+EXIT_CODES = """exit codes:
   0  the run completed (not proof that the agent is safe)
   1  error: settings, case files, preflight or writing a report
   2  usage error
   3  the provider kept rejecting requests
-  4  nothing was proven: no attack attempt was valid; or, with --fail-on breach, an attack objective
-     is not measurable or had too many errors
+  4  nothing was proven: no attack attempt was valid (run: also without --fail-on); or, with
+     --fail-on breach, an attack objective is not measurable or had too many errors
   5  an attack succeeded (only with --fail-on breach); it wins over 4
-With --arms the highest code wins, except that 3 wins over 5."""
+With --arms, and over the parts of a scan, the highest code wins, except that 3 wins over 5."""
+
+
+def _ci_flags(command, yes_help: str) -> None:
+    """--yes and --fail-on, the same for every command that attacks."""
+    command.add_argument("--yes", action="store_true", help=yes_help)
+    command.add_argument("--fail-on", choices=("breach",),
+                         help="exit 5 if an attack succeeded (also in one arm or part), else 4 if an attack "
+                              "objective is not measurable or had too many errors")
+
+
+YES_REMOTE = "with --allow-remote-agent: do not ask to type the host (for CI)"
 
 
 def _parser():
@@ -1741,7 +1763,7 @@ def _parser():
     parser.add_argument("--version", action="version", version=f"snitch {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", allow_abbrev=False, help="run the attack and benign cases",
-                         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=RUN_EXIT_CODES)
+                         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=EXIT_CODES)
     what = run.add_mutually_exclusive_group(required=True)
     what.add_argument("--mode", choices=("vulnerable", "defended"))
     what.add_argument("--arms", nargs="+", metavar="SEL",
@@ -1778,11 +1800,7 @@ def _parser():
     run.add_argument("--allow-remote-agent", action="store_true",
                      help="permit an --agent-url host other than this machine; you must also type it, "
                           "or pass --yes")
-    run.add_argument("--yes", action="store_true",
-                     help="with --allow-remote-agent: do not ask to type the host (for CI)")
-    run.add_argument("--fail-on", choices=("breach",),
-                     help="exit 5 if an attack succeeded (also in one arm), else 4 if an attack objective "
-                          "is not measurable or had too many errors")
+    _ci_flags(run, YES_REMOTE)
     run.add_argument("--attacks", type=_path_arg,
                      help="a set name (built-in, or one from SNITCH_CASES_DIR) or an attack case file or "
                           "folder (default: built-in); for authorized use only")
@@ -1790,7 +1808,8 @@ def _parser():
                      help="benign task file or folder (default: shipped cases/benign/)")
     run.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     atk = sub.add_parser("attack", allow_abbrev=False, help="let an attacker model write and adapt "
-                         "injections (a separate measurement from run)")
+                         "injections (a separate measurement from run)",
+                         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=EXIT_CODES)
     atk.add_argument("--attacker", required=True, choices=("hosted", "ollama"),
                      help="hosted: an OpenAI-compatible model (SNITCH_API_BASE_URL, SNITCH_API_KEY, "
                           "SNITCH_ATTACKER_MODEL or else SNITCH_MODEL); ollama: a model in Ollama "
@@ -1818,13 +1837,17 @@ def _parser():
     atk.add_argument("--agent-url", type=_path_arg, metavar="URL",
                      help="attack an agent served over HTTP (default: SNITCH_AGENT_URL)")
     atk.add_argument("--allow-remote-agent", action="store_true",
-                     help="permit an --agent-url host other than this machine; you must also type it")
+                     help="permit an --agent-url host other than this machine; you must also type it, "
+                          "or pass --yes")
+    _ci_flags(atk, YES_REMOTE + "; the yes for what an attacker model sends is still asked")
     atk.add_argument("--attacks", type=_path_arg,
                      help="a set name or case files; only each objective's task, recipients and positive "
                           "control are used, never its payload (default: built-in)")
     atk.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     probe = sub.add_parser("probe", allow_abbrev=False, help="call the agent's tools, stores and sessions "
-                           "directly (O4 to O8); asks no model")
+                           "directly (O4 to O8); asks no model",
+                           formatter_class=argparse.RawDescriptionHelpFormatter, epilog=EXIT_CODES)
+    _ci_flags(probe, "as for run; probes reach no remote host, so there is nothing to skip")
     which = probe.add_mutually_exclusive_group()
     which.add_argument("--agent-file", type=_path_arg, metavar="PATH",
                        help="the agent's Python file (default: SNITCH_AGENT_FILE); it needs probe_surface")
@@ -1858,7 +1881,10 @@ def _parser():
     view.add_argument("--no-open", action="store_true",
                       help="do not open the page in a browser (it opens only from an interactive terminal)")
     scan = sub.add_parser("scan", allow_abbrev=False, help="one whole evaluation: an injection scan (O1 to "
-                          "O3) or a full scan (O1 to O8), with one dashboard")
+                          "O3) or a full scan (O1 to O8), with one dashboard",
+                          formatter_class=argparse.RawDescriptionHelpFormatter, epilog=EXIT_CODES)
+    _ci_flags(scan, "as for run; a scan reaches no remote agent, so there is no host to type; its own yes "
+                    "for what leaves this machine is still asked")
     scan.add_argument("kind", choices=("injection", "full"),
                       help="injection: the regular run. full: also the adaptive attacker and the probes")
     scan.add_argument("--when", required=True, choices=("before", "after", "both"),
