@@ -14,7 +14,8 @@ BUILT_IN_FOLDERS = ("attacks", "attacks-o2", "attacks-techniques", "attacks/enco
 # shipped beside the built-in set and never part of it: name -> folders under cases/
 TOOL_DESCRIPTIONS = "built-in-tool-descriptions"  # the default set of `run --channel tool_description`
 EXTRA_SETS = {"built-in-positions": ("attacks-positions",), "built-in-links": ("attacks-links",),
-              TOOL_DESCRIPTIONS: ("attacks-tool-descriptions",)}
+              TOOL_DESCRIPTIONS: ("attacks-tool-descriptions",),
+              "built-in-tool-results": ("attacks-tool-results",)}
 
 
 def _has_cases(folder: Path) -> bool:

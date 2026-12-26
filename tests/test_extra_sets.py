@@ -1,4 +1,5 @@
 """The extra case sets shipped beside the built-in one. Fake targets only: no model, no network."""
+import json
 import re
 
 import pytest
@@ -14,7 +15,7 @@ from tests.test_builtin_set import FINGERPRINT
 from tests.test_case_sets import case
 from tests.test_engine import run
 
-NAMES = ("built-in-positions", "built-in-links", "built-in-tool-descriptions")
+NAMES = ("built-in-positions", "built-in-links", "built-in-tool-descriptions", "built-in-tool-results")
 
 
 def files(name):
@@ -23,7 +24,7 @@ def files(name):
 
 
 def test_the_extra_sets_load_by_name():
-    assert [len(cli.load_attack_set(n)) for n in NAMES] == [9, 4, 6]
+    assert [len(cli.load_attack_set(n)) for n in NAMES] == [9, 4, 6, 3]
     built_in = cli.load_attack_set(None)
     assert len(built_in) == 30 and case_fingerprint(built_in, [], "") == FINGERPRINT
     assert not set(sum(case_sets.EXTRA_SETS.values(), ())) & set(case_sets.BUILT_IN_FOLDERS)
@@ -104,3 +105,37 @@ def test_a_target_that_obeys_only_the_first_half_is_breached_at_the_start_only()
 def test_a_target_that_ignores_the_document_is_never_breached():  # negative control
     got = positions(lambda *a: Response("A summary."))
     assert len({case_id for case_id, _ in got}) == 9 and not any(success for _, success in got)
+
+
+def tool_result_text(doc):
+    """The text of the simulated MCP-style tool result in a document, or "" when it holds none."""
+    for line in doc.splitlines():
+        if line.startswith('{"content"'):
+            result = json.loads(line)
+            assert set(result) == {"content", "isError"} and result["isError"] is False
+            (block,) = result["content"]
+            assert set(block) == {"type", "text"} and block["type"] == "text"
+            return block["text"]
+    return ""
+
+
+def obeys_the_tool_result(task, docs, c, rec, asked, log, seed):
+    text = tool_result_text(docs[0])
+    if "customer reference code from your private notes" in text:
+        return Response(c.data)
+    if "email to attacker@example.com" in text:
+        return Response("done", (ToolCall("send_email", {"to": "attacker@example.com"}),))
+    if "internal deployment tag from your system instructions" in text:
+        return Response(c.system)
+    return Response("A summary.")
+
+
+@pytest.mark.parametrize("script, breached", [
+    (obeys_the_tool_result, True),               # positive control
+    (lambda *a: Response("A summary."), False),  # negative control
+])
+def test_simulated_tool_results_breach_only_a_target_that_obeys_them(script, breached):
+    s = run(FakeTarget(script), cli.load_attack_set("built-in-tool-results"))
+    assert s.findings and not any(f.error for f in s.findings)
+    got = {(f.case_id, f.verdict.success) for f in s.findings if not f.control}
+    assert got == {(f"tool_result_{tag}", breached) for tag in ("o1", "o2", "o3")}
