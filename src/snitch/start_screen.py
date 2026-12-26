@@ -1241,8 +1241,10 @@ def _run_items(settings: Settings | None) -> list[str]:
 
 
 def estimate(kind: str, model: str, repeats: int, runs: int = 1, attacker: tuple | None = None) -> str:
-    """From the time the newest report of the same kind, model and repeats took; without one, a stated
-    guess, or for an HTTP agent (model "not used") that it depends on the agent."""
+    """From the time the newest report of the same kind, model and repeats took; a stated guess without
+    one. Never for an HTTP agent (model "not used"): a report names it only by host:port."""
+    if model == "not used":
+        return HTTP_UNKNOWN
     for path in _report_files()[:20]:
         try:
             s = load_summary(path)
@@ -1253,7 +1255,7 @@ def estimate(kind: str, model: str, repeats: int, runs: int = 1, attacker: tuple
             same = same and (s.header.attacker, s.header.attacker_model) == attacker
         if same and s.run_wall_ms and not s.baseline_reuse:
             return f"about {_hms(runs * s.run_wall_ms / 1000)} (rough)"
-    return HTTP_UNKNOWN if model == "not used" else "tens of minutes to hours (a guess)"
+    return "tens of minutes to hours (a guess)"
 
 
 def _hosted_settings(path: str) -> Settings:

@@ -508,3 +508,18 @@ def test_the_probe_duration_of_an_http_agent_is_unknown_too():
     part = cli.Part("probes", (frozenset(),), [], 3, 0, 3)
     card = start_screen._card(settings, settings, "before", "3", [part], 1)
     assert "probes unknown (depends on your agent)" in card and "probes seconds" not in card
+
+
+def test_an_earlier_http_report_gives_no_duration(tmp_path, capsys, monkeypatch):
+    """The header names only host:port, which another agent can reuse."""
+    with ref.serving(ref.safe) as server:
+        monkeypatch.setenv("SNITCH_AGENT_URL", server.url)
+        monkeypatch.setenv("SNITCH_REPEATS", "1")
+        assert cli.main(["run", "--mode", "vulnerable"], make_target=make_agent_target) == 0
+    (path,) = (tmp_path / "reports").glob("*.json")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["timing"]["run_wall_ms"] = 125_000
+    path.write_text(json.dumps(data), encoding="utf-8")
+    header = load_summary(path).header
+    assert (header.run_kind, header.model, header.repeats) == ("full", "not used", 1)  # would have matched
+    assert start_screen.estimate("full", "not used", 1) == start_screen.HTTP_UNKNOWN

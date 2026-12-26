@@ -119,7 +119,7 @@ These replace any bullet below that says otherwise. The layout above shows the s
 - Asks only (Enter at the first two questions cancels): smoke check or full run; for a full run, vulnerable, defended, or defended with chosen defenses; attack cases folder (Enter = shipped placeholder examples; a typed folder shows only counts per objective).
 - Before starting it shows provider, model, kind of run, the agent file path (it will run with your rights), a rough duration and the equivalent command.
 - **Local:** `Start? [y/N]`; only `y` or `yes` starts. **Hosted:** also shows the host and the request limit, and starts only when the word `send` is typed. Every hosted run asks again.
-- Rough duration: the recorded time of the newest report under `./reports` with the same kind of run and model, stated as such. With none: `a few minutes` for a smoke check, `tens of minutes to hours` for a full run, stated as a guess; for an HTTP agent, `unknown (depends on your agent)`.
+- Rough duration: the recorded time of the newest report under `./reports` with the same kind of run and model, stated as such. With none: `a few minutes` for a smoke check, `tens of minutes to hours` for a full run, stated as a guess; for an HTTP agent, always `unknown (depends on your agent)`, whatever reports exist.
 - The run goes through the same code as the command line, so reports and exit status are equal, and an earlier report is never overwritten. Live progress and Ctrl+C during a run stay as in Task 24.
 
 **2 Compare two reports / 3 Open the dashboard**
