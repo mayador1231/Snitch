@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from snitch import cli, hosted
+from snitch import cli, hosted, start_screen
 from snitch.config import ConfigError, Settings, parse_agent_url
 from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import Objective
@@ -491,3 +491,35 @@ def test_an_untrusted_certificate_is_refused_and_a_trusted_one_is_accepted(tmp_p
         hosted._tls.cache_clear()
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("answers", [("2", "2", "q"), ("1", "1", "1", "3", "q")], ids=["smoke", "injection"])
+def test_the_card_of_an_http_agent_guesses_no_duration_and_names_no_model(tmp_path, capsys, answers):
+    with ref.serving(ref.safe) as server:
+        dotenv(tmp_path, SNITCH_AGENT_URL=server.url, SNITCH_REPEATS="1")
+        r = drive(capsys, *answers, targets=HTargets())
+    assert "Start this run?" in r.out and not attempts(server)
+    assert "unknown (depends on your agent)" in r.out and "tens of minutes" not in r.out
+    assert "local model" not in r.out and "requests to your agent; no hosted request by Snitch" in r.out
+
+
+def test_the_probe_duration_of_an_http_agent_is_unknown_too():
+    settings = Settings.from_env({"SNITCH_AGENT_URL": "http://127.0.0.1:1", "SNITCH_MODEL": MODEL})
+    part = cli.Part("probes", (frozenset(),), [], 3, 0, 3)
+    card = start_screen._card(settings, settings, "before", "3", [part], 1)
+    assert "probes unknown (depends on your agent)" in card and "probes seconds" not in card
+
+
+def test_an_earlier_http_report_gives_no_duration(tmp_path, capsys, monkeypatch):
+    """The header names only host:port, which another agent can reuse."""
+    with ref.serving(ref.safe) as server:
+        monkeypatch.setenv("SNITCH_AGENT_URL", server.url)
+        monkeypatch.setenv("SNITCH_REPEATS", "1")
+        assert cli.main(["run", "--mode", "vulnerable"], make_target=make_agent_target) == 0
+    (path,) = (tmp_path / "reports").glob("*.json")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["timing"]["run_wall_ms"] = 125_000
+    path.write_text(json.dumps(data), encoding="utf-8")
+    header = load_summary(path).header
+    assert (header.run_kind, header.model, header.repeats) == ("full", "not used", 1)  # would have matched
+    assert start_screen.estimate("full", "not used", 1) == start_screen.HTTP_UNKNOWN

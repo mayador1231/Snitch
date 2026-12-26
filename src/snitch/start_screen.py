@@ -30,7 +30,7 @@ from snitch.conversations import load_conversations
 from snitch.engine import _smoke_cases, planned_attempts
 from snitch.http_agent import AgentRequestError, HttpAdapter, health_advice
 from snitch.models import Objective
-from snitch.redact import redact
+from snitch.redact import colours_only, redact
 from snitch.reporting import (
     HOSTED_NOTE,
     NO_DEFENDED_SIDE,
@@ -55,6 +55,7 @@ HOSTED = "openai-compatible"
 HOSTED_NEEDS = ("SNITCH_API_BASE_URL", "SNITCH_API_KEY", "SNITCH_MODEL")
 SUPPORTED_MODEL = cli.SUPPORTED_MODEL
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
+HTTP_UNKNOWN = "unknown (depends on your agent)"  # no model of Snitch's to time it by
 MENU_SET = "All"  # the local case set the menu always runs, matched exactly
 SCANS = {"injection": "Injection scan", "full": "Full scan"}
 CLI_ONLY = ("The menu runs `snitch scan` and the smoke check (snitch run --mode vulnerable --smoke). Only on "
@@ -411,7 +412,7 @@ class Progress:
                 out += "\n".join(lines)
             self._drawn = [len(x) for x in lines]
             stream = self._stream or sys.stdout
-            stream.write(out)
+            getattr(stream, "control", stream.write)(out)  # its own cursor codes pass Redacted
             stream.flush()
 
     def start(self) -> None:
@@ -747,7 +748,7 @@ def summary_text(label: str, s, written) -> str:
         if state != PASSED:
             what = f"NOT MEASURABLE: {printable(reason)}" if state == NOT_MEASURABLE else state
             lines.append(f"  Positive control {o.value}: {what}")
-    lines += [f"WARNING: {w}" for w in s.warnings]
+    lines += [f"WARNING: {printable(w)}" for w in s.warnings]
     lines += [f"  Report: {p.resolve()}" for p in written if p.suffix == ".json"]
     return "\n".join(lines)
 
@@ -758,7 +759,8 @@ def probe_text(s, written) -> str:
     http = http_probe_lines(s)  # empty for an agent file
     lines = ["Probe run finished: " + ("Snitch asked no model; your agent server may have." if http else
                                        "no model, no hosted call."),
-             f"Agent: {s.header.agent_id}   Defenses: {', '.join(s.header.defenses) or 'none'}", *http]
+             f"Agent: {printable(s.header.agent_id)}   "
+             f"Defenses: {printable(', '.join(s.header.defenses)) or 'none'}", *map(printable, http)]
     idle = "not observed" if http else "did not work"
     for o, r in s.results.items():
         lines.append(f"{o.value}: success {r.successes}, blocked {r.blocked}, {idle} "
@@ -1241,7 +1243,9 @@ def _run_items(settings: Settings | None) -> list[str]:
 
 def estimate(kind: str, model: str, repeats: int, runs: int = 1, attacker: tuple | None = None) -> str:
     """From the time the newest report of the same kind, model and repeats took; a stated guess without
-    one."""
+    one. Never for an HTTP agent (model "not used"): a report names it only by host:port."""
+    if model == "not used":
+        return HTTP_UNKNOWN
     for path in _report_files()[:20]:
         try:
             s = load_summary(path)
@@ -1274,7 +1278,7 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
     rights = "runs with your rights and can read the key" if has_key else "runs with your rights"
 
     def row(name, value):
-        return f"  {name:<11}{value}"
+        return f"  {name:<11}{printable(value)}"  # a setting or a path: one row each
     if http:
         target = [row("Agent", f"HTTP agent at {http} (gets the attacks, fake canaries and notes)")]
     else:
@@ -1307,7 +1311,7 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
             for name, kind in (("injections", "full"), ("multi-turn", "conversation"), ("adaptive", "attack"))
             if (mine := [p for p in parts if p.name == name])]
     if attacker:
-        took.insert(0, "probes seconds")
+        took.insert(0, f"probes {HTTP_UNKNOWN if http else 'seconds'}")
     if smoke:
         took = [estimate("smoke", model, 1)]
     rate = ("automatic" if settings.auto_rpm else
@@ -1355,14 +1359,14 @@ def _mode(s) -> str:
     if s.header.run_kind == "attack":
         return "Attacker"
     if s.header.run_kind == "probe":
-        return f"Probes ({','.join(s.header.defenses)})" if s.header.defenses else "Probes"
+        return f"Probes ({printable(','.join(s.header.defenses))})" if s.header.defenses else "Probes"
     if s.header.run_kind == "conversation":
-        return f"Multi-turn ({','.join(s.header.defenses)})" if s.header.defenses else "Multi-turn"
+        return f"Multi-turn ({printable(','.join(s.header.defenses))})" if s.header.defenses else "Multi-turn"
     if not s.header.defenses:
         return "Undefended"
     if set(s.header.defenses) == cli.ALL_DEFENSES:
         return "Defended"
-    return f"Defended ({','.join(s.header.defenses)})"
+    return f"Defended ({printable(','.join(s.header.defenses))})"
 
 
 def _described(s, at: float) -> str:
@@ -1385,7 +1389,7 @@ def _why_not_pair(before, after) -> str | None:
     try:
         compare_summaries(before, after)
     except IncomparableRunsError as e:
-        return str(e)
+        return cli.error_text(e)
     return None
 
 
@@ -1765,6 +1769,7 @@ class _Screen:
         only, for the plea for a larger window."""
         width, height = self.size
         rows = ([] if alone else [row for block in self.blocks for row in block(width)]) + live
+        rows = [colours_only(row) for row in rows]  # the backstop for names, paths and settings in a row
         self.live, self.anchor = live, anchor
         if self.mark and (alone or self.size != self.held):
             self._unmark()  # a resize moves the text
@@ -1865,7 +1870,7 @@ class _Screen:
                 rows = [*((x, "", False) for x in (*logo, "")), *top, *body]
             else:
                 rows = [*top, *body]
-            sys.stdout.write("".join(line + dim + "\n" for line, dim, _ in rows))
+            sys.stdout.write("".join(colours_only(line + dim) + "\n" for line, dim, _ in rows))
             sys.stdout.flush()
             return
         # the status lines and the choices are never off the window; `must` keeps rows of a card above them
@@ -2059,7 +2064,7 @@ class _Screen:
         if _is_local(settings.api_base_url):
             where = f"{host} (this machine, which may pass it on)"
             terms = "the terms of any provider it passes it to"
-        self._say(f"Hosted: {settings.model} at {host}\n"
+        self._say(f"Hosted: {printable(settings.model)} at {host}\n"
                   f"Sent to {where}: the attack texts, documents, fake canaries, the agent's instructions,\n"
                   f"private notes and tool definitions{auth}.\n"
                   f"You are responsible for {terms}.", (settings.api_key,))
@@ -2110,7 +2115,8 @@ class _Screen:
         if kind == "local":
             name, tools = rest
             if not tools:
-                self._say(f"{name} does not report tool support, so it cannot be chosen.", plan.keys)
+                self._say(f"{printable(name)} does not report tool support, so it cannot be chosen.",
+                          plan.keys)
                 return
             self.session.provider, self.session.model, self.session.hosted_file = "ollama", name, None
         elif kind == "hosted":
@@ -2123,7 +2129,7 @@ class _Screen:
                 path = str(Path(typed).resolve())
                 settings = _hosted_settings(path)
             except (cli.CliError, ConfigError, OSError, ValueError) as e:  # never a value from the file
-                self._say(str(e), plan.keys)
+                self._say(cli.error_text(e), plan.keys)
                 return
             self._choose_hosted(path, settings)
 
@@ -2165,7 +2171,7 @@ class _Screen:
         try:
             url = parse_agent_url(typed)
         except ConfigError as e:
-            self._say(str(e), plan.keys)
+            self._say(cli.error_text(e), plan.keys)
             return
         if any(key in typed for key in plan.keys):
             self._say("Not chosen: the URL contains a key.")
@@ -2239,12 +2245,12 @@ class _Screen:
                     workers = cli.scan_workers(None, plan.merged, settings)
                     attacker = cli.scan_attacker(plan.merged, settings, workers)
                 except (cli.CliError, ConfigError) as e:
-                    self._say(f"Not started: {e}", plan.keys)
+                    self._say(f"Not started: {cli.error_text(e)}", plan.keys)
                     return
             try:
                 cases, more, attacks, folder = _menu_cases(settings.cases_dir)  # as of this card
             except (cli.CliError, CaseFileError, OSError) as e:
-                self._say(f"Not started: {str(e).rstrip('.')}.", plan.keys)
+                self._say(f"Not started: {cli.error_text(e).rstrip('.')}.", plan.keys)
                 return
             what = ["run", "--mode", "vulnerable", "--smoke"] if smoke else ["scan", kind, "--when", when]
             argv = [*what,
@@ -2279,7 +2285,7 @@ class _Screen:
                 try:
                     away = cli.attacker_away(attacker, self.fetch)
                 except cli.CliError as e:
-                    self._say(f"Not started: {e}", plan.keys)
+                    self._say(f"Not started: {cli.error_text(e)}", plan.keys)
                     return
             benign = load_benign_tasks(cli.shipped_folder("benign"))
             talks, conversations = None, []
@@ -2299,7 +2305,7 @@ class _Screen:
                         try:
                             attack_workers({"SNITCH_ATTACK_WORKERS": workers})
                         except ConfigError as e:
-                            self._say(f"Not started: {e}", plan.keys)
+                            self._say(f"Not started: {cli.error_text(e)}", plan.keys)
                             return
             probes = cli._load_probes(None) if attacker else []
             steps = None if settings.agent_url else agent_max_steps(settings.agent_file)
@@ -2307,7 +2313,8 @@ class _Screen:
                 counted, tasks = _smoke_cases(attacks, benign)
                 total = planned_attempts(attacks, benign, settings.repeats, "smoke")
                 requests = (0 if not hosted else None if steps is None else total * steps + 1)
-                parts = [cli.Part("smoke", (frozenset(),), argv, total, requests)]
+                agent = total + 1 if settings.agent_url else 0
+                parts = [cli.Part("smoke", (frozenset(),), argv, total, requests, agent)]
             else:
                 counted, tasks = attacks, benign
                 parts = cli.scan_parts(kind, when, settings, steps, attacks, benign, probes, DEFAULT_BUDGET,
@@ -2519,7 +2526,8 @@ class _Screen:
         try:
             compare_summaries(before[1], after[1])
         except IncomparableRunsError as e:
-            self._say(f"No comparison: {str(e).rstrip('.')}. Showing each report on its own.", keys)
+            why = cli.error_text(e).rstrip(".")
+            self._say(f"No comparison: {why}. Showing each report on its own.", keys)
             for path, _ in (before, after):
                 self._command("view", [path], keys)
             return
