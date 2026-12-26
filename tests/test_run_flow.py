@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 from snitch import cli, start_screen
-from snitch.reporting import load_summary
+from snitch.reporting import FORMAT_VERSION, load_summary
 from tests.rep_helpers import PLACEHOLDERS
 from tests.test_cli import GOOD_FETCH, clean_env, reports
 from tests.test_start_screen import (
@@ -449,7 +449,7 @@ def test_the_before_choice_stays_above_the_second_table(tmp_path, capsys):
 @pytest.mark.parametrize("field,value,named", [
     ("seed", 7, "seed (0 and 7)"), ("repeats", 9, "repeats ("),
     ("case_fingerprint", "f" * 64, "and ffffffffffff)"),
-    ("model", "other-model", "model ("), ("format_version", 12, "report format (23 and 12)"),
+    ("model", "other-model", "model ("), ("format_version", 12, f"report format ({FORMAT_VERSION} and 12)"),
     ("num_ctx", 1, "num_ctx"),  # anything else `compare` refuses, in its own words
 ])
 def test_each_mismatch_is_named(tmp_path, capsys, field, value, named):
