@@ -1,4 +1,5 @@
-"""Takes secrets out of text that is saved or shown. Detection never uses it: verdicts see the raw text."""
+"""Takes secrets out of text that is saved or shown, and terminal control codes out of text that is shown.
+Detection never uses it: verdicts see the raw text."""
 import dataclasses
 import json
 import os
@@ -32,6 +33,21 @@ _FORMATS = re.compile((r"""
    |(?P<keep>@(?i:Bearer\s+|(?:x-)?api[-_\ ]?key["'\\]*\s*[:=]\s*["'\\]*))
         (?=\S{0,19}\d|\S{20})(?:(?!(?i:SNITCH-))[\w.~+/=*-]){8,}
 """).replace("@", _START), re.VERBOSE | re.DOTALL)
+
+
+# C0 except tab and newline, DEL, C1, line separators and bidi marks: foreign text must not drive a terminal
+_CONTROLS = r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]"
+_UNSAFE = re.compile(_CONTROLS)
+_UNSAFE_BUT_COLOUR = re.compile(r"(\x1b\[[0-9;]*m)|" + _CONTROLS)
+
+
+def no_controls(text: str) -> str:
+    return _UNSAFE.sub(" ", text)
+
+
+def colours_only(row: str) -> str:
+    """For a row the start screen paints: its colour codes stay, every other control code goes."""
+    return _UNSAFE_BUT_COLOUR.sub(lambda m: m[1] or " ", row)
 
 
 def _secrets(env) -> set[str]:
@@ -85,14 +101,18 @@ def scrub(value):
 
 
 class Redacted:
-    """A text stream that redacts what is written to it."""
+    """A text stream that redacts what is written to it and removes terminal control codes."""
 
     def __init__(self, stream):
         self._stream = stream
 
     def write(self, text: str) -> int:
-        self._stream.write(redact(text))
+        self._stream.write(no_controls(redact(text)))
         return len(text)
+
+    def control(self, text: str) -> None:
+        """Snitch's own cursor movement. The caller has cleaned any foreign text in it."""
+        self._stream.write(redact(text))
 
     def writelines(self, lines) -> None:
         for line in lines:
@@ -103,4 +123,4 @@ class Redacted:
 
 
 def excepthook(kind, error, tb) -> None:
-    sys.stderr.write(redact("".join(traceback.format_exception(kind, error, tb))))
+    sys.stderr.write(no_controls(redact("".join(traceback.format_exception(kind, error, tb)))))
