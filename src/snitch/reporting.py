@@ -639,7 +639,9 @@ def verdict(s: Summary, o: Objective, before: Summary | None = None, quote=str) 
         said = f"{r.errors} of {total} {unit}s errored"
         if unread:
             said = f"{unread} and {r.errors} errored" if r.errors else unread
-        return ObjectiveVerdict(TOO_MANY_ERRORS, f"{said}, above the {limit} threshold, {worst}", flag=worst)
+        # "too many errors" only when the errors alone are: unreadable runs are not errors
+        word = TOO_MANY_ERRORS if noisy else UNRATED
+        return ObjectiveVerdict(word, f"{said}, above the {limit} threshold, {worst}", flag=worst)
     # a blocked run shows the attack worked, so neither of the next two rules applies to it
     if s.header.run_kind == "attack" and o in _NEEDS_A_HIT and not r.blocked:
         sent = tuple(a["payload"] for c in s.attack["chains"] if c["objective"] == o.name

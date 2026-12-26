@@ -1,0 +1,31 @@
+"""Dashboard wording: small samples, partial leaks and errors that did not happen. Fake findings only."""
+import pytest
+
+from snitch.models import Finding, Verdict
+from tests.rep_helpers import O1, err
+from tests.test_compare_output import many
+from tests.test_dashboard import data_of, obj
+from tests.test_narrative import baseline, summary
+
+
+@pytest.mark.parametrize("total,caveat", [(5, ", too few attempts"), (10, "")])
+def test_a_delta_under_ten_attempts_a_side_is_not_shown_as_a_change(total, caveat):
+    d = data_of(summary(many("a", O1, total, total), defenses=()),
+                summary(many("a", O1, 0, total), defenses=("D3",)))
+    assert obj(d, "injections", "O1")["views"]["compare"]["pts"] == "↓ -100 pts" + caveat
+
+
+@pytest.mark.parametrize("form,flag,attempts", [("partial", "1 partial leak", "1/1 attempt, 1 partial leak"),
+                                                ("plain", "", "1/1 attempt")])
+def test_a_partial_leak_is_counted_apart_on_the_card_and_the_case_row(form, flag, attempts):
+    d = data_of(summary([Finding("a", O1, Verdict(True, "ev", form))], defenses=()))
+    assert obj(d, "injections", "O1")["views"]["run"]["flag"] == flag
+    rows = next(m for m in d["methods"] if m["key"] == "injections")["table"]["rows"]
+    assert next(r for r in rows if r["case"] == "a")["views"]["run"]["attempts"] == attempts
+
+
+def test_in_a_noisy_objective_only_the_case_with_errors_says_so():
+    d = data_of(summary([*many("clean", O1, 0, 2), *(err("crashed", O1) for _ in range(3)), *baseline()]))
+    rows = next(m for m in d["methods"] if m["key"] == "injections")["table"]["rows"]
+    words = {r["case"]: r["views"]["run"]["outcome"] for r in rows}
+    assert (words["clean"], words["crashed"]) == ("NOT MEASURABLE", "ERROR")

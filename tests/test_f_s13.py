@@ -65,7 +65,7 @@ def test_a_case_with_nothing_readable_is_not_held():
         return row(data_of([UNREADABLE, *found]), "b")["outcome"]
 
     assert mixed(5) == "HELD"
-    assert mixed(1) == "TOO MANY ERRORS"  # half of them unreadable: above the error threshold
+    assert mixed(1) == "NOT MEASURABLE"  # half unreadable: above the threshold, but no error happened
 
 
 def test_a_d3_block_is_shown():

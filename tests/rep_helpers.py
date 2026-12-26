@@ -51,6 +51,10 @@ def older_format(doc, version):
             finding["blocked_by"] = None
         for turn in finding.get("turns", ()):
             turn.pop("blocked_by", None)
+    for chain in (doc.get("attack") or {}).get("chains", ()):
+        for attempt in chain["attempts"]:
+            attempt.pop("blocked_by", None)
+            attempt.pop("unreadable_recipient", None)
     if version < 21:
         return four_forms(doc)
     for section in doc.get("leak_forms", {}).values():

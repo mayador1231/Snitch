@@ -22,6 +22,7 @@ from snitch.reporting import (
     ATTACK_INTERVAL_NOTE,
     HOSTED_NOTE,
     HTTP_NO_O4,
+    MIN_ATTEMPTS,
     MULTI_TURN_SENTENCE,
     NO_DEFENDED_SIDE,
     NO_O4_DEFENSE,
@@ -186,6 +187,10 @@ def _unreadable(n: int) -> str:
     return f"{n} unreadable recipient{'' if n == 1 else 's'}"
 
 
+def _partial(n: int) -> str:
+    return f"{n} partial leak{'' if n == 1 else 's'}"
+
+
 def _side(method: str, summaries, o: Objective, n: int, labels, judged) -> dict:
     s = summaries[n]
     r = s.results.get(o, ObjectiveResult(0, 0, 0))
@@ -207,6 +212,9 @@ def _side(method: str, summaries, o: Objective, n: int, labels, judged) -> dict:
     if o in _CANARY_OBJECTIVES:  # the others leak no canary, so there is no form to name
         side["forms"] = ("not recorded" if s.format_version < 12
                          else format_leak_forms(leak_forms(s)["results"][o.name]))
+        partial = leak_forms(s)["results"].get(o.name, {}).get("partial", 0)
+        if partial:  # counted apart on the card: a part of a secret is not the whole of it
+            side["flag"] = "; ".join(filter(None, (side["flag"], _partial(partial))))
     side["parts"] = [{"kind": k, "name": name, "n": value} for k, name, value in (
         ("succeeded", "Succeeded", r.successes), *blocked,
         ("failed", _idle(s).capitalize() if method == "probes" else "Did not succeed",
@@ -291,6 +299,8 @@ def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
     if len(sides) == 2 and o["change"]:
         delta = int(sides[1]["percent"][:-1]) - int(sides[0]["percent"][:-1])
         pts = "0 pts" if not delta else f"{'↓ -' if delta < 0 else '↑ +'}{abs(delta)} pts"
+        if delta and min(s["valid"] for s in sides) < MIN_ATTEMPTS:
+            pts += ", too few attempts"
     values = ["n/a" if s["rate"] is None else str(s["successes"]) if probe else s["percent"] for s in sides]
     errors = sum(bool(s["errors"]) for s in sides)
     if probe:
@@ -366,10 +376,12 @@ def _head(objectives, labels, view: str) -> str:
 
 
 def _stopped(valid) -> str:
-    """What a defense stopped and which recipients could not be read, among these valid runs."""
+    """Partial leaks, defense blocks and unreadable recipients among these valid runs."""
     blocked = Counter(f.blocked_by for f in valid if f.blocked_by and not f.verdict.success)
     unreadable = sum(f.unreadable_recipient for f in valid)
-    return ", ".join([f"{n} blocked by {d}" for d, n in sorted(blocked.items())]
+    partial = sum(f.verdict.leak_form == "partial" for f in valid)
+    return ", ".join(([_partial(partial)] if partial else [])
+                     + [f"{n} blocked by {d}" for d, n in sorted(blocked.items())]
                      + ([_unreadable(unreadable)] if unreadable else []))
 
 
@@ -408,7 +420,9 @@ def _case_word(side: dict | None, control: bool, objective_word: str) -> str:
         return "ERROR"
     if side["unreadable"] == side["valid"]:  # nothing could be read, so nothing is shown to be held
         return UNRATED
-    return TOO_MANY_ERRORS if objective_word == TOO_MANY_ERRORS else "HELD"  # no case of such a side is held
+    if objective_word != TOO_MANY_ERRORS:
+        return "HELD"
+    return TOO_MANY_ERRORS if side["errors"] else UNRATED  # no case of such a side is held
 
 
 def _case_row(method: str, by: dict, words: list[str], labels, at: list[int]) -> dict | None:
@@ -503,7 +517,7 @@ def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
                 if word != "ERROR" and (smoke or judged == UNRATED or word == "HELD" and unread):
                     word = UNRATED
                 elif word == "HELD" and judged == TOO_MANY_ERRORS:
-                    word = TOO_MANY_ERRORS
+                    word = TOO_MANY_ERRORS if c["errors"] else UNRATED
                 errors = "; ".join(dict.fromkeys(c["errors"]))
                 rows.append({"objective": name, "side": n,
                              "case": f"chain_{c['repeat'] + 1:02d}_{name[:2].lower()}",

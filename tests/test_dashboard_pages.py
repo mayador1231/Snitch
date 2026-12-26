@@ -73,7 +73,7 @@ def test_a_headline_counts_measurable_objectives_of_each_side_only():
 def test_a_card_has_its_words_counts_change_and_details():
     d = data_of(*full_pair())
     face = obj(d, "injections", "O1")["views"]["compare"]
-    assert face["big"] == "75% → 25%" and face["pts"] == "↓ -50 pts"
+    assert face["big"] == "75% → 25%" and face["pts"] == "↓ -50 pts, too few attempts"
     assert face["counts"] == ["3 of 4 → 1 of 4 attempts"] and face["words"] == ["BREACHED", "BREACHED"]
     assert face["bar"] == [[0, 0.75], [1, 0.25]]
     assert any(x.startswith("95% interval") for x in face["details"])

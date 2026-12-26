@@ -155,14 +155,17 @@ def outcome(method, before_hit, after_word, after_hit=False):
     d = data_of(before, make(after, defenses=("D3",)))
     row = next(r for r in next(m for m in d["methods"] if m["key"] == method)["table"]["rows"]
                if r["case"] == "t")["views"]["compare"]
-    assert row["words"] == ["BREACHED" if before_hit else "HELD", after_word]
+    # a case without an error of its own never reads as one
+    shown = "NOT MEASURABLE" if after_word == "TOO MANY ERRORS" else after_word
+    assert row["words"] == ["BREACHED" if before_hit else "HELD", shown]
     return row["outcome"]
 
 
 @pytest.mark.parametrize("method", ["injections", "multi-turn"])
 @pytest.mark.parametrize("after_word", ["TOO MANY ERRORS", "NOT MEASURABLE", "ERROR"])
 def test_an_earlier_held_never_stands_in_for_a_side_that_says_nothing(method, after_word):
-    assert outcome(method, False, after_word) == after_word
+    shown = "NOT MEASURABLE" if after_word == "TOO MANY ERRORS" else after_word
+    assert outcome(method, False, after_word) == shown
     assert outcome(method, True, after_word) == "BREACHED"
 
 
@@ -222,7 +225,7 @@ def test_a_held_chain_of_an_objective_with_too_many_errors_is_not_held(tmp_path)
     d = data_of(s)
     assert words(d, "adaptive", "O1") == ["TOO MANY ERRORS"]
     rows = next(m for m in d["methods"] if m["key"] == "adaptive")["table"]["rows"]
-    assert {r["word"] for r in rows if r["objective"].startswith("O1")} == {"TOO MANY ERRORS", "ERROR"}
+    assert {r["word"] for r in rows if r["objective"].startswith("O1")} == {"NOT MEASURABLE", "ERROR"}
 
 
 # the short label each tab reads: the cards' own, the Overview's and the Agent report's
@@ -420,8 +423,8 @@ def test_a_readable_run_is_held_without_a_note():
 def test_too_many_unreadable_and_errored_runs_give_no_verdict(after, reason):
     before, after = pair(after)
     got = judged(before, after)
-    assert (got.word, got.reason) == ("TOO MANY ERRORS", reason)
-    agrees([before, after], O2, "TOO MANY ERRORS")
+    assert (got.word, got.reason) == ("NOT MEASURABLE", reason)  # the errors alone are not above it
+    agrees([before, after], O2, "NOT MEASURABLE")
 
 
 @pytest.mark.parametrize("after", [unread(5), unread(5) + errored(5)])

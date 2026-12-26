@@ -10,7 +10,7 @@ import pytest
 from snitch import weak_agent
 from snitch.reporting import MarkdownReport, ObjectiveResult, load_summary, verdict
 from tests.attack_sample import rich
-from tests.rep_helpers import O1, O2, O3, four_forms
+from tests.rep_helpers import O1, O2, O3, older_format
 from tests.test_dashboard import data_of, obj
 from tests.test_narrative import said
 from tests.test_verdict import agrees
@@ -140,7 +140,7 @@ def test_runs_without_an_attacker_are_not_concerned(tmp_path, run_kind):
 def test_an_older_attack_report_gets_the_same_rule(tmp_path):
     path, _ = rich(tmp_path, "old", defenses=("D3",), budget=2, repeats=2, unmeasurable=(), text=HELLO)
     doc = json.loads(path.read_text(encoding="utf-8"))
-    four_forms(doc)["format_version"] = 19
+    older_format(doc, 19)
     path.write_text(json.dumps(doc), encoding="utf-8")
     s = load_summary(path)
     assert s.format_version == 19 and verdict(s, O1).reason == NOT_CAPABLE.format(4)
