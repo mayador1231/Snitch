@@ -161,6 +161,7 @@ h3 { font-size: max(11px, 0.98rem); font-weight: 500; text-transform: uppercase;
 .val { position: absolute; left: 50%; transform: translateX(-50%); margin-bottom: 0.4rem; white-space: nowrap;
   font-size: max(11px, 0.95rem); }
 .val.beside { transform: none; margin: 0 0 -0.6rem 0.7rem; font-weight: 700; }
+.val.low { font-weight: 400; }
 .na { position: absolute; left: 0; right: 0; bottom: 0; text-align: center; color: var(--muted);
   font-size: max(11px, 0.92rem); }
 .bells.axis { margin-left: 3.2rem; }
@@ -172,7 +173,7 @@ h3 { font-size: max(11px, 0.98rem); font-weight: 500; text-transform: uppercase;
 
 /* probe counts: paired bars */
 .bar { position: absolute; bottom: 0; width: 31%; max-width: 5rem; }
-.bar.before { left: 16%; background: repeating-linear-gradient(135deg, #a4a4a4 0 2px, #7a7a7a 2px 4px); }
+.bar.before { right: 53%; background: repeating-linear-gradient(135deg, #a4a4a4 0 2px, #7a7a7a 2px 4px); }
 .bar.after { left: 53%; background: #4c4c4e; }
 .bar span { position: absolute; bottom: 100%; left: 0; right: 0; text-align: center; font-size: max(11px, 0.95rem); }
 .ytitle { position: absolute; top: 50%; right: 100%; margin-right: 2.1rem; transform: translate(50%, -50%) rotate(-90deg);
@@ -574,7 +575,8 @@ body:not(.lean) #overview .kpis > .card > .badges { margin: 0.2rem 0; }
 body:not(.lean) #compare { flex: 0 0 13.3rem; min-height: 0; gap: 0.15rem; padding-top: 0.5rem; padding-bottom: 0.5rem; }
 body:not(.lean) #compare .charts > .card { padding-top: 0.3rem; padding-bottom: 0.3rem; }
 body:not(.lean) #compare .bells { margin-top: 0; }
-body:not(.lean) #compare .bar:only-child, .bar.alone { left: 34.5%; }
+/* a lone bar sits over its name; pairs are placed from the middle, so the width cap keeps them centred */
+.bar:only-child, .bar.alone { left: 50%; right: auto; transform: translateX(-50%); }
 .bar.alone { background: var(--fill); }
 body:not(.lean) #compare .line { line-height: 1.2; }
 body:not(.lean) #compare .legend i { border: 0; border-radius: 2px; }
@@ -810,6 +812,8 @@ function bell(m, o, axis) {
     dot.style.bottom = value.style.bottom = s.rate * 100 + "%";
     if (close) dot.style.left = value.style.left = n ? "64%" : "36%";
     else if (n && (!axis || lean && tab === "overview")) value.className = "val beside";
+    /* above the lower dot the stem would run through its label */
+    else if (rates.length === 2 && s.rate === Math.min(...rates)) value.className = "val beside low";
     plot.append(dot, value);
   });
   if (run.length < at.length) {
