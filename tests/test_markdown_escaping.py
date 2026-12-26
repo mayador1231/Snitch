@@ -268,7 +268,8 @@ def test_harmless_values_stay_exact_and_readable(tmp_path):
                                                                       "attacker_endpoint_fingerprint",
                                                                       "api_extra", "attacker_api_extra")]
     assert all(r.count("|") == 3 for r in header_rows)
-    last = f"| snitch_fingerprint | `{SNITCH_FINGERPRINT}` |"
+    assert f"\n| snitch_fingerprint | `{SNITCH_FINGERPRINT}` |\n" in t
+    last = "| channel | `document` |"
     assert f"\n{last}\n\n## Known limitations\n\n- {KNOWN_LIMITATIONS[0]}\n" in t
 
 
