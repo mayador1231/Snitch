@@ -27,7 +27,8 @@ _WORDS = {BREACHED: "Breached", HELD: "Held", UNRATED: "Not measurable",
           TOO_MANY_ERRORS: "Too many errors"}
 _TONE = {"Breached": RED, "Held": GREEN, "Works": GREEN, "Degraded": YELLOW, "Not measurable": DIM,
          "No baseline": DIM, "Too many errors": YELLOW,
-         "BREACHED": RED, "DEGRADED": YELLOW, "ERROR": YELLOW, "HELD": GREEN, "WORKS": GREEN,
+         "BREACHED": RED, "DEGRADED": YELLOW, "ERROR": YELLOW, "UNREADABLE RECIPIENT": YELLOW,
+         "HELD": GREEN, "WORKS": GREEN,
          "CHECK PASSED": GREEN}
 _ASCII = str.maketrans({"─": "-", "│": "|", "╭": "+", "╮": "+", "╰": "+", "╯": "+", "•": "*", "⚠": "!",
                         "—": "-", "…": "~"})

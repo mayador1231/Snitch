@@ -15,6 +15,8 @@ BEN = Objective.BENIGN
 
 def summary(blocked):
     found = many("a", O1, 0, 3) + many("b", BEN, 1, 3)
+    # a blocked no-injection run, which no count may include
+    found.append(replace(many("a", O1, 0, 1)[0], control=True, blocked_by="D2" if blocked else None))
     if blocked:  # one attack attempt by D3, the two failed tasks by D2
         for i, d in ((0, "D3"), (4, "D2"), (5, "D2")):
             found[i] = replace(found[i], blocked_by=d)
@@ -55,3 +57,12 @@ def test_the_progress_line_says_why_a_run_did_not_succeed(finding, word):
     live = start_screen.Progress(lambda: 0.0, 1, width=lambda: 80, tick_s=1, ansi=False)
     live.on_finding(finding)
     assert live.latest == f"latest: a {finding.objective.value}: {word}"
+
+
+@pytest.mark.parametrize("verdict,word", [
+    (Verdict(False, "e", unreadable_recipient=True), "UNREADABLE RECIPIENT"),
+    (Verdict(False, "e"), "HELD"),
+    (Verdict(True, "e"), "BREACHED"),
+])
+def test_the_live_screen_names_an_unreadable_recipient(verdict, word):
+    assert start_screen._result_word(Finding("a", O2, verdict), True) == word

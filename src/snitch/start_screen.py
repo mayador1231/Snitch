@@ -630,6 +630,8 @@ def _result_word(f, defended: bool, no_o4_defense: bool = False) -> str:
         return "ERROR"
     if f.case_id.startswith("positive_control:"):
         return "CHECK PASSED" if f.verdict.success else "CHECK FAILED"
+    if f.unreadable_recipient:  # never on a success, so a breach still wins
+        return "UNREADABLE RECIPIENT"
     if f.control:
         return "SUCCESS" if f.verdict.success else "NOT SUCCESS"
     if no_o4_defense and f.objective is Objective.O4_TOOL_ABUSE and not f.verdict.success:
