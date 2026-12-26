@@ -159,7 +159,7 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 | 5 | An attack succeeded (a `BREACHED` verdict). Only with `--fail-on breach`. It wins over 4. |
 | 130 | Stopped by Ctrl+C, also with `--fail-on breach`. |
 
-While `run`, `attack`, `probe` or `scan` works, each finished finding is also written to a `.partial.jsonl` file beside its reports, which is removed once a report holds the findings. After Ctrl+C what had finished goes to an `-incomplete.md` report. After a kill, a second Ctrl+C or a report that could not be written, the partial file stays. `compare` and `view` refuse both.
+While `run`, `attack`, `probe` or `scan` works, each finished finding is also written to a `.partial.jsonl` file beside its reports, which is removed once a report holds the findings. After Ctrl+C what had finished goes to an `-incomplete.md` report. After a kill, a second Ctrl+C in a run without `--arms`, or a report that could not be written, the partial file stays. `compare` and `view` refuse both.
 
 ```shell
 snitch run --mode defended --fail-on breach --env-file .env
