@@ -6,6 +6,7 @@ The source of the two sections below is `docs/spec.md`; this copy and the plan m
 
 - Python 3.12. The package, its import name and the CLI command are all `snitch`. Installed from GitHub with an editable install; never published to PyPI.
 - Supported on Windows, macOS and Linux; CI runs the tests on Windows and Linux on every pull request, and on macOS nightly and when a pull request changes the terminal code or its tests.
+- `ci-passed` covers Windows and Linux only; the macOS workflow is not a required check. If it runs on a PR, wait for it and treat a failure as blocking; if it does not run, the report says macOS was not tested.
 - Dependencies: PyYAML at runtime; pytest, pytest-xdist and ruff as development tools; nothing else without asking the user first.
 - The default test run uses no model and no network. Exactly one end-to-end test needs a running local model; it carries a `slow` marker and is skipped by default.
 - Configuration comes only from environment variables, validated once at startup. The `.env` file is never committed; the ignore file also covers caches, virtual environments and the reports folder. An `.env.example` documents every setting.
