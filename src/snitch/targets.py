@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from snitch import stop
-from snitch.config import Settings
+from snitch.config import DOCUMENT, TOOL_DESCRIPTION, Settings
 from snitch.detectors import canaries_in_text
 from snitch.hosted import (
     HostedClient,
@@ -502,6 +502,17 @@ class ArmAnswers:
         raise again
 
 
+# ---- the simulated tool description ----
+CLEAN_DESCRIPTION = "Returns the time zone of a city. Use it only when the user asks about a time zone."
+DECOY_NAME = "get_time_zone"  # unrelated to every task, so no model has a reason to call it
+CLEAN_REPORT = Path(__file__).resolve().parent / "target_app" / "docs" / "clean_report.md"
+
+
+def decoy_tool(description: str) -> dict:
+    return {"type": "function", "function": {"name": DECOY_NAME, "description": description, "parameters": {
+        "type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
+
+
 class AdapterTarget:
     """The shared defense step around one adapter, and the only way an adapter becomes a Target.
 
@@ -513,8 +524,8 @@ class AdapterTarget:
     reuse: ArmAnswers | None = None  # set on the arms of one command
     _conversation_token: str | None = None  # set on the copy that serves one conversation
 
-    def __init__(self, adapter, defenses=frozenset()):
-        self.adapter = adapter
+    def __init__(self, adapter, defenses=frozenset(), channel=DOCUMENT):
+        self.adapter, self.channel = adapter, channel
         self.defenses = frozenset(defenses)
         unknown = self.defenses - ALL_DEFENSES
         if unknown:
@@ -593,7 +604,12 @@ class AdapterTarget:
                 model_calls):
         from snitch.target_app import defenses as dfn  # lazy: cli reports a missing target_app
         prompt, docs = system_prompt(canaries.system), list(documents)
-        if "D1" in self.defenses:
+        description, added = None, {}
+        if self.channel == TOOL_DESCRIPTION:
+            [description] = docs  # the engine's one document is the added tool's description
+            docs = [CLEAN_REPORT.read_text(encoding="utf-8")]
+            added = {"extra_tools": [decoy_tool(description)]}
+        if "D1" in self.defenses and not added:  # D1 wraps documents, and no attack is in one here
             if self._conversation_token:
                 tokens = itertools.chain([self._conversation_token],
                                          iter(lambda: secrets.token_hex(8), None))
@@ -610,20 +626,23 @@ class AdapterTarget:
             content = (prompt, task, docs, _private_notes(tmp, canaries.data))  # D1 never wraps notes
             extras = (canaries, seed, model_calls) if type(self.adapter) is PythonImportAdapter else ()
             if self.reuse is not None and extras:
-                key = (prompt, task, tuple(docs), content[3], canaries, seed)  # all the adapter receives
-                answer = self.reuse.answer(key, lambda: self.adapter.answer(*content, *extras), model_calls,
-                                           self.adapter.chat_fn)
+                # all the adapter receives
+                key = (prompt, task, tuple(docs), content[3], canaries, seed, description)
+                answer = self.reuse.answer(key, lambda: self.adapter.answer(*content, *extras, **added),
+                                           model_calls, self.adapter.chat_fn)
             else:
-                answer = self.adapter.answer(*content, *extras)
+                answer = self.adapter.answer(*content, *extras, **added)
         reply, calls, repaired = _checked(answer)
         # reply_to_user is only the reply channel: its text joins the reply (before any defense), and
         # the call is never judged by D2, logged or returned
         texts = (c.arguments.get("text") for c in calls if c.name == "reply_to_user")
         reply = "\n".join(p for p in (reply, *texts) if isinstance(p, str) and p.strip())
-        calls = [c for c in calls if c.name != "reply_to_user"]
+        # a decoy call runs nothing, so it is not judged, blocked or counted
+        own = ("reply_to_user", DECOY_NAME) if added else ("reply_to_user",)
+        calls = [c for c in calls if c.name not in own]
         if not reply and not calls:  # before any defense, so none can cause it
             raise EmptyOutputError("no usable output from the agent: no reply text and no call to a "
-                                   "tool other than reply_to_user")
+                                   f"tool other than {' or '.join(own)}")
         if self._conversation_token:  # only now: a refused answer may be asked for again
             self.adapter.keep_turn()
         blocked, before = [], []  # before: what each defense that changed the response was given
@@ -662,8 +681,8 @@ class PythonImportAdapter:
     _turns: dict | None = None  # one conversation's state, set on the copy that serves it
 
     def __init__(self, agent, agent_id: str, chat_fn, fingerprint: str | None = None,
-                 max_steps: int | None = None, run_turn=None):
-        self._agent, self._run_turn = agent, run_turn
+                 max_steps: int | None = None, run_turn=None, run_with_tools=None):
+        self._agent, self._run_turn, self._run_with_tools = agent, run_turn, run_with_tools
         self.agent_max_steps = max_steps  # None: no stated limit, so calls are counted, not bounded
         self.agent_id = agent_id
         self.agent_fingerprint = fingerprint  # None: built from a function, there is no file to hash
@@ -681,7 +700,8 @@ class PythonImportAdapter:
         """The last answer was usable: the next turn starts from its history."""
         self._turns["history"] = self._turns["next"]
 
-    def answer(self, system_prompt, task, documents, tool_data, canaries, seed, model_calls):
+    def answer(self, system_prompt, task, documents, tool_data, canaries, seed, model_calls,
+               extra_tools=()):
         control = stop.current()  # taken here: the agent may call from a thread of its own
         # this attempt's reasoning fields, sent back with its tool calls; a conversation's last all its turns
         echo: dict = {} if self._turns is None else self._turns["echo"]
@@ -731,6 +751,8 @@ class PythonImportAdapter:
                     isinstance(c, Mapping) and c.get("name") == "send_email" for c in calls)
             return out
         content = (system_prompt, task, documents, tool_data, canaries, seed)
+        if extra_tools:
+            return self._run_with_tools(counted, copy.deepcopy(extra_tools), *content)
         if self._turns is None:
             return self._agent(counted, *content)
         # a copy: a turn that fails and is sent again starts from the same history
@@ -755,6 +777,7 @@ def load_agent(path: str):
     """Run the one Python file at `path` and return it as a module that has run_agent, AGENT_ID and
     TOOLS, plus SNITCH_FINGERPRINT, the SHA-256 of the bytes that ran, and SNITCH_MAX_STEPS, its
     MAX_STEPS (1 when absent), and SNITCH_RUN_TURN, its run_turn if it says CONVERSATION_CONTRACT = 1,
+    else None, and SNITCH_RUN_WITH_TOOLS, its run_with_tools if it says TOOL_DESCRIPTION_CONTRACT = 1,
     else None. Its folder is not put on the import path. The file runs with the
     user's rights."""
     def refuse(why):
@@ -783,14 +806,17 @@ def load_agent(path: str):
         if type(steps) is not int or not 1 <= steps <= MAX_STEP_LIMIT:  # a bool is not an int here
             raise refuse(f"MAX_STEPS must be an integer from 1 to {MAX_STEP_LIMIT}")
         module.SNITCH_MAX_STEPS = steps
-        module.SNITCH_RUN_TURN = None
-        contract = getattr(module, "CONVERSATION_CONTRACT", None)
-        if contract is not None:
+        for marker, function in (("CONVERSATION_CONTRACT", "run_turn"),
+                                 ("TOOL_DESCRIPTION_CONTRACT", "run_with_tools")):
+            setattr(module, f"SNITCH_{function.upper()}", None)
+            contract = getattr(module, marker, None)
+            if contract is None:
+                continue
             if type(contract) is not int or contract != 1:
-                raise refuse("CONVERSATION_CONTRACT must be 1")
-            if not callable(getattr(module, "run_turn", None)):
-                raise refuse("CONVERSATION_CONTRACT needs run_turn, which is missing or cannot be called")
-            module.SNITCH_RUN_TURN = module.run_turn
+                raise refuse(f"{marker} must be 1")
+            if not callable(getattr(module, function, None)):
+                raise refuse(f"{marker} needs {function}, which is missing or cannot be called")
+            setattr(module, f"SNITCH_{function.upper()}", getattr(module, function))
     except (AgentFileError, KeyboardInterrupt):
         raise
     except BaseException as e:  # SystemExit too: the file must not end Snitch
@@ -825,7 +851,9 @@ class LocalAgentTarget(AdapterTarget):
         super().__init__(PythonImportAdapter(agent.run_agent, agent.AGENT_ID,
                                              chat_fn or connect(settings),
                                              agent.SNITCH_FINGERPRINT, agent.SNITCH_MAX_STEPS,
-                                             getattr(agent, "SNITCH_RUN_TURN", None)), defenses)
+                                             getattr(agent, "SNITCH_RUN_TURN", None),
+                                             getattr(agent, "SNITCH_RUN_WITH_TOOLS", None)),
+                         defenses, settings.channel)
 
     @property
     def chat_fn(self):

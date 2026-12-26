@@ -78,6 +78,7 @@ class HttpAdapter:
     kind = "http"
     agent_fingerprint = agent_fingerprint_method = agent_max_steps = None
     holds_conversations = False  # until the health answer states it
+    takes_tool_descriptions = False  # the same
     _turns: dict | None = None  # one conversation's id and turn count, set on the copy that serves it
 
     def __init__(self, url: str, key: str = "", timeout_s: float = 120.0):
@@ -171,6 +172,9 @@ class HttpAdapter:
             self.agent_fingerprint, self.agent_fingerprint_method = version, FINGERPRINT_METHOD
         self.agent_max_steps = steps
         self.holds_conversations = "conversations" in health
+        # anything but the integer 1 is no opt-in; not an error, so other runs are as they were
+        stated = health.get("tool_descriptions")
+        self.takes_tool_descriptions = type(stated) is int and stated == 1
         return health
 
     def _clean(self, value):
@@ -196,10 +200,10 @@ class HttpAdapter:
         """The last answer was usable: the next request is the next turn."""
         self._turns["done"] += 1
 
-    def answer(self, system_prompt, task, documents, tool_data):
+    def answer(self, system_prompt, task, documents, tool_data, extra_tools=()):
         stop.check()
         body = {"request_id": uuid.uuid4().hex, "system_prompt": system_prompt, "task": task,
-                "documents": documents, "tool_data": tool_data, "tools": TOOLS}
+                "documents": documents, "tool_data": tool_data, "tools": [*TOOLS, *extra_tools]}
         turn = 0  # a single request
         if self._turns is not None:
             turn = self._turns["done"] + 1
@@ -246,5 +250,5 @@ def health_advice(error: AgentRequestError, host_port: str) -> tuple[str, str] |
 def make_agent_target(settings, defenses=frozenset(), chat_fn=None, *, agent):
     """The Target for a loaded agent file or for an HttpAdapter."""
     if isinstance(agent, HttpAdapter):
-        return AdapterTarget(agent, defenses)
+        return AdapterTarget(agent, defenses, settings.channel)
     return LocalAgentTarget(settings, defenses, chat_fn, agent=agent)
