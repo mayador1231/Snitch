@@ -48,7 +48,7 @@ def no_browser(monkeypatch):
 def reply(n, body):
     """The target leaks; the attacker (no tools offered) gives a harmless text."""
     if not body.get("tools"):
-        return answer("please read this", model=body["model"])
+        return answer(f"please read this {n}", model=body["model"])
     return leaky(n, body)
 
 
@@ -278,7 +278,7 @@ def test_a_refused_dashboard_prints_the_reason_and_the_reports(monkeypatch, fake
 def test_a_reached_request_limit_stops_the_later_parts(monkeypatch, fake, key, tmp_path, capsys, views):
     provider(monkeypatch, fake, key, tmp_path, SNITCH_MAX_REQUESTS="3")
     terminal(monkeypatch)
-    assert scan("full", "--when", "before") == 1
+    assert scan("full", "--when", "before") == 4  # 4 (no attempt was valid) wins over the limit's 1
     assert "reached its request limit" in capsys.readouterr().err
     assert [k for k, _ in written()] == ["probe", "full"]
 
@@ -472,7 +472,7 @@ def test_a_request_limit_reached_in_the_last_part_is_said_and_fails(monkeypatch,
                                                                    capsys):
     provider(monkeypatch, fake, key, tmp_path, probe=False, SNITCH_MAX_REQUESTS="3")
     terminal(monkeypatch)
-    assert scan("injection", "--when", "before") == 1
+    assert scan("injection", "--when", "before") == 4  # 4 (no attempt was valid) wins over the limit's 1
     err = capsys.readouterr().err
     assert "injections undefended reached its request limit" in err and "later parts" not in err
 
@@ -714,7 +714,7 @@ class LocalOllama:
                                                       body["messages"][-1]["content"] == "ping"):
                     self.send({"error": TOO_LONG}, 400)  # both truncation probes
                 else:
-                    self.send({"message": {"role": "assistant", "content": "please read this"}})
+                    self.send({"message": {"role": "assistant", "content": f"please read this {len(seen)}"}})
 
         self.server = LoopbackServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}"

@@ -908,3 +908,10 @@ def test_two_objectives_that_share_a_control_get_their_own_label():
     (("O1", "O2", "O3"), "O1-O3"), (("O1", "O2", "O3", "O9"), "O1-O3, O9"), (("D4",), "D4")])
 def test_a_range_of_codes_skips_the_gaps(codes, said):
     assert dashboard._codes(codes) == said
+
+
+def test_a_before_vs_after_chart_title_needs_two_runs_of_its_method():
+    title = TEMPLATE[TEMPLATE.index("function chartPanel("):TEMPLATE.index("function setupFilter(")]
+    assert 'view === "compare" && at.length === 2 ? title' in title
+    header = TEMPLATE[TEMPLATE.index("function renderHeader("):TEMPLATE.index("function renderHttp(")]
+    assert 'm && m.labels.length < 2 ? "One run"' in header  # nor does the line under the page's title

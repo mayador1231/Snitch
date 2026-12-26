@@ -9,7 +9,7 @@ requires-python = ">=3.12"
 dependencies = ["pyyaml"]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-xdist", "ruff==0.17.6"]
+dev = ["pytest", "pytest-xdist", "ruff==0.17.8"]
 graph = ["langgraph"]  # optional: snitch attack --langgraph
 
 [project.scripts]

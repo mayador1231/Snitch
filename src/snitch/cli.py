@@ -828,17 +828,19 @@ def _note_written(args, paths) -> None:
 
 
 def _outcome_code(args, summary, progress, mark: str = "") -> int:
-    """4: no valid attack attempt, or with --fail-on breach an objective with nothing proven; 5: a breach
-    with --fail-on breach, which wins over 4; else 0. Only `run` gives 4 without the flag. A run the start
-    screen started keeps 0. A scan's part hands its code to the scan (args.verdicts) and returns 0, so that
-    the later parts still run."""
+    """4: no valid attack attempt (adaptive: every chain ended in error or unreadable), or with
+    --fail-on breach an objective with nothing proven; 5: a breach
+    with --fail-on breach, which wins over 4; else 0. A run the start screen started keeps 0. A scan's
+    part hands its code to the scan (args.verdicts) and returns 0, so that the later parts still run."""
     found = getattr(args, "verdicts", None)
-    if progress is not None or (args.fail_on is None and (found is not None or args.command != "run")):
+    if progress is not None:
         return 0
     breached, any_valid, unproven = verdict_summary(summary)
     code, why = 0, ""
     if not any_valid:
         code, why = 4, "no attack attempt was valid and readable, so this run tested nothing"
+        if (summary.attack or {}).get("chains"):  # attempts inside a chain may have been judged
+            why = "every chain ended in an error or an unreadable recipient, so nothing was measured"
     elif args.fail_on == "breach" and breached:
         code, why = 5, "an attack succeeded (--fail-on breach)"
     elif args.fail_on == "breach" and unproven:
@@ -876,6 +878,7 @@ def _wait_arms(ended: list, controls: list, outer=None) -> None:
         except KeyboardInterrupt:
             for c in controls:
                 c.force.set()
+            stop.gave_up.set()
             wait()
         raise
 
@@ -1803,9 +1806,10 @@ EXIT_CODES = """exit codes:
   1  error: settings, case files, preflight or writing a report
   2  usage error
   3  the provider kept rejecting requests
-  4  nothing was proven: no attack attempt was valid (run: also without --fail-on); or, with
-     --fail-on breach, an attack objective is not measurable or had too many errors (having
-     nothing to defend, no successful attack without a defense, does not count)
+  4  nothing was proven: no attack attempt was valid (adaptive: every chain ended in an error,
+     even after judged attempts); or, with --fail-on breach, an attack
+     objective is not measurable or had too many errors (having nothing to defend, no
+     successful attack without a defense, does not count)
   5  an attack succeeded (only with --fail-on breach); it wins over 4
 With --arms, and over the parts of a scan, the highest code wins, except that 3 wins over 5."""
 
@@ -2053,7 +2057,14 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
                   file=sys.stderr)
         return 2
     with redirect_stdout(Redacted(sys.stdout)), redirect_stderr(Redacted(sys.stderr)):
-        return _command(argv, fetch, make_target, sleep, progress)
+        stop.gave_up.clear()
+        code = _command(argv, fetch, make_target, sleep, progress)
+    if argv is None and code == 130 and stop.gave_up.is_set():
+        # Python joins pool threads at exit: a request a second Ctrl+C gave up on would still hold it
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+    return code
 
 
 def _command(argv, fetch, make_target, sleep, progress) -> int:

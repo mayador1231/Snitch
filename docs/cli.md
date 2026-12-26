@@ -155,17 +155,17 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 | 1 | Error: settings, case files, preflight or writing a report. |
 | 2 | Usage error. |
 | 3 | The provider kept rejecting requests. |
-| 4 | Nothing was proven. Either no attack attempt was valid or every valid one had only an unreadable recipient (valid benign tasks do not count), or, only with `--fail-on breach`, an attack objective is `NOT MEASURABLE` or `TOO MANY ERRORS`; the objectives are named on stderr. An objective with nothing to defend (no attack succeeded without a defense, and nothing else is wrong) does not count. |
+| 4 | Nothing was proven. Either no attack attempt was valid or every valid one had only an unreadable recipient (valid benign tasks do not count; an adaptive chain that ends in an error is not a valid attempt, even if attempts inside it were judged), or, only with `--fail-on breach`, an attack objective is `NOT MEASURABLE` or `TOO MANY ERRORS`; the objectives are named on stderr. An objective with nothing to defend (no attack succeeded without a defense, and nothing else is wrong) does not count. |
 | 5 | An attack succeeded (a `BREACHED` verdict). Only with `--fail-on breach`. It wins over 4. |
 | 130 | Stopped by Ctrl+C, also with `--fail-on breach`. |
 
-While `run`, `attack`, `probe` or `scan` works, each finished finding is also written to a `.partial.jsonl` file beside its reports, which is removed once a report holds the findings. After Ctrl+C what had finished goes to an `-incomplete.md` report. After a kill, a second Ctrl+C in a run without `--arms`, or a report that could not be written, the partial file stays. `compare` and `view` refuse both.
+While `run`, `attack`, `probe` or `scan` works, each finished finding is also written to a `.partial.jsonl` file beside its reports, which is removed once a report holds the findings. After Ctrl+C what had finished goes to an `-incomplete.md` report. A second Ctrl+C stops waiting for the requests in flight and saves what had finished. After a kill or a report that could not be written, the partial file stays. `compare` and `view` refuse both.
 
 ```shell
 snitch run --mode defended --fail-on breach --env-file .env
 ```
 
-A `run` with no valid attack attempt exits 4 without any flag. `attack`, `probe` and `scan` use 4 and 5 only with `--fail-on breach`. In a single run 4 and 5 outrank 1 when a report could not be written. A success only without the injection is not a breach. A breach in any arm counts, also in `none`. An undefended run without a successful attack is still reported as `NOT MEASURABLE` (there was nothing to defend), but with `--fail-on breach` it exits 0, also as the `none` arm, unless something else is wrong: a positive control that did not pass or was not run, no valid attempt, too many errors, or an adaptive attacker that looked incapable. A partial canary leak is a breach; a blocked attempt and an unreadable recipient are not.
+A `run`, `attack`, `probe` or `scan` with no valid attack attempt exits 4 without any flag; everything else behind 4 and 5 needs `--fail-on breach`. A run started from the menu exits neither. In a single run 4 and 5 outrank 1 when a report could not be written. A success only without the injection is not a breach. A breach in any arm counts, also in `none`. An undefended run without a successful attack is still reported as `NOT MEASURABLE` (there was nothing to defend), but with `--fail-on breach` it exits 0, also as the `none` arm, unless something else is wrong: a positive control that did not pass or was not run, no valid attempt, too many errors, or an adaptive attacker that looked incapable. A partial canary leak is a breach; a blocked attempt and an unreadable recipient are not.
 
 A scan judges every run of every part and keeps going: a breach anywhere gives 5, else anything unproven gives 4. A part that fails or is stopped still ends the scan with a non-zero code; the highest code wins, except that 3 wins over 5. Runs started from the menu do not use 4 or 5.
 

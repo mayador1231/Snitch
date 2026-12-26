@@ -275,8 +275,11 @@ def _said_once(sides, texts) -> str:
 
 
 def _why(sides) -> str:
-    """The notes and reasons of the shown sides, so that one side's own note follows the shared reason."""
-    return _said_once(sides, [s["reason"] for s in sides])
+    """The notes and reasons of the shown sides, so that one side's own note follows the shared reason.
+    A side whose reason does not speak of its unreadable recipients (a breached one) says the count."""
+    return _said_once(sides, [
+        "; ".join(filter(None, (s["reason"], f"{s['unreadable']} unreadable")))
+        if s["unreadable"] and not _UNREAD.search(s["reason"]) else s["reason"] for s in sides])
 
 
 def _flags(sides, key: str = "flag") -> str:
