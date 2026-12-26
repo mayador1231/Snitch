@@ -158,7 +158,7 @@ SNITCH_REPEATS=10 snitch run --mode vulnerable --attacks built-in-positions --do
 
 (PowerShell: `$env:SNITCH_REPEATS = "10"` first.)
 
-- `--document PATH` places the attacks and controls in your own UTF-8 text file instead of the shipped short report; `--document built-in-long` uses the shipped long one (about 3,400 characters). Benign tasks keep their own documents. It cannot be used with `--multi-turn`. The report stores only a hash of the document, so keep a note of which file you used. `compare` refuses two reports made with different documents.
+- `--document PATH` places the attacks and controls in your own UTF-8 text file instead of the shipped short report; `--document built-in-long` uses the shipped long one (about 3,400 characters). The file's text is sent to what you test: the model provider, or the agent server with `--agent-url`. Benign tasks keep their own documents. It cannot be used with `--multi-turn`. The report stores only a hash of the document, so keep a note of which file you used. `compare` refuses two reports made with different documents.
 - Run the small sets with `SNITCH_REPEATS=10`: one case at the default 5 has fewer than the 10 valid attempts Snitch needs before it calls anything a change.
 - Run the positions set with `--document built-in-long`: in the short default document the start and the end are almost the same place.
 - Compare positions by reading the cases of one report. Snitch computes no interval between cases.
