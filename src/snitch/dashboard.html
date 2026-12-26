@@ -1426,9 +1426,9 @@ function chartPanel(m, objectives) {
   if (one) return outcomeRows(m, objectives);
   const probe = m.key === "probes";
   const title = probe ? "Before vs after count by probe objective" : "Before vs after by objective";
-  const head = add(el("div", "head-row"), el("h2", null, view === "compare" ? title
+  const at = shownSides(m);  /* a method with one run has nothing to compare */
+  const head = add(el("div", "head-row"), el("h2", null, view === "compare" && at.length === 2 ? title
     : probe ? "Count by probe objective" : "By objective"), probe ? el("span", "tag", "Counts") : chartSwitch());
-  const at = shownSides(m);
   const key = probe ? sideLegend(at.map((i) => m.side_titles[i]))
     : chartTab === "outcome" ? outcomeLegend([m])
     : m.key === "adaptive" ? null : sideLegend(at.map((i) => sideName(m, i)));
@@ -2055,7 +2055,9 @@ function renderPills() {
 function renderHeader() {
   const [title, lead, hint] = TITLES[tab];
   $("title").textContent = title;
-  const side = (D.views.find((v) => v.key === view) || { label: "One run, no after report" }).label;
+  const m = method(tab);
+  const side = m && m.labels.length < 2 ? "One run"  /* a method with one report compares nothing */
+    : (D.views.find((v) => v.key === view) || { label: "One run, no after report" }).label;
   const named = tab === "adaptive" ? "Adaptive (k=" + method(tab).k + ")" : lead;
   $("subtitle").textContent = [named, side, D.notice].filter((t) => t).join(" · ");
   $("search").placeholder = hint;
@@ -2063,7 +2065,6 @@ function renderHeader() {
   $("views").hidden = !two;
   $("views").replaceChildren(...D.views.map((v) => button("", v.label, v.key === view,
     () => { view = v.key; redraw('#views [aria-pressed="true"]'); })));
-  const m = method(tab);
   const [line, files] = m ? m.ident : [D.ident, D.files];
   const about = overlay("", files || "Run details", [list(D.methods.map((x) => x.name + ": " + x.run_line))]);
   about.querySelector("summary").title = files;
