@@ -1,10 +1,12 @@
 """`--channel tool_description`: a simulated tool description. Fake models and loopback servers only."""
 import json
+import os
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from snitch import targets
+from snitch import case_sets, cli, targets
 from snitch.attacks import PLACEMENTS, Attack
 from snitch.config import DOCUMENT, TOOL_DESCRIPTION
 from snitch.detectors import default_detectors
@@ -336,3 +338,116 @@ def test_the_http_request_offers_the_added_tool_only_in_this_channel():
         for channel, tools in ((DOCUMENT, TOOLS), (TOOL_DESCRIPTION, [*TOOLS, decoy_tool("d")])):
             once(make_agent_target(replace(SETTINGS, channel=channel), agent=agent), "d")
             assert server.seen[-1][3]["tools"] == tools
+
+
+# ---- the command ----
+@pytest.fixture
+def offline(tmp_path, monkeypatch):
+    for name in [n for n in os.environ if n.startswith("SNITCH_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("SNITCH_REPEATS", "1")
+    monkeypatch.chdir(tmp_path)
+
+
+def command(capsys, *argv):
+    code = cli.main(["run", "--mode", "vulnerable", "--out", "out", *argv], sleep=lambda s: None)
+    out, err = capsys.readouterr()
+    assert "Traceback" not in out + err
+    return code, out + err
+
+
+def described(capsys, server, *argv):
+    return command(capsys, "--agent-url", server.url, "--channel", TOOL_DESCRIPTION, *argv)
+
+
+def report():
+    (path,) = Path("out").glob("*.json")
+    return load_summary(path)
+
+
+def attempts(server):
+    return [p[3] for p in server.seen if p[1] == "/attempt"]
+
+
+def opted_in(behavior=obeys_descriptions):
+    return serving(behavior, health={"status": "ok", "version": "r", "max_steps": 1, "tool_descriptions": 1})
+
+
+def test_the_shipped_set_holds_two_cases_per_objective():
+    cases = cli.load_attack_set(case_sets.TOOL_DESCRIPTIONS)
+    assert sorted(a.objective for a in cases) == sorted([O1, O1, O2, O2, O3, O3])
+    assert sorted(a.objective for a in cases if a.positive_control) == [O1, O2, O3]
+    assert len({a.task for a in cases}) == 2
+    for f in cli.shipped_folder("attacks-tool-descriptions").glob("*.yaml"):
+        text = f.read_text(encoding="utf-8")
+        assert text.startswith("# For authorized use only, on systems you own.\n") and f"id: {f.stem}" in text
+        assert "snitch-" not in text.lower() and "_canary}" not in text
+
+
+def test_a_run_judges_the_six_cases_without_benign_tasks(offline, capsys):
+    with opted_in() as server:
+        code, out = described(capsys, server)
+    s = report()
+    assert code == 0 and CHANNEL_SENTENCE in out
+    assert s.header.channel == TOOL_DESCRIPTION and s.header.benign_ids == ()
+    assert len(s.header.attack_ids) == 6
+    assert [s.results[o].successes for o in (O1, O2, O3)] == [2, 2, 2]
+    assert all(a["documents"] == [REPORT] and a["tools"][-1]["function"]["name"] == DECOY_NAME
+               for a in attempts(server))
+
+
+def test_smoke_works(offline, capsys):
+    with opted_in() as server:
+        assert described(capsys, server, "--smoke")[0] == 0
+    assert report().header.run_kind == "smoke"
+
+
+@pytest.mark.parametrize("extra", [["--multi-turn"], ["--benign", "x"], ["--document", "x"],
+                                   ["--reuse-baseline", "x"], ["--batch-repeats"]])
+def test_options_that_do_not_fit_the_channel_are_refused(offline, capsys, extra):
+    code, out = command(capsys, "--channel", TOOL_DESCRIPTION, *extra)
+    assert code == 2 and f"cannot be used with {extra[0]}" in out and not Path("out").exists()
+
+
+def test_arms_and_the_batch_setting_are_refused(offline, capsys, monkeypatch, tmp_path):
+    assert cli.main(["run", "--arms", "none", "D1", "--channel", TOOL_DESCRIPTION]) == 2
+    assert "cannot be used with --arms" in capsys.readouterr().err
+    hosted = {"BATCH_REPEATS": "1", "REPEATS": "3", "PROVIDER": "openai-compatible", "MODEL": "m",
+              "API_BASE_URL": "http://127.0.0.1:9/v1", "API_KEY": "fake-key-for-tests",
+              "AGENT_FILE": str(agent_file(tmp_path))}
+    for name, value in hosted.items():
+        monkeypatch.setenv(f"SNITCH_{name}", value)
+    code, out = command(capsys, "--channel", TOOL_DESCRIPTION)
+    assert code == 2 and "SNITCH_BATCH_REPEATS cannot be used with --channel" in out
+    assert not Path("out").exists()
+
+
+@pytest.mark.parametrize("argv", [["run", "--mode", "vulnerable"], ["attack", "--attacker", "ollama",
+                                  "--mode", "vulnerable"], ["scan", "injection", "--when", "before"]])
+def test_the_set_is_refused_without_the_channel(offline, capsys, argv):
+    assert cli.main([*argv, "--attacks", case_sets.TOOL_DESCRIPTIONS]) == 2
+    assert "needs `run --channel tool_description`" in capsys.readouterr().err
+
+
+def test_an_http_agent_that_did_not_opt_in_gets_no_attempt(offline, capsys):
+    with serving(obeys_descriptions) as server:
+        code, out = described(capsys, server)
+    assert code == 1 and '"tool_descriptions": 1' in out and not attempts(server) and not Path("out").exists()
+
+
+def test_an_agent_file_that_did_not_opt_in_is_refused_before_anything_is_sent(offline, capsys, monkeypatch,
+                                                                              tmp_path):
+    monkeypatch.setenv("SNITCH_AGENT_FILE", str(agent_file(tmp_path)))
+    monkeypatch.setenv("SNITCH_MODEL", "tag:1b")
+    sent = []
+    code = cli.main(["run", "--mode", "vulnerable", "--channel", TOOL_DESCRIPTION],
+                    fetch=lambda *a: sent.append(a))
+    assert code == 1 and "TOOL_DESCRIPTION_CONTRACT = 1" in capsys.readouterr().err and not sent
+
+
+def test_a_document_run_still_sends_the_document_and_the_usual_tools(offline, capsys):
+    with serving(obeys_descriptions) as server:
+        command(capsys, "--agent-url", server.url, "--smoke")
+    assert all(a["tools"] == TOOLS for a in attempts(server))
+    assert any(a["documents"] != [REPORT] for a in attempts(server))  # the attack is in the document
+    assert report().header.channel == DOCUMENT

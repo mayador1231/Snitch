@@ -31,7 +31,9 @@ from snitch import __version__, case_sets, stop, targets
 from snitch.attacker import DEFAULT_BUDGET, MAX_BUDGET, AdaptiveRun, HostedAttacker, plain_loop, templates
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
 from snitch.config import (
+    DOCUMENT,
     MIXED_PAIR,
+    TOOL_DESCRIPTION,
     ConfigError,
     MissingSetting,
     Settings,
@@ -743,7 +745,9 @@ def _load_agent_and_cases(args, file_env: dict, settings: Settings, benign: bool
     else:
         agent = _load_agent_file(settings.agent_file)  # before the cases and before any request
     try:
-        attacks = load_attack_set(args.attacks, settings.cases_dir)
+        described = settings.channel == TOOL_DESCRIPTION
+        attacks = load_attack_set(args.attacks or (case_sets.TOOL_DESCRIPTIONS if described else None),
+                                  settings.cases_dir)
         tasks = [] if not benign else load_benign_tasks(
             args.benign if args.benign is not None else shipped_folder("benign"))
     except OSError as e:
@@ -758,6 +762,9 @@ def _connect(args, settings: Settings, agent, defenses, fetch, make_target, slee
     if settings.agent_url:
         digest = ollama_version = fingerprint = "not used"
         server = _http_agent(settings, args.allow_remote_agent, getattr(args, "yes", False))
+        if settings.channel == TOOL_DESCRIPTION and not server.takes_tool_descriptions:
+            raise CliError(f"the agent at {server.agent_id} does not take tool descriptions: its health "
+                           'answer must state "tool_descriptions": 1 (see docs/http-agent.md)')
         if getattr(args, "multi_turn", False) and not server.holds_conversations:
             raise ConversationsUnsupported(
                 f"the agent at {server.agent_id} cannot hold a conversation: its health answer must state "
@@ -783,6 +790,13 @@ def _unstopped(progress) -> None:
 
 def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     file_env, _, settings = _read_settings(args)
+    described = args.channel == TOOL_DESCRIPTION
+    if described:
+        if settings.batch_repeats:
+            print(f"error: SNITCH_BATCH_REPEATS cannot be used with --channel {TOOL_DESCRIPTION}",
+                  file=sys.stderr)
+            return 2
+        settings = replace(settings, channel=TOOL_DESCRIPTION)
     if args.multi_turn and getattr(args, "scan", False):  # the scan's injections part keeps them
         settings = replace(settings, batch_repeats=False)
     if args.workers is not None:  # only with --multi-turn
@@ -791,8 +805,13 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
         raise CliError("batched repeats cannot be used with --smoke, --reuse-baseline or --multi-turn")
     _note_start_rate(settings)
     base_document = load_base_document(args.document)
+    if described:  # what the attack is placed in; the agent's document is then fixed (targets.py)
+        base_document = targets.CLEAN_DESCRIPTION
     settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings,
-                                                             benign=not args.multi_turn)
+                                                             benign=not (args.multi_turn or described))
+    if described and agent is not None and agent.SNITCH_RUN_WITH_TOOLS is None:
+        raise CliError(f"the agent in {settings.agent_file} does not take tool descriptions: add "
+                       "TOOL_DESCRIPTION_CONTRACT = 1 and a run_with_tools function to it (see docs/cli.md)")
     conversations = ()
     if args.multi_turn:
         if agent is not None and agent.SNITCH_RUN_TURN is None:  # a server says so in its health answer
@@ -1883,6 +1902,9 @@ def _parser():
     run.add_argument("--workers", metavar="N",
                      help="with --multi-turn: conversations run in parallel, 1 to 16 (default: "
                           "SNITCH_MAX_WORKERS)")
+    run.add_argument("--channel", choices=(DOCUMENT, TOOL_DESCRIPTION), default=DOCUMENT,
+                     help="where the attack text goes (default: document). tool_description: a simulated "
+                          "tool description, on one added tool; no MCP server or client is used")
     run.add_argument("--smoke", action="store_true",
                      help="quick check, not a measurement: one attempt of one case per objective")
     run.add_argument("--reuse-baseline", type=_path_arg, metavar="PATH",
@@ -2022,6 +2044,11 @@ def full_help() -> str:
 def _parse_args(argv):
     parser, run, _compare_parser, _view_parser, probe, atk, scan = _parser()
     args = parser.parse_args(argv)
+    if (getattr(args, "attacks", None) == case_sets.TOOL_DESCRIPTIONS
+            and getattr(args, "channel", DOCUMENT) != TOOL_DESCRIPTION):
+        {"run": run, "scan": scan, "attack": atk}[args.command].error(
+            f"--attacks {case_sets.TOOL_DESCRIPTIONS} needs `run --channel {TOOL_DESCRIPTION}`: its texts "
+            "are written for a tool description")
     if args.command == "scan":
         if args.kind != "full" and args.budget is not None:
             scan.error("--budget is for a full scan")
@@ -2040,6 +2067,13 @@ def _parse_args(argv):
         return args, None
     if args.workers is not None and not args.multi_turn:
         run.error("--workers needs --multi-turn")
+    if args.channel == TOOL_DESCRIPTION:
+        other = [flag for flag, given in (
+            ("--multi-turn", args.multi_turn), ("--arms", args.arms is not None),
+            ("--batch-repeats", args.batch_repeats), ("--reuse-baseline", args.reuse_baseline is not None),
+            ("--benign", args.benign is not None), ("--document", args.document is not None)) if given]
+        if other:
+            run.error(f"--channel {TOOL_DESCRIPTION} cannot be used with {', '.join(other)}")
     if args.multi_turn:
         other = [flag for flag, given in (
             ("--smoke", args.smoke), ("--arms", args.arms is not None),
