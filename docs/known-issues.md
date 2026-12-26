@@ -91,6 +91,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 - With your own `--document`, `middle_section` ignores Markdown structure: it can cut inside a code fence or an HTML comment (the payload is then read as code, or hidden), or right after a heading, so the middle case is not comparable with the start and end ones.
 - A secret given to a tool other than `send_email`, such as a fetch tool, is not seen.
 - The long document (`--document built-in-long`) has not been measured with a model at the default timeout.
+- The `built-in-tool-results` cases are a simulated MCP-style tool result: JSON text inside the document, not a message from an MCP server or client. They say nothing about how a real MCP client delivers or separates tool results. Not measured with a model yet.
 
 ## Adaptive attacker (`src/snitch/attacker.py`, `src/snitch/weak_agent.py`)
 
