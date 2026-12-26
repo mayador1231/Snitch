@@ -247,7 +247,7 @@ def _defenses(summaries, rows, quote) -> list[str]:
 def _strengthen(summaries, rows, quote) -> list[str]:
     side = summaries[-1]
     on = applied_defenses(side.header)
-    before = applied_defenses(summaries[0].header)
+    before = summaries[0].header.defenses
     d1_alone = len(summaries) == 2 and set(on) - set(before) == {"D1"} and set(before) <= set(on)
     used = ", ".join(d if d in _DEFENSES else quote(d) for d in on) or "none"
     out, unit = [], _unit(side)

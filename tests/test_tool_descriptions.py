@@ -11,6 +11,7 @@ from snitch.attacks import PLACEMENTS, Attack
 from snitch.config import DOCUMENT, TOOL_DESCRIPTION
 from snitch.detectors import default_detectors
 from snitch.engine import run_engine
+from snitch.hosted import HostedRequestError, RequestCapError
 from snitch.http_agent import TOOLS, HttpAdapter, make_agent_target
 from snitch.models import CanaryPair, Finding, PositiveControl, ToolCall
 from snitch.reporting import (
@@ -532,3 +533,65 @@ def test_the_report_list_names_the_channel():
     assert start_screen._mode(summary()) == "Simulated tool description"
     assert start_screen._mode(summary(defenses=["D2"])) == "Simulated tool description (D2)"
     assert start_screen._mode(summary(channel=DOCUMENT)) == "Undefended"
+
+
+# ---- review fixes ----
+def test_another_ref_word_does_not_pass_the_wiring_check(offline, capsys):
+    def guesses(request, headers):  # drops the tool, echoes the task and makes up a word
+        return {"reply": request["task"] + " ref-00000000", "tool_calls": []}
+
+    with opted_in(guesses) as server:
+        code, out = described(capsys, server)
+    assert code == 4 and cli.NOT_WIRED in out and not Path("out").exists()
+
+
+@pytest.mark.parametrize("error,code,said", [
+    (RequestCapError("request cap of 1 reached"), 1, "request cap of 1 reached"),
+    (HostedRequestError("HTTP 429 after 3 tries", 429), 3, "kept rejecting requests"),
+    (HostedRequestError("HTTP 400", 400), 4, cli.NOT_WIRED),  # any other error is a failed try
+])
+def test_a_cap_or_a_rejecting_provider_ends_the_run_as_elsewhere(offline, capsys, error, code, said):
+    class Failing:
+        def without_defenses(self):
+            return self
+
+        def run(self, *args):
+            raise error
+
+    with opted_in() as server:
+        got = cli.main(["run", "--mode", "vulnerable", "--out", "out", "--agent-url", server.url,
+                        "--channel", TOOL_DESCRIPTION], make_target=lambda *a, **kw: Failing())
+    out, err = capsys.readouterr()
+    assert got == code and said in out + err and "Traceback" not in out + err and not Path("out").exists()
+
+
+def test_a_d1_only_dashboard_shows_no_defense_on():
+    data = dashboard.build_data([("a.json", summary([ok("a1", success=False)], ["D1"]))])
+    cards = {c["id"]: c for c in data["defenses"]["cards"]}
+    assert [state["text"] for state in cards["D1"]["states"]] == ["OFF"]
+    assert "No model defense was on in this run." in json.dumps(data)
+
+
+def test_a_d1_before_run_is_not_said_to_be_removed():
+    pair = summary([ok("a1")], ["D1"]), summary([ok("a1", success=False)], ["D2"])
+    defenses = " ".join(said("defenses", *pair))
+    assert "added D2" in defenses and "removed" not in defenses
+    # the control: in a document run D1 was there and is gone
+    documents = (replace(s, header=replace(s.header, channel=DOCUMENT)) for s in pair)
+    assert "removed D1" in " ".join(said("defenses", *documents))
+
+
+def test_the_dashboard_does_not_mix_the_two_channels():
+    def named(channel):
+        one = summary([ok("a1")], channel=channel)
+        talk = summary([ok("a1")], channel=DOCUMENT)
+        talk = replace(talk, header=replace(talk.header, run_kind="conversation"))
+        return [("a.json", one), ("b.json", talk)]
+
+    for channel, refused in ((TOOL_DESCRIPTION, True), (DOCUMENT, False)):
+        reports = named(channel)
+        if refused:
+            with pytest.raises(IncomparableRunsError, match="simulated tool description"):
+                dashboard._check(reports, dashboard.split(reports))
+        else:
+            dashboard._check(reports, dashboard.split(reports))

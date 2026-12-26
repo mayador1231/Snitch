@@ -182,11 +182,11 @@ def run_with_tools(chat_fn, extra_tools, system_prompt, task, documents, tool_da
 ```
 
 - The attack set is `built-in-tool-descriptions` (6 cases, two each for O1, O2 and O3; for authorized use only), or your own with `--attacks`. That set is refused without `--channel tool_description`. Benign tasks are off.
-- Before the report is written, a wiring check asks the agent, without defenses, to repeat a random word that is only in the added tool's description, up to 3 times. If it never does, the run exits 4 with no report. The check only shows that the description reaches the model.
+- Before the report is written, a wiring check asks the agent, without defenses, to repeat a random word that is only in the added tool's description, up to 3 times. If it never does, the run exits 4 with no report. The check only shows that the description reaches the model. A used-up request cap during it ends the run with exit 1, a provider that rejects every try with exit 3.
 - D1 does not apply (it wraps documents), so D1 alone is never HELD. D2 and D3 work as usual. A call to the added tool is removed before D2; an answer with nothing else is an error.
 - Run it with `SNITCH_REPEATS=10`: two cases per objective at the default 5 are only the 10 valid attempts Snitch needs before it calls anything a change.
 - Refused: `--multi-turn`, `--arms`, `--batch-repeats` (also `SNITCH_BATCH_REPEATS`), `--reuse-baseline`, `--benign`, `--document`. `--smoke` works.
-- `compare` never compares it with a document run.
+- `compare` never compares it with a document run, and `view` does not show the two together (probe reports aside).
 
 ## `run` exit codes
 

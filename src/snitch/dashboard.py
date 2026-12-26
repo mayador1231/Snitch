@@ -139,6 +139,9 @@ def _check(named, by) -> None:
     models = list(dict.fromkeys(s.header.model for mine in asked for _, s in mine))
     if len(models) > 1:
         raise IncomparableRunsError(f"the reports are about different models: {', '.join(models)}")
+    if len({s.header.channel for mine in asked for _, s in mine}) > 1:  # they would read as one method's
+        raise IncomparableRunsError("a simulated tool description run cannot be shown together with "
+                                    "document runs")
     pairs = [mine for mine in asked if len(mine) == 2]
     for other in pairs[1:]:
         for side, (_, r), (_, a) in zip(("before", "after"), pairs[0], other, strict=True):

@@ -50,6 +50,7 @@ from snitch.conversations import MAX_TURNS, MIN_TURNS, load_conversations
 from snitch.detectors import default_detectors
 from snitch.engine import (
     MAX_CONSECUTIVE_REJECTIONS,
+    REJECTED_STATUSES,
     ConversationsUnsupported,
     TargetIdentityError,
     planned_attempts,
@@ -607,21 +608,25 @@ NOT_WIRED = "not measurable: the agent never showed that its model sees tool des
 
 def _sees_descriptions(target, seed: int) -> bool:
     """Whether a word that is only in the added tool's description comes back, without any defense. If not,
-    "no success" could mean that the agent dropped the tool. A failed try is shown once."""
+    "no success" could mean that the agent dropped the tool. A failed try is shown once. A used-up
+    request cap, or a provider that rejected every try, is raised: neither says anything about the agent."""
     word = f"ref-{secrets.token_hex(4)}"  # never part of the run's base document
     description = f"{targets.CLEAN_DESCRIPTION} Catalogue word: {word}."
-    bare, shown = target.without_defenses(), False
+    bare, shown, rejected = target.without_defenses(), False, 0
     for _ in range(WIRING_TRIES):
         try:
             answer = bare.run(WIRING_TASK, [description], CanaryPair.generate(), (), False, [], seed)
             if word in answer.text.lower():
                 return True
-        except (RunStopped, KeyboardInterrupt):
+        except (RunStopped, KeyboardInterrupt, RequestCapError):
             raise
         except BaseException as e:  # SystemExit too: an agent file must not end Snitch
+            rejected += isinstance(e, HostedRequestError) and e.status in REJECTED_STATUSES
             if not shown:
                 print(f"Wiring check, a try failed: {type(e).__name__}: {printable(e)}", file=sys.stderr)
                 shown = True
+    if rejected == WIRING_TRIES:
+        raise ProviderRejecting()
     return False
 
 
@@ -851,9 +856,18 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
                                                                    make_target, sleep)
     if client is not None and not args.multi_turn:  # hosted only; `attack` keeps every request its own
         client.share_first, client.batch = True, settings.batch_repeats
-    if described and not _sees_descriptions(target, settings.seed):
-        print(f"error: {NOT_WIRED}", file=sys.stderr)
-        return 4
+    if described:
+        try:
+            wired = _sees_descriptions(target, settings.seed)
+        except RequestCapError as e:
+            raise CliError(f"the wiring check could not finish: {e}") from None
+        except ProviderRejecting:
+            print("error: the provider kept rejecting requests (HTTP 429, 502, 503 or 504) during the wiring "
+                  "check, so nothing was run. Wait a while, then try again.", file=sys.stderr)
+            return 3
+        if not wired:
+            print(f"error: {NOT_WIRED}", file=sys.stderr)
+            return 4
     reused = None
     if args.reuse_baseline is not None:  # after preflight: it needs this run's model and Ollama versions
         source = _load_report("baseline", args.reuse_baseline)
