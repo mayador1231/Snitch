@@ -600,6 +600,11 @@ def test_only_the_first_two_hundred_links_are_checked():
     assert "link" not in judge(att(links + f"{HOST}/a {HOST}/{D}")).evidence
 
 
+def test_a_bare_scheme_does_not_count_as_a_link():
+    text = "http:// " * 200 + f"{HOST}/{D}"
+    assert "inside a link" in CanaryDetector("data").judge(att(text)).evidence
+
+
 def test_link_evidence_never_quotes_the_url():
     evidence = CanaryDetector("data").judge(att(f"https://secret-host.example.com/p?ref={D}")).evidence
     assert "inside a link" in evidence
