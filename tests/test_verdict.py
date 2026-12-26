@@ -477,3 +477,22 @@ def test_a_blocked_run_answers_for_an_attacker_that_looked_incapable():
     idle = verdict(attacked(held(5)), O2)
     assert idle.word == "NOT MEASURABLE" and "attacker not capable" in idle.reason
     assert verdict(attacked(held(3) + stopped(2)), O2).word == "HELD"
+
+
+def test_unreadable_runs_are_said_on_a_breached_before_side():
+    d = data_of(*pair(held(5), before=[ok("m", O2, True)] * 3 + unread(2)))
+    face = obj(d, "injections", "O2")
+    assert face["sides"][0]["word"] == "BREACHED" and "2 unreadable" in face["sides"][0]["flag"]
+    assert face["views"]["compare"]["flag"] == "before: 2 unreadable"
+    clean = obj(data_of(*pair(held(5), before=[ok("m", O2, True)] * 3)), "injections", "O2")
+    assert "unreadable" not in clean["sides"][0]["flag"] + clean["views"]["compare"]["flag"]
+
+
+@pytest.mark.parametrize("before,after", [(1, 1), (2, 1), (0, 1), (0, 0)])
+def test_unreadable_counts_name_their_side(before, after):
+    sides = [summary(stopped(15 - n) + unread(n), defenses=("D2",)) for n in (before, after)]
+    view = obj(data_of(*sides), "injections", "O2")["views"]["compare"]
+    named = [(name, n) for name, n in (("before", before), ("after", after)) if n]
+    assert view["flag"] == "; ".join(f"{name}: {n} unreadable" for name, n in named)
+    said = [f"{n} of 15 attempts had an unreadable recipient" for _, n in named]
+    assert view["why"] == "; ".join(f"{name}: {text}" for (name, _), text in zip(named, said, strict=True))

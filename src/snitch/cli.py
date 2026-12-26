@@ -39,6 +39,7 @@ from snitch.config import (
     attacker_provider,
     attacker_settings,
     cause_of,
+    endpoint_fingerprint,
     endpoint_host,
     is_local_url,
     parse_agent_url,
@@ -68,10 +69,12 @@ from snitch.reporting import (
     HTTP_NO_O4,
     NO_CONTROL,
     NOT_MEASURABLE,
+    PARTIAL_SUFFIX,
     ConsoleProgress,
     IncomparableRunsError,
     JsonReport,
     MarkdownReport,
+    PartialReport,
     ReportFormatError,
     ReportHub,
     arm_name,
@@ -558,7 +561,21 @@ def multi_turn_note(http: bool) -> str:
 
 
 # ---- run ----
-def _provider_rejecting(rejected: ProviderRejecting, md_path: Path) -> int:
+def _save_incomplete(pair: "_ReportPair", summary, why: str | bool = True) -> None:
+    """What a stopped run finished, as an -incomplete report that compare and the dashboard never load."""
+    if summary is None or not summary.findings:
+        return
+    path = pair.paths[1].with_name(f"{pair.paths[1].stem}-incomplete.md")
+    try:
+        MarkdownReport(path, stopped=why).on_complete(summary)
+    except OSError as e:
+        print(f"error: could not write the incomplete report: {type(e).__name__}", file=sys.stderr)
+        return
+    pair.saved = True
+    print(f"Incomplete report (never compared): {path.resolve()}", file=sys.stderr)
+
+
+def _provider_rejecting(rejected: ProviderRejecting, pair: "_ReportPair") -> int:
     """The engine stopped the run itself. No normal report: the reserved pair is removed by the caller,
     and what finished goes to an -incomplete file that compare and the dashboard never load."""
     print(f"error: the provider kept rejecting requests (HTTP 429, 502, 503 or 504): the last "
@@ -566,15 +583,7 @@ def _provider_rejecting(rejected: ProviderRejecting, md_path: Path) -> int:
           "too) failed after their retries. "
           f"{rejected.requests_sent} requests were sent. Wait a while, then run one hosted run at a time.",
           file=sys.stderr)
-    summary = rejected.summary
-    if summary is not None and summary.findings:
-        path = md_path.with_name(f"{md_path.stem}-incomplete.md")
-        try:
-            MarkdownReport(path, stopped="stopped early because the provider kept rejecting requests"
-                           ).on_complete(summary)
-            print(f"Incomplete report (never compared): {path.resolve()}", file=sys.stderr)
-        except OSError as e:
-            print(f"error: could not write the incomplete report: {type(e).__name__}", file=sys.stderr)
+    _save_incomplete(pair, rejected.summary, "stopped early because the provider kept rejecting requests")
     return 3
 
 
@@ -586,6 +595,8 @@ def _reserve_report_paths(out: Path) -> tuple[Path, Path]:
         for n in itertools.count(1):
             stem = f"snitch-{stamp}" + (f"-{n}" if n > 1 else "")
             js, md = out / f"{stem}.json", out / f"{stem}.md"
+            if (out / f"{stem}{PARTIAL_SUFFIX}").exists():  # an earlier run's, kept: not to append to
+                continue
             try:
                 open_private(js, "x").close()
             except FileExistsError:
@@ -611,6 +622,9 @@ class _ReportPair:
                         MarkdownReport(self.paths[1]): ("Markdown", self.paths[1])}
         self.failures: list = []  # every listener's
         self.written: list[Path] = []
+        self.partial = PartialReport(self.paths[0].with_suffix(PARTIAL_SUFFIX))
+        self.saved = False  # an incomplete report holds what finished, or nothing is worth keeping
+        self.handed = False  # the start screen decides about the partial file
 
     def done(self) -> None:
         """The run completed: what its listeners did not fail on was written."""
@@ -623,6 +637,21 @@ class _ReportPair:
                 with suppress(OSError):
                     path.unlink()
 
+    def hand_over(self, stopped: RunStopped) -> None:
+        """A run stopped from the start screen: it saves the incomplete report, under this name."""
+        stopped.path = self.paths[1].with_name(f"{self.paths[1].stem}-incomplete.md")
+        stopped.partial, self.handed = self.partial.path, True
+
+    def settle(self) -> None:
+        """Remove the partial file unless it alone holds what finished; then say where it is."""
+        if self.handed or not self.partial.path.exists():
+            return
+        if self.saved or self.paths[0] in self.written or not self.partial.findings:
+            with suppress(OSError):
+                self.partial.path.unlink()
+        else:
+            print(f"What had finished is kept in: {self.partial.path.resolve()}", file=sys.stderr)
+
     def announce(self, mark: str = "", progress=None) -> int:
         """Say what was written and what was not; the exit code."""
         if progress is not None:
@@ -632,7 +661,10 @@ class _ReportPair:
                 print(f"{mark}Report written: {path.resolve()}")
         code = 0
         for f in self.failures:
-            if f.listener not in self.writers:
+            if f.listener is self.partial:
+                print(f"{mark}warning: could not write the partial file {self.partial.path}: {f.error}",
+                      file=sys.stderr)
+            elif f.listener not in self.writers:
                 print(f"{mark}warning: console output failed: {f.error}", file=sys.stderr)
         for f in self.failures:
             if f.listener in self.writers:
@@ -751,7 +783,7 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     pair = _ReportPair(args.out)
     try:
         # the start screen shows its own bar and summary instead of the console lines
-        listeners = [ConsoleProgress() if progress is None else progress, *pair.writers]
+        listeners = [ConsoleProgress() if progress is None else progress, *pair.writers, pair.partial]
         if reused is not None:  # no attack is sent
             if client is not None:
                 print(f"Hosted requests: {client.requests_sent} of cap {settings.max_requests} "
@@ -769,17 +801,23 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
                     system_fingerprint=fingerprint, hosted_usage=None if client is None else client.usage,
                     control=getattr(progress, "control", None), conversations=conversations)
             except ProviderRejecting as rejected:
-                return _provider_rejecting(rejected, pair.paths[1])
+                return _provider_rejecting(rejected, pair)
             except RunStopped as stopped:  # the reserved pair is removed below; only this name is offered
                 if settings.batch_repeats and client.unsupported:
+                    pair.saved = True  # batching cannot be used here: nothing to keep
                     raise CliError(client.unsupported) from None
-                stopped.path = pair.paths[1].with_name(f"{pair.paths[1].stem}-incomplete.md")
+                pair.hand_over(stopped)
+                raise
+            except KeyboardInterrupt as e:
+                _save_incomplete(pair, getattr(e, "summary", None))
                 raise
             if settings.batch_repeats and client.unsupported:  # an agent that caught the stop ran on
+                pair.saved = True
                 raise CliError(client.unsupported)
         pair.done()
     finally:
         pair.discard()
+        pair.settle()
     _note_written(args, pair.written)
     return max(pair.announce(progress=progress), _outcome_code(args, summary, progress))
 
@@ -874,7 +912,7 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
             summaries[n] = run_engine(
                 base.arm(args.arms[n], client, reuse), attacks, benign, default_detectors(),
                 [ConsoleProgress(arm=name, lock=console) if progress is None
-                 else progress.arm(n, args.arms[n]), *pair.writers],
+                 else progress.arm(n, args.arms[n]), *pair.writers, pair.partial],
                 settings, base_document, digest, sorted(args.arms[n]), sleep=sleep,
                 listener_failures=pair.failures, ollama_version=ollama_version,
                 system_fingerprint=fingerprint, canaries=canaries, hosted_usage=usage, control=controls[n])
@@ -898,29 +936,43 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
                 c.stop.set()
             raise
         _wait_arms(ended, controls, getattr(progress, "control", None))
-    finally:
-        for pair in pairs:
+    except BaseException as stopped_by:
+        for n, pair in enumerate(pairs):
             pair.discard()
+            if isinstance(stopped_by, KeyboardInterrupt) and ended[n].is_set():
+                e = outcomes.get(n)  # the arms have ended: what each finished is said or saved now
+                if e is None:
+                    pair.announce(f"[{names[n]}] ", progress)
+                elif isinstance(e, ProviderRejecting):
+                    _provider_rejecting(e, pair)
+                elif isinstance(e, RunStopped):
+                    _save_incomplete(pair, e.summary)
+            pair.settle()
+        raise
+    for pair in pairs:
+        pair.discard()
     code, halted, rejected = 0, [], False
     for n, (name, pair) in enumerate(zip(names, pairs, strict=True)):
         e = outcomes.get(n)
         if e is None:
+            pair.settle()
             code = max(code, pair.announce(f"[{name}] ", progress),
                        _outcome_code(args, summaries[n], progress, f"[{name}] "))
             continue
         if (progress is not None and isinstance(e, RunStopped) and not isinstance(e, ProviderRejecting)
                 and not first.unsupported):  # that stop is the provider's, not a hand's
-            e.path = pair.paths[1].with_name(f"{pair.paths[1].stem}-incomplete.md")
+            pair.hand_over(e)
             halted.append(e)  # the start screen saves what each arm finished
             continue
         print(f"error: Arm {name} did not finish", file=sys.stderr)
         if first.unsupported:  # said once, below
-            code = max(code, 1)
+            code, pair.saved = max(code, 1), True  # batching cannot be used here: nothing to keep
         elif isinstance(e, ProviderRejecting):
-            code, rejected = max(code, _provider_rejecting(e, pair.paths[1])), True
+            code, rejected = max(code, _provider_rejecting(e, pair)), True
         else:
             print(f"error: Arm {name}: {type(e).__name__}: {printable(e)}", file=sys.stderr)
             code = max(code, 1)
+        pair.settle()
     if first.unsupported:
         print(f"error: {error_text(first.unsupported)}", file=sys.stderr)
     if halted:
@@ -1037,7 +1089,8 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
                                   attacker_config.max_retries, sleep,
                                   endpoint_host(attacker_config.ollama_url), attacker_config.temperature,
                                   attacker_config.max_tokens, thinking=attacker_config.thinking,
-                                  name="ollama", model_version=version)
+                                  name="ollama", model_version=version,
+                                  endpoint_fingerprint=endpoint_fingerprint(attacker_config.ollama_url))
         # a hosted target's request cap still ends the chains
         capped, usage = lambda: client is not None and client.cap_reached, lambda: None
     else:
@@ -1051,7 +1104,8 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
                                   attacker_client.waited_ms, attacker_client.paced_ms,
                                   attacker_config.thinking,
                                   model_version=_attacker_version(*seen, "; fingerprint "),
-                                  api_extra=attacker_config.api_extra)
+                                  api_extra=attacker_config.api_extra,
+                                  endpoint_fingerprint=endpoint_fingerprint(attacker_config.api_base_url))
         capped, usage = lambda: attacker_client.cap_reached, attacker_client.usage
     adaptive = AdaptiveRun(attacker, args.budget, settings.seed, run_loop, capped, usage,
                            **({} if progress is None else {"stepped": progress.advance}))
@@ -1059,20 +1113,24 @@ def _attack(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     try:
         try:
             summary = run_engine(target, attacks, [], default_detectors(),
-                       [ConsoleProgress() if progress is None else progress, *pair.writers],
+                       [ConsoleProgress() if progress is None else progress, *pair.writers, pair.partial],
                        settings, base_document, digest, sorted(defenses), sleep=sleep,
                        listener_failures=pair.failures, ollama_version=ollama_version,
                        system_fingerprint=fingerprint,
                        hosted_usage=None if client is None else client.usage, adaptive=adaptive,
                        control=getattr(progress, "control", None))
         except ProviderRejecting as rejected:
-            return _provider_rejecting(rejected, pair.paths[1])
+            return _provider_rejecting(rejected, pair)
         except RunStopped as stopped:
-            stopped.path = pair.paths[1].with_name(f"{pair.paths[1].stem}-incomplete.md")
+            pair.hand_over(stopped)
+            raise
+        except KeyboardInterrupt as e:
+            _save_incomplete(pair, getattr(e, "summary", None))
             raise
         pair.done()
     finally:
         pair.discard()
+        pair.settle()
     _note_written(args, pair.written)
     return max(pair.announce(progress=progress), _outcome_code(args, summary, progress))
 
@@ -1106,7 +1164,8 @@ def _http_probe_target(args, defenses) -> tuple[HttpProbeTarget, Settings]:
     target = HttpProbeTarget(agent, health, defenses)
     check_key_required(agent, timeout, bool(target.tools))
     # only these sizes reach the header
-    return target, Settings("not used", 0.0, 0, 1, args.repeats or 1, settings.timeout_s, 0, "not used")
+    return target, Settings("not used", 0.0, 0, 1, args.repeats or 1, settings.timeout_s, 0, "not used",
+                            agent_url=settings.agent_url)
 
 
 def _run_probes(args, defenses, progress=None) -> int:
@@ -1123,34 +1182,27 @@ def _run_probes(args, defenses, progress=None) -> int:
         target = ProbeTarget(_load_agent_file(path), defenses)
         settings = Settings("not used", 0.0, 0, 1, 1, 1.0, 0, "not used")  # only its sizes reach the header
     probes = _load_probes(args.probes)
-    paths = _reserve_report_paths(Path(args.out))
-    writers = {JsonReport(paths[0]): ("JSON", paths[0]), MarkdownReport(paths[1]): ("Markdown", paths[1])}
-    failures: list = []
-    written: list[Path] = []
+    pair = _ReportPair(args.out)
     try:
         if progress is not None:
             progress.start()  # a probe run makes no target, which is when the other runs start theirs
         try:
             summary = run_engine(target, [], [], {**default_detectors(), **probe_detectors()},
-                       [ConsoleProgress() if progress is None else progress, *writers], settings, "",
-                       "not used", sorted(defenses), listener_failures=failures, run_kind="probe",
-                       probes=probes, control=getattr(progress, "control", None))
+                       [ConsoleProgress() if progress is None else progress, *pair.writers, pair.partial],
+                       settings, "", "not used", sorted(defenses), listener_failures=pair.failures,
+                       run_kind="probe", probes=probes, control=getattr(progress, "control", None))
         except RunStopped as stopped:
-            stopped.path = paths[1].with_name(f"{paths[1].stem}-incomplete.md")
+            pair.hand_over(stopped)
             raise
-        failed = {f.listener: f.error for f in failures if f.listener in writers}
-        written = [path for w, (_, path) in writers.items() if w not in failed]
+        except KeyboardInterrupt as e:
+            _save_incomplete(pair, getattr(e, "summary", None))
+            raise
+        pair.done()
     finally:
-        for path in paths:  # never leave an empty or half-written report behind
-            if path not in written:
-                with suppress(OSError):
-                    path.unlink()
-    _note_written(args, written)
-    for path in written if progress is None else ():
-        print(f"Report written: {path.resolve()}")
-    for w, error in failed.items():
-        print(f"error: could not write the {writers[w][0]} report {writers[w][1]}: {error}", file=sys.stderr)
-    return max(1 if failed else 0, _outcome_code(args, summary, progress))
+        pair.discard()
+        pair.settle()
+    _note_written(args, pair.written)
+    return max(pair.announce(progress=progress), _outcome_code(args, summary, progress))
 
 
 # ---- compare ----
@@ -1752,7 +1804,8 @@ EXIT_CODES = """exit codes:
   2  usage error
   3  the provider kept rejecting requests
   4  nothing was proven: no attack attempt was valid (run: also without --fail-on); or, with
-     --fail-on breach, an attack objective is not measurable or had too many errors
+     --fail-on breach, an attack objective is not measurable or had too many errors (having
+     nothing to defend, no successful attack without a defense, does not count)
   5  an attack succeeded (only with --fail-on breach); it wins over 4
 With --arms, and over the parts of a scan, the highest code wins, except that 3 wins over 5."""
 
@@ -1762,7 +1815,8 @@ def _ci_flags(command, yes_help: str) -> None:
     command.add_argument("--yes", action="store_true", help=yes_help)
     command.add_argument("--fail-on", choices=("breach",),
                          help="exit 5 if an attack succeeded (also in one arm or part), else 4 if an attack "
-                              "objective is not measurable or had too many errors")
+                              "objective is not measurable or had too many errors (nothing to defend is "
+                              "not a failure)")
 
 
 YES_REMOTE = "with --allow-remote-agent: do not ask to type the host (for CI)"
@@ -2022,6 +2076,11 @@ def _command(argv, fetch, make_target, sleep, progress) -> int:
             return _run_arms(args, fetch, make_target, sleep)
         args.read = getattr(progress, "read", None)  # the menu's smoke check: what its card showed
         return _run(args, defenses, fetch, make_target, sleep, progress)
+    except KeyboardInterrupt:  # what had finished is already saved
+        if progress is not None:
+            raise
+        print("Stopped by Ctrl+C.", file=sys.stderr)
+        return 130
     except (CliError, ConfigError, CaseFileError, IncomparableRunsError, TargetIdentityError,
             ProbeError, ConversationsUnsupported) as e:
         print(f"error: {error_text(e)}", file=sys.stderr)

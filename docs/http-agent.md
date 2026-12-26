@@ -123,7 +123,12 @@ The second turn of a conversation:
 ## Reports
 
 The header records `adapter_kind` `http` and `agent_id` `host:port`. The URL's path and the key are
-not recorded. `provider`, `model` and the versions read `not used`. `compare` refuses to mix this with
+not recorded. `endpoint_fingerprint` is a hash of the scheme, host, port and path (never of a user
+name, query or fragment), so two agents on one port that differ by path are not comparable. It is not
+salted: a short, guessable path can be confirmed from a report. `snitch_fingerprint` is a hash of
+Snitch's own code, so after any source change, even a comment or a `git pull`, an earlier before run
+can no longer be compared with a new one. A report written before these fields reads `not recorded`:
+it compares with another such report, not with a new one. `provider`, `model` and the versions read `not used`. `compare` refuses to mix this with
 an agent file. A Snitch version without this adapter cannot load these reports.
 
 ## Probes over HTTP

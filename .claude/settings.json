@@ -380,8 +380,6 @@
     "ask": [
       "Bash(gh pr merge *)",
       "PowerShell(gh pr merge *)",
-      "Bash(*snitch* run *)",
-      "PowerShell(*snitch* run *)",
       "Bash(*pip install *)",
       "Bash(*pip3 install *)",
       "Bash(*pip.exe install *)",

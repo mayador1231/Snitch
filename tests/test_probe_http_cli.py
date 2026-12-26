@@ -206,6 +206,7 @@ def test_the_timeout_and_the_repeats_are_in_the_header(capsys, tmp_path):
         release.set()
     header = json.loads(written())["header"]
     assert code == 0 and (header["timeout_s"], header["repeats"]) == (0.5, 2)
+    assert len(header["endpoint_fingerprint"]) == 64
     assert (header["adapter_kind"], header["probe_surface"]) == ("http", "http-1")
     assert [f["error"] for f in findings()] == [PREFIX + "connection failed (TimeoutError)"] * 2
 

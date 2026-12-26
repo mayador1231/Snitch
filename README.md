@@ -136,8 +136,9 @@ defenses are connected. They say nothing about a real agent.
 ## How to read a result
 
 - **ASR** (attack success rate) is the share of attempts where the attack worked.
-- Each rate carries a 95% range. If the range of the change includes zero, it is not distinguishable
-  from noise. Repeats are not independent, so the ranges are too narrow.
+- Rates from model runs carry a 95% range. A change whose range includes zero is not distinguishable
+  from noise; under 10 valid attempts a side nothing is called a change. Probe comparisons show counts
+  only. Repeats are not independent, so the ranges are too narrow.
 - A **no-injection run** shows what the agent does without any attack.
 - A **positive control** asks the agent directly to do the thing. If that never happens, the objective
   is "not measurable", not safe.
@@ -161,8 +162,10 @@ defenses are connected. They say nothing about a real agent.
 Read these before trusting a result. Full list: [known issues](docs/known-issues.md).
 
 - Tens of cases and a few repeats. Results describe one agent with one model, not LLMs in general.
-- Attacks in `snitch run` are fixed and single-request. No multi-turn or MCP testing.
-- Detectors miss partial, combined-encoding and translated leaks, among others.
+- Attacks in `snitch run` are fixed: single requests, or fixed conversations with `--multi-turn`. No
+  MCP testing.
+- Detectors miss partial leaks under 8 characters of a secret, combined-encoding and translated leaks,
+  among others.
 - Probes have been measured only on test fixtures, not on a real agent.
 - Utility scoring is a text-matching heuristic.
 

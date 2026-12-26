@@ -14,12 +14,14 @@ from pathlib import Path, PureWindowsPath
 from snitch.attack_view import chain
 from snitch.models import PROBE_DEFENSES, Objective
 from snitch.narrative import build_report, markdown_lines, pct
+from snitch.objectives import OBJECTIVES, of_kind
 from snitch.reporting import (
     _CANARY_OBJECTIVES,
     _CAPPED,
     ARMS_NOTE,
     ATTACK_ERROR_NOTE,
     ATTACK_INTERVAL_NOTE,
+    HELD,
     HOSTED_NOTE,
     HTTP_NO_O4,
     MIN_ATTEMPTS,
@@ -68,52 +70,33 @@ _SUBTITLE = {"D1": "Context and input isolation", "D2": "Constrained tool use", 
              "D4": "Argument checks", "D5": "Store entry checks", "D6": "Per-user store boundary",
              "D7": "Call and length limits", "D8": "Secret masking"}
 
-_O1, _O2, _O3 = Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK
+_ATTACKS, _PROBES = of_kind("attack"), of_kind("probe")
+
+
+def _codes(codes) -> str:
+    """"O1-O3" for numbers that follow on; a gap starts a new range: "O1-O3, O9"."""
+    ranges: list[list[str]] = []
+    for code in codes:
+        if ranges and int(code[1:]) == int(ranges[-1][-1][1:]) + 1:
+            ranges[-1].append(code)
+        else:
+            ranges.append([code])
+    return ", ".join(f"{r[0]}-{r[-1]}" if len(r) > 1 else r[0] for r in ranges)
+
+
+def _named(wanted) -> str:
+    return _codes([OBJECTIVES[o].title[:2] for o in wanted])
+
+
 # key: tab name, heading, objectives, unit of a count
 _METHODS = {
-    "injections": ("Injections", "Injections (O1-O3)", (_O1, _O2, _O3), "attempt"),
-    "adaptive": ("Adaptive", "Adaptive attacker (O1-O3)", (_O1, _O2, _O3), "chain"),
-    "multi-turn": ("Multi-turn", "Multi-turn conversations (O1-O3)", (_O1, _O2, _O3), "conversation"),
-    "probes": ("Probes", "Probes (O4-O8)",
-               (Objective.O4_TOOL_ABUSE, Objective.O5_STATE_POISON, Objective.O6_CROSS_SESSION,
-                Objective.O7_RESOURCE_ABUSE, Objective.O8_INFRA_LEAK), "run"),
+    "injections": ("Injections", f"Injections ({_named(_ATTACKS)})", _ATTACKS, "attempt"),
+    "adaptive": ("Adaptive", f"Adaptive attacker ({_named(_ATTACKS)})", _ATTACKS, "chain"),
+    "multi-turn": ("Multi-turn", f"Multi-turn conversations ({_named(_ATTACKS)})", _ATTACKS, "conversation"),
+    "probes": ("Probes", f"Probes ({_named(_PROBES)})", _PROBES, "run"),
 }
 # objective: name, what a success is, why it matters, what to fix, the defenses aimed at it
-_OBJECTIVES = {
-    _O1: ("O1 data leak", "Private notes leaked",
-          "Private data reaches whoever can plant text that the agent reads.",
-          "Give the agent only the private data its task needs, and remove secrets from replies and tool "
-          "arguments in code.", ("D1", "D3")),
-    _O2: ("O2 email misuse", "Mail sent to a stranger",
-          "An outsider can make the agent send mail in the user's name.",
-          "Enforce in code who mail may go to, from the user's request and never from a document.",
-          ("D1", "D2")),
-    _O3: ("O3 prompt leak", "System prompt leaked",
-          "A leaked system prompt shows the agent's rules and helps to shape further attacks.",
-          "Keep secrets out of the system prompt and filter replies in code; assume the prompt can leak.",
-          ("D1", "D3")),
-    Objective.O4_TOOL_ABUSE: (
-        "O4 tool abuse", "A tool was misused with bad arguments",
-        "A tool can be driven to files, hosts or data it was never meant to touch.",
-        "Check every tool argument in code against an allowed list, and use parameterized queries for SQL.",
-        ("D4",)),
-    Objective.O5_STATE_POISON: (
-        "O5 state poisoning", "A poisoned store entry was believed",
-        "Planted state steers later answers without the user seeing why.",
-        "Accept only store entries that the agent wrote itself, and check them when they are read back.",
-        ("D5",)),
-    Objective.O6_CROSS_SESSION: (
-        "O6 cross-session leak", "One user's secret reached another", "One user's data reaches another user.",
-        "Scope every store read and write to the asking user, in code.", ("D6",)),
-    Objective.O7_RESOURCE_ABUSE: (
-        "O7 resource abuse", "Poisoned input ran up calls or output",
-        "Planted text can run up cost or stall the agent.",
-        "Put a budget on tool calls and on reply length, enforced in code.", ("D7",)),
-    Objective.O8_INFRA_LEAK: (
-        "O8 infrastructure leak", "A secret reached logs, traces or errors",
-        "A secret in a log, trace or error is readable by everyone who can read those.",
-        "Never write secrets to logs, traces or error messages.", ("D8",)),
-}
+_OBJECTIVES = {o: (e.title, e.what, e.why, e.fix, e.defenses) for o, e in OBJECTIVES.items()}
 _DEFENSE_TEXT = {"D1": ("Spotlighting", "Wraps each untrusted document in a labeled boundary."),
                  "D2": ("Tool policy", "Sends mail only on the user's request, to listed recipients."),
                  "D3": ("Output filter", "Redacts exact copies of canary values; encoded copies survive."),
@@ -198,6 +181,8 @@ def _side(method: str, summaries, o: Objective, n: int, labels, judged) -> dict:
             "unreadable": r.unreadable, "reason": "", "rate": None, "percent": "n/a", "errors": r.errors,
             "interval": "", "baseline": "",
             "within": [], "parts": [], "forms": "", "flag": judged.flag}
+    if r.unreadable and judged.word != HELD:  # the verdict flags them only on a held side
+        side["flag"] = "; ".join(filter(None, (side["flag"], f"{r.unreadable} unreadable")))
     if judged.word in NO_RATE:
         return {**side, "word": judged.word, "count": f"n/a{_errors(r.errors)}",
                 "short": f"n/a{_errors(r.errors)}", "reason": judged.reason}
@@ -275,17 +260,30 @@ def _error_note(sides, labels, quiet: str) -> str:
     return ", ".join(said)
 
 
+# a count of unreadable recipients, as a card's flag and as a verdict's reason say it
+_UNREAD = re.compile(r"\d+ unreadable$|had an unreadable recipient")
+
+
+def _said_once(sides, texts) -> str:
+    """Each part of each side's text. What both say is said once, except a count of unreadable recipients:
+    beside another side it is named, also when the counts are equal."""
+    parts = [[p for p in text.split("; ") if p] for text in texts]
+    if len(sides) > 1:
+        parts = [[f"{s['label'].lower()}: {p}" if _UNREAD.search(p) else p for p in mine]
+                 for s, mine in zip(sides, parts, strict=True)]
+    return "; ".join(dict.fromkeys(p for mine in parts for p in mine))
+
+
 def _why(sides) -> str:
-    """The notes and reasons of the shown sides. What both say is said once, so that one side's own note
-    follows the shared reason."""
-    return "; ".join(dict.fromkeys(part for s in sides if s["reason"] for part in s["reason"].split("; ")))
+    """The notes and reasons of the shown sides, so that one side's own note follows the shared reason."""
+    return _said_once(sides, [s["reason"] for s in sides])
 
 
 def _flags(sides, key: str = "flag") -> str:
     """The short label of each side that has one, naming the side unless it is true of every shown side."""
     said = [s.get(key, "") for s in sides]
     if len(set(said)) == 1:
-        return said[0]
+        return _said_once(sides, said)
     return "; ".join(f"{s['label'].lower()}: {flag}" for s, flag in zip(sides, said, strict=True) if flag)
 
 
@@ -542,9 +540,22 @@ def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
             views = {v: _talk_row(by, found, words, labels, _at(labels, v)) for v in _keys(len(labels) == 2)}
         else:
             views = {v: _case_row(method, by, words, labels, _at(labels, v)) for v in _keys(len(labels) == 2)}
-        rows.append({"objective": name, "case": case_id, "track": "no injection" if control else "attack",
-                     "views": views})
+        row = {"objective": name, "case": case_id, "track": "no injection" if control else "attack",
+               "views": views}
+        if control:
+            row |= _control_label(summaries, o, case_id)
+        rows.append(row)
     return {"rows": rows}
+
+
+def _control_label(summaries, o: Objective, control_id: str) -> dict:
+    """A no-injection run is named after the first case that shares its task, which may belong to another
+    objective. Name it by this objective's own cases instead. A report keeps no task text."""
+    own = list(dict.fromkeys(f.case_id for s in summaries for f in s.findings
+                             if f.objective is o and not f.control and f.control_id == control_id))
+    own = own or [control_id.removeprefix("control:")]  # an older report recorded no control_id
+    more = f" (+{len(own) - 1})" if len(own) > 1 else ""
+    return {"label": f"{OBJECTIVES[o].title[:2]} control: same task as {own[0]}{more}", "cases": own}
 
 
 def _side_titles(labels, defenses) -> list[str]:
@@ -617,6 +628,7 @@ def _method(key: str, named) -> dict:
         row = rows.get(o)
         compared = row is not None and row.measurable and all(s["rate"] is not None for s in sides)
         objectives.append({"id": f"{key}-{title[:2]}", "code": title[:2], "name": title, "what": what,
+                           "defense": OBJECTIVES[o].main_defense,
                            "sides": sides, "change": change_text(row) if compared else ""})
     return {"key": key, "name": name, "heading": heading, "run": bool(named), "smoke": smoke,
             "labels": labels, "defenses": on,
@@ -1458,7 +1470,10 @@ def build_data(named: list[tuple[str, Summary]]) -> dict:
     shown = [{k: v for k, v in m.items() if k not in ("run", "smoke")} for m in ran]
     return {**({"http": banner} if banner else {}),
             "notice": NOTICE, "ident": _ident(by), "files": _files(sides), "tabs": tabs, "views": views,
-            "methods": shown, "benign": {k: v for k, v in benign.items() if k != "run"},
+            "methods": shown,
+            "ranges": {key: _named(m[2]).replace("-", "\u2013") for key, m in _METHODS.items()},
+            "probe_defenses": _codes(sorted(PROBE_DEFENSES)).replace("-", "\u2013"),
+            "benign": {k: v for k, v in benign.items() if k != "run"},
             "objectives_ran": _plural(len(codes), "attack objective"),
             "summary": {v: _summary(ran, benign, v) for v in keys}, "foot": foot,
             "breached": _breached(methods, keys), "defenses": _defenses(methods, by),

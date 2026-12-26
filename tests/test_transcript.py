@@ -90,7 +90,7 @@ def test_the_wheel_and_the_keys_scroll(capsys, up, down):
 
 
 def test_the_logo_is_reached_by_scrolling_up(capsys):
-    r, _ = session(capsys, [*HELP, "home", *["wheeldown"] * 90, "q"], height=30, clock=unhurried())
+    r, _ = session(capsys, [*HELP, "home", *["pagedown"] * 40, "q"], height=30, clock=unhurried())
     seen = screens(r.out)
     end = seen[1 + 1]  # start screen, help, then the view at its end
     assert any(LOGO_TOP in f[0] for f in seen[2:]) and LOGO_TOP not in "\n".join(end)

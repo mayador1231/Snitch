@@ -638,10 +638,10 @@ noscript p { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--bright)
   </div>
   <nav aria-label="Sections">
     <a href="#overview" aria-label="Overview"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span class="label">Overview<small id="nav-overview-sub"></small></span><span class="active-tag">ACTIVE</span></a>
-    <a href="#injections" aria-label="Injections"><svg viewBox="0 0 24 24"><path d="M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3"/></svg><span class="label">Injections<small>(O1–O3)</small></span><span class="active-tag">ACTIVE</span></a>
-    <a href="#adaptive" aria-label="Adaptive"><svg viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg><span class="label">Adaptive<small>(O1–O3)</small></span><span class="active-tag">ACTIVE</span></a>
-    <a href="#multi-turn" aria-label="Multi-turn"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H10l-4 4v-4H4z"/></svg><span class="label">Multi-turn<small>(O1–O3)</small></span><span class="active-tag">ACTIVE</span></a>
-    <a href="#probes" aria-label="Probes"><svg viewBox="0 0 24 24"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5"/></svg><span class="label">Probes<small>(O4–O8)</small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#injections" aria-label="Injections"><svg viewBox="0 0 24 24"><path d="M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3"/></svg><span class="label">Injections<small></small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#adaptive" aria-label="Adaptive"><svg viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg><span class="label">Adaptive<small></small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#multi-turn" aria-label="Multi-turn"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H10l-4 4v-4H4z"/></svg><span class="label">Multi-turn<small></small></span><span class="active-tag">ACTIVE</span></a>
+    <a href="#probes" aria-label="Probes"><svg viewBox="0 0 24 24"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5"/></svg><span class="label">Probes<small></small></span><span class="active-tag">ACTIVE</span></a>
     <a href="#defenses" aria-label="Defenses"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.500 8-8 10-4.500-2-8-5-8-10V6z"/></svg><span class="label">Defenses</span><span class="active-tag">ACTIVE</span></a>
     <a href="#benign" aria-label="Benign utility"><svg viewBox="0 0 24 24"><path d="M14 7a4 4 0 015-4l-2.500 2.500 2 2L21 5a4 4 0 01-5 5l-9 10-3-3 10-9z"/></svg><span class="label">Benign Utility</span><span class="active-tag">ACTIVE</span></a>
     <a href="#report" aria-label="Agent Report"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/></svg><span class="label">Agent Report</span><span class="active-tag">ACTIVE</span></a>
@@ -700,14 +700,17 @@ const SLASHES = " \u002f\u002f ";
 
 const TITLES = {
   overview: ["Snitch dashboard", "", "Search findings..."],
-  injections: ["Injections (O1–O3)", "Injections (O1–O3)", "Search findings..."],
-  adaptive: ["Adaptive chains (O1–O3)", "Adaptive (O1–O3)", "Search chains..."],
-  "multi-turn": ["Multi-turn (O1–O3)", "Multi-turn conversation tests", "Search findings..."],
-  probes: ["Probes (O4–O8)", "Probes (O4–O8)", "Search findings..."],
+  injections: [`Injections (${D.ranges.injections})`, `Injections (${D.ranges.injections})`, "Search findings..."],
+  adaptive: [`Adaptive chains (${D.ranges.adaptive})`, `Adaptive (${D.ranges.adaptive})`, "Search chains..."],
+  "multi-turn": [`Multi-turn (${D.ranges["multi-turn"]})`, "Multi-turn conversation tests", "Search findings..."],
+  probes: [`Probes (${D.ranges.probes})`, `Probes (${D.ranges.probes})`, "Search findings..."],
   defenses: ["Defenses", "Defenses", "Search defenses..."],
   benign: ["Benign Utility", "Benign Utility", "Search tasks..."],
   report: ["Agent Report", "Security assessment report", "Search report..."],
 };
+Object.entries(D.ranges).forEach(([key, range]) => {
+  document.querySelector(`nav a[href="#${key}"] small`).textContent = `(${range})`;
+});
 
 /* Every report-derived string goes in through textContent; attribute names are fixed. */
 function el(tag, cls, text) {
@@ -718,6 +721,12 @@ function el(tag, cls, text) {
 }
 function add(parent, ...kids) { parent.append(...kids.filter((k) => k)); return parent; }
 function list(lines) { return add(el("ul"), ...lines.map((t) => el("li", null, t))); }
+/* a no-injection row says whose control it is, and lists those cases on hover */
+function caseName(tag, r) {
+  const node = el(tag, "mono", r.label || r.case);
+  if (r.cases) node.title = r.case + ": " + r.cases.join(", ");
+  return node;
+}
 function cap(name) { return name.slice(0, 3) + name.charAt(3).toUpperCase() + name.slice(4); }
 const matches = (text) => text.toLowerCase().includes(query.toLowerCase());
 const method = (key) => D.methods.find((m) => m.key === key);
@@ -1108,7 +1117,7 @@ const worked = (sides) => {
 };
 const splitLine = () => (D.benign.split && D.benign.multi && D.benign.single.length
   ? el("div", "small", D.benign.split[view] || D.benign.split.run) : null);
-const shortHeading = (m) => m.name + " " + (m.key === "probes" ? "(O4–O8)" : "(O1–O3)");
+const shortHeading = (m) => `${m.name} (${D.ranges[m.key]})`;
 
 function methodCard(m) {
   const card = add(el("article", "card"), el("h3", null, shortHeading(m)),
@@ -1378,13 +1387,13 @@ function talkFindings(m) {
     setupFilter(m, "first", "Outcome", unique(all.flatMap((r) => r.views[view].words)))];
   const rows = all.filter((r) => (!f.objective || r.objective === f.objective)
     && (!f.first || r.views[view].words.includes(f.first))
-    && matches([r.objective, r.case, r.track, ...r.views[view].words, r.views[view].trigger,
+    && matches([r.objective, r.case, r.label || "", r.track, ...r.views[view].words, r.views[view].trigger,
       r.views[view].reason].join(" ")));
   const turns = [];
   const cells = rows.map((r) => {
     const v = r.views[view];
     const key = r.objective + " " + r.case + " " + r.track;
-    const open = add(el("details"), el("summary", "mono", r.case));
+    const open = add(el("details"), caseName("summary", r));
     open.open = opened.has(key);
     const under = el("tr", "turns");
     under.hidden = !open.open;
@@ -1477,7 +1486,7 @@ function caseTable(m) {
   }
   const rows = all.filter((r) => (!f.objective || r.objective === f.objective)
     && (!f.first || first(r).includes(f.first)) && (!f.second || second(r).includes(f.second))
-    && matches([r.objective, r.case, r.track, ...r.views[view].words, ...r.views[view].what,
+    && matches([r.objective, r.case, r.label || "", r.track, ...r.views[view].words, ...r.views[view].what,
       r.views[view].reason].join(" ")));
   const word = (w, what) => {
     const b = w === "not in this report" ? el("span", "small", w) : badge(w);
@@ -1492,7 +1501,7 @@ function caseTable(m) {
     const attempts = add(el("span"), v.attempts, v.errors ? el("span", "small", " · " + v.errors) : null);
     attempts.title = v.reason;
     const words = v.words.map((w, n) => word(w, probe ? v.what[n] : ""));
-    const name = el("span", "mono", r.case);
+    const name = caseName("span", r);
     if (probe) return [cap(r.objective), name, attempts, ...words, ...(at.length === 2 ? [v.change] : [])];
     return [add(el("span"), name, r.track === "attack" ? null : el("span", "small", " (" + r.track + ")")),
       r.objective, attempts, ...words, word(v.outcome)];
@@ -1564,7 +1573,6 @@ function defenseCard(card, focused) {
 }
 
 const TARGETS = { D1: "Injected instructions in documents", D2: "Unwanted email", D3: "Exact copies of secrets" };
-const TARGETED_BY = { O1: "D1", O2: "D2", O3: "D3" };
 const bold = (tag, cls, lead, text) => add(el(tag, cls), el("strong", null, lead + " "), text);
 
 function leanDefenses(cards, data) {
@@ -1592,9 +1600,10 @@ function leanDefenses(cards, data) {
   if (one) {
     const hit = tried.filter(([, o]) => o.sides[0].word === "BREACHED");
     const lines = hit.map(([x, o]) => {
-      const c = D.defenses.cards.find((x) => x.id === TARGETED_BY[o.code]);
+      const c = D.defenses.cards.find((x) => x.id === o.defense);
       return add(el("div", "hit"), el("span", "dotted", cap(o.name) + way(x)), el("span", null, "BREACHED"), el("span", "muted", "·"),
-        add(el("span", "muted", "Target defense: "), el("span", "plain", c.id + " " + c.name)), badgeOf(c));
+        c ? add(el("span", "muted", "Target defense: "), el("span", "plain", c.id + " " + c.name)) : null,
+        c ? badgeOf(c) : null);
     });
     return [top, add(el("article", "card panel hits"), el("h2", null, "Breached in this run"),
       el("p", "small", hit.length ? "Objectives compromised during this " + (on.length ? "" : "baseline ")
@@ -1644,7 +1653,8 @@ function defenseResults(probe) {
     return [o.code, add(row, el("span", null, face.big), el("span", "muted", counted(m, o)), statusBadge(face.words))];
   })).sort((a, b) => a[0].localeCompare(b[0])).map((x) => x[1]).filter((x) => matches(x.textContent));
   const none = rows.length ? null : el("p", "muted", query ? "Nothing matches the search." : D.no_breach);
-  const title = probe ? changed ? "Probe objective mitigation (D4–D8)" : "Probe objectives (O4–O8)"
+  const title = probe ? changed ? `Probe objective mitigation (${D.probe_defenses})`
+    : `Probe objectives (${D.ranges.probes})`
     : (changed ? "Combined impact on " : "Results on ") + D.defenses.model_title + " objectives";
   if (probe) return [el("h2", null, title), add(el("article", "card panel round effects probe"), ...rows, none)];
   return [add(el("article", "card panel round effects"), el("h2", null, title), ...rows, none),
@@ -2024,7 +2034,7 @@ function pillItems() {
   if (tab !== "defenses") return [];
   const split = D.defenses.cards.some(modelDefense) && D.defenses.cards.some((c) => !modelDefense(c));
   const asked = talk ? D.defenses.model_title : "Injections & Adaptive";
-  return [["", "All defenses"], ...(split ? [["model", asked + " (D1–D3)"], ["probe", "Probe defenses (D4–D8)"]] : []),
+  return [["", "All defenses"], ...(split ? [["model", asked + " (D1–D3)"], ["probe", `Probe defenses (${D.probe_defenses})`]] : []),
     ["active", "Active"]];
 }
 

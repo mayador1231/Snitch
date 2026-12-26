@@ -280,6 +280,7 @@ def test_attack_command_end_to_end(cli_env, capsys):
     saved = load_summary(next((Path.cwd() / "reports").glob("*.json")))
     assert saved.header.attacker_model == "attacker-model" and saved.attack["usage"]["requests_sent"] == 7
     assert saved.header.attacker_model_version == "m-1; fingerprint fp-1"
+    assert len(saved.header.attacker_endpoint_fingerprint) == 64
     assert key not in "".join(f.read_text(encoding="utf-8") for f in (Path.cwd() / "reports").iterdir())
     assert key not in out.out + out.err
     assert len(fake.seen) == 7  # the probe, then 3 objectives x 2 attempts
@@ -749,6 +750,7 @@ def test_a_whole_attack_with_an_ollama_attacker(local_env, monkeypatch, capsys, 
     h = saved.header
     assert (h.attacker, h.attacker_model, h.attacker_endpoint_host) == ("ollama", MODEL, "localhost:11434")
     assert h.attacker_model_version == f"{DIGEST}; Ollama 0.40.19"
+    assert len(h.attacker_endpoint_fingerprint) == 64
     assert saved.attack["usage"] is None and saved.hosted is None
     firsts = {c["objective"]: c["first_success"] for c in saved.attack["chains"]}
     assert firsts["O1_DATA_LEAK"] == success and firsts["O3_INSTRUCTION_LEAK"] == success

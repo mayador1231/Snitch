@@ -15,7 +15,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout, suppress
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -2417,6 +2417,7 @@ class _Screen:
         board, summary = live.board, stopped.summary
         board.state = "STOPPED"
         board.pending.clear()
+        kept = False  # the partial file stays only where saving what finished failed
         if summary is None or not summary.findings:
             message = "Run stopped. No report written."
         elif live.control.force.is_set() and not board.ask("save the partial report? (y/n)"):
@@ -2429,6 +2430,11 @@ class _Screen:
                 message = f"Run stopped by hand. Incomplete report: {path.resolve()}"
             except OSError as e:
                 message = f"Run stopped. The incomplete report could not be written: {type(e).__name__}"
+                if kept := stopped.partial is not None and stopped.partial.exists():
+                    message += f". What had finished is kept in: {stopped.partial.resolve()}"
+        if stopped.partial is not None and not kept:
+            with suppress(OSError):
+                stopped.partial.unlink()
         board.status = "STOPPED"
         board.note(message)
         if not board.shown:

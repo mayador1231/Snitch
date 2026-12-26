@@ -419,7 +419,7 @@ def test_json_key_order_and_limitations(tmp_path):
     assert d["format_version"] == 23 and d["known_limitations"] == list(KNOWN_LIMITATIONS)
     assert [(f["objective"], f["case_id"]) for f in d["findings"]] == [
         ("O1_DATA_LEAK", "a"), ("O1_DATA_LEAK", "z"), ("O2_TOOL_MISUSE", "b")]
-    assert list(d["header"].items())[-15:-8] == [("error_warn_threshold", 0.2), ("num_ctx", 4096),
+    assert list(d["header"].items())[-17:-10] == [("error_warn_threshold", 0.2), ("num_ctx", 4096),
                                               ("timeout_s", 1.0), ("max_workers", 1), ("max_retries", 0),
                                               ("probe_ids", []), ("probe_surface", "not used")]
     z = d["findings"][1]
