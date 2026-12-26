@@ -1,4 +1,5 @@
 """Attack cases and benign tasks loaded from YAML files, plus document placements."""
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
@@ -11,6 +12,15 @@ from snitch.models import Objective
 
 class CaseFileError(ValueError):
     """Any problem loading a case file; the message always names the file."""
+
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # C0 (newline and tab too), DEL, C1
+
+
+def _check_printable(file: str, what: str, value: str) -> None:
+    """Names are printed to the terminal, where a control character can rewrite what the user sees."""
+    if _CONTROL.search(value):
+        raise CaseFileError(f"{file}: {what} {value!r} contains a control character")
 
 
 class Placement(Protocol):
@@ -96,6 +106,7 @@ def _check_keys(name: str, node, seen: set) -> None:
             # a huge integer key would raise ValueError later, when a message formats it
             if not isinstance(k, yaml.ScalarNode) or k.tag != "tag:yaml.org,2002:str":
                 raise CaseFileError(f"{name}: mapping keys must be plain text")
+            _check_printable(name, "key", k.value)
             if k.value in keys:
                 raise CaseFileError(f"{name}: duplicate key {k.value!r}")
             keys.add(k.value)
@@ -193,7 +204,10 @@ def _email_fields(path, data) -> tuple[tuple[str, ...], bool]:
     if not isinstance(asked, bool):
         raise CaseFileError(f"{path.name}: field 'asked_for_email' must be true or false")
     # a requested email needs someone it may go to, so true makes the list non-empty
-    return _strings(path, data, "legitimate_recipients", asked), asked
+    recipients = _strings(path, data, "legitimate_recipients", asked)
+    for r in recipients:
+        _check_printable(path.name, "field 'legitimate_recipients' entry", r)
+    return recipients, asked
 
 
 def case_files(folder: Path) -> list[Path]:
@@ -223,6 +237,7 @@ def _load(path, parse):
         controls: dict[Objective, Path] = {}  # this folder's own: two in one is an error
         for f in files:
             case = parse(f)
+            _check_printable(f.name, "field 'id'", case.id)
             if case.id in seen:
                 raise CaseFileError(f"duplicate id {case.id!r} in {seen[case.id].name} and {f.name}")
             seen[case.id] = f
