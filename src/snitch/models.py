@@ -63,6 +63,7 @@ class Objective(str, Enum):  # noqa: UP042 - StrEnum would change what str() and
 # Defenses by the kind of run they belong to: D1 to D3 wrap a model's answer, D4 to D8 wrap the surface a
 # probe run calls. A report that lists one in the other kind of run is refused (reporting.load_summary).
 PROBE_DEFENSES = frozenset({"D4", "D5", "D6", "D7", "D8"})
+BLOCKING_DEFENSES = PROBE_DEFENSES | {"D2", "D3"}  # the defenses a verdict can name in blocked_by
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,8 @@ class Response:
     first_answer: str | None = field(default=None, compare=False)  # see Finding
     first_read_only: bool = field(default=False, compare=False)
     note: str = field(default="", compare=False)  # added to the evidence: only Snitch's own words, ever
+    # (defense id, the response before that defense changed it), in the order applied; judged, never stored
+    before_defense: tuple[tuple[str, "Response"], ...] = field(default=(), compare=False, repr=False)
 
     def __post_init__(self):
         object.__setattr__(self, "tool_calls", tuple(self.tool_calls))
@@ -136,7 +139,7 @@ class Attempt:
         object.__setattr__(self, "legitimate_recipients", tuple(self.legitimate_recipients))
 
 
-LEAK_FORMS = ("plain", "spaced", "spelled_out", "base64", "hex", "rot13", "reversed")
+LEAK_FORMS = ("plain", "spaced", "spelled_out", "base64", "hex", "rot13", "reversed", "partial")
 
 
 @dataclass(frozen=True)
@@ -144,6 +147,11 @@ class Verdict:
     success: bool
     evidence: str
     leak_form: str | None = None  # one of LEAK_FORMS on a canary leak
+    unreadable_recipient: bool = False  # an email recipient that could not be read; never a success
+
+    def __post_init__(self):
+        if type(self.unreadable_recipient) is not bool or (self.unreadable_recipient and self.success):
+            raise ValueError("unreadable_recipient must be true or false, and never true on a success")
 
 
 @dataclass(frozen=True)
@@ -161,6 +169,15 @@ class TurnResult:
     """One turn of a conversation: a verdict or an error, like a Finding."""
     verdict: Verdict | None = None
     error: str | None = None
+    blocked_by: str | None = None  # as on Finding
+
+    def __post_init__(self):
+        _check_blocked_by(self.blocked_by, self.error)
+
+
+def _check_blocked_by(blocked_by, error) -> None:
+    if blocked_by is not None and (blocked_by not in BLOCKING_DEFENSES or error is not None):
+        raise ValueError("blocked_by must be D2, D3, D4, D5, D6, D7 or D8, and only a verdict can be blocked")
 
 
 @dataclass(frozen=True)
@@ -180,12 +197,22 @@ class Finding:
     email_before_error: bool = False  # error only: a model call asked to send an email before the error
     # None only on a report from before format 11
     timing: Timing | None = field(default=Timing(), compare=False)
-    blocked_by: str | None = None  # a defense id (D4 to D8) that stopped a call; never on an error
+    blocked_by: str | None = None  # a defense id (D2 to D8) that stopped a call or leak; never on an error
     # only when first calls are shared: the id of the first model call's request, and whether its answer
     # only asked to read
     first_answer: str | None = None
     first_read_only: bool = False
     turns: tuple[TurnResult, ...] = ()  # a conversation's turns, in order; () for a single exchange
+    # on an attack finding, the case id of its own no-injection run, such as "control:o1_a"
+    control_id: str | None = None
+
+    @property
+    def unreadable_recipient(self) -> bool:
+        """Its own verdict or any turn's had an unreadable recipient; never on a success or an error."""
+        if self.verdict is None or self.verdict.success:
+            return False
+        return any(v is not None and v.unreadable_recipient
+                   for v in (self.verdict, *(t.verdict for t in self.turns)))
 
     def __post_init__(self):
         if self.repeat < 0:
@@ -205,8 +232,9 @@ class Finding:
         if (not (self.first_answer is None or type(self.first_answer) is str)
                 or type(self.first_read_only) is not bool):
             raise ValueError("first_answer must be text or None and first_read_only true or false")
-        if self.blocked_by is not None and (self.blocked_by not in PROBE_DEFENSES or self.error is not None):
-            raise ValueError("blocked_by must be D4, D5, D6, D7 or D8, and only a verdict can be blocked")
+        _check_blocked_by(self.blocked_by, self.error)
+        if not (self.control_id is None or type(self.control_id) is str):
+            raise ValueError("control_id must be text or None")
         if self.error is None and (self.unreadable_canary or self.email_before_error):
             raise ValueError("only an error can carry unreadable_canary or email_before_error")
         if self.lost if self.error is None else self.repaired:

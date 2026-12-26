@@ -22,15 +22,36 @@ TASK2 = BenignTask("b2", "list items", ("doc two",), ("fact two",), (), True)
 IDENTITY = {"adapter_kind": "fake", "agent_id": "FakeTarget",
             "agent_fingerprint": "fake-fingerprint", "agent_fingerprint_method": "fake method",
             "agent_max_steps": 1}
-SETTINGS = Settings("tag:1b", 0.0, 7, 1, 5, 1.0, 0, "http://x")
+SETTINGS = Settings("tag:1b", 0.7, 7, 1, 5, 1.0, 0, "http://x")
 
 
 def four_forms(doc):
     """A saved report's leak-form counts as formats 12 to 20 wrote them; changes and returns doc."""
     for section in doc.get("leak_forms", {}).values():
         for counts in section.values():
-            for name in ("hex", "rot13", "reversed"):
+            for name in ("hex", "rot13", "reversed", "partial"):
                 counts.pop(name, None)
+    return doc
+
+
+def older_format(doc, version):
+    """A saved report as format `version` (5 to 22) wrote what format 23 added; changes and returns doc.
+    What older formats than 22 lacked beyond that is left to the caller."""
+    doc["format_version"] = version
+    for section in ("results", "no_injection"):
+        for counts in doc[section].values():
+            counts.pop("unreadable", None)
+    for finding in doc["findings"]:
+        for entry in (finding, *finding.get("turns", ())):
+            entry.pop("unreadable_recipient", None)
+        finding.pop("control_id", None)
+        for turn in finding.get("turns", ()):
+            turn.pop("blocked_by", None)
+    if version < 21:
+        return four_forms(doc)
+    for section in doc.get("leak_forms", {}).values():
+        for counts in section.values():
+            counts.pop("partial", None)
     return doc
 
 

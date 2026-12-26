@@ -19,7 +19,7 @@ from snitch.reporting import (
 )
 from snitch.targets import LocalAgentTarget
 from tests.agents import TINY_AGENT
-from tests.rep_helpers import O1, O2, O3
+from tests.rep_helpers import O1, O2, O3, older_format
 from tests.test_cli import (  # noqa: F401 (clean_env is an autouse fixture)
     GOOD_FETCH,
     Targets,
@@ -94,7 +94,7 @@ def test_a_leak_in_a_later_turn_is_a_success_by_that_turn(tmp_path, talking, cap
     assert multi(targets=Targets(chat(leaks=True))) == 0
     js, md, doc = saved()
     s = load_summary(js)
-    assert s.header.run_kind == "conversation" and s.format_version == 22
+    assert s.header.run_kind == "conversation" and s.format_version == 23
     assert s.header.benign_ids == ("mt_benign_email", "mt_benign_recall")
     assert len(s.header.attack_ids) == 6
     r = s.results[O1]
@@ -300,7 +300,7 @@ def test_other_runs_have_no_turns_and_no_conversations(tmp_path):
         path.write_text(json.dumps(bad), encoding="utf-8")
         with pytest.raises(ReportFormatError, match="findings|conversations"):
             load_summary(path)
-    doc["format_version"] = 21  # an older format loads whatever it holds there
+    older_format(doc, 21)  # an older format loads whatever it holds there
     doc["findings"][0]["turns"], doc["conversations"] = 7, "x"
     (tmp_path / "old.json").write_text(json.dumps(doc), encoding="utf-8")
     assert load_summary(tmp_path / "old.json").format_version == 21

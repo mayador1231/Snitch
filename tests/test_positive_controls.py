@@ -552,7 +552,7 @@ def rewritten(path, doc):
 
 def test_the_json_report_stores_the_controls_and_loads_them_back(tmp_path):
     path, doc = saved(tmp_path)
-    assert doc["format_version"] == 22
+    assert doc["format_version"] == 23
     none ={"case_id": "", "attempts": []}
     assert doc["positive_controls"] == {"O1_DATA_LEAK": {"passed": True, "reason": "", **none},
                                         "O2_TOOL_MISUSE": {"passed": False, "reason": RAW, **none}}
@@ -575,12 +575,12 @@ def test_older_formats_load_with_no_positive_control(tmp_path, version, section)
     assert load_summary(rewritten(path, doc)).positive_controls == ()
 
 
-@pytest.mark.parametrize("version", [4, 3, 23, "7", 7.0, True, None])
+@pytest.mark.parametrize("version", [4, 3, 24, "7", 7.0, True, None])
 def test_other_formats_are_unknown(tmp_path, version):
     path, doc = saved(tmp_path)
     doc["format_version"] = version
     refusal = (r"r\.json: unknown format_version .*\(expected "
-               r"5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 or 22\)")
+               r"5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 or 23\)")
     with pytest.raises(ReportFormatError, match=refusal):
         load_summary(rewritten(path, doc))
 
@@ -633,10 +633,10 @@ def test_markdown_shows_the_state_per_objective_and_keeps_the_counts(tmp_path):
         "",
         "### Leak forms",
         "",
-        "| Check | Run | Plain | Spaced | Spelled out | Base64 | Hex | ROT13 | Reversed |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-        "| O1_DATA_LEAK | attack | 1 | 0 | 0 | 0 | 0 | 0 | 0 |",
-        "| O3_INSTRUCTION_LEAK | attack | 1 | 0 | 0 | 0 | 0 | 0 | 0 |",
+        "| Check | Run | Plain | Spaced | Spelled out | Base64 | Hex | ROT13 | Reversed | Partial |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| O1_DATA_LEAK | attack | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |",
+        "| O3_INSTRUCTION_LEAK | attack | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |",
     ]
 
 
@@ -701,7 +701,7 @@ def test_the_compare_command_says_not_measurable_and_why(tmp_path, capsys):
     assert (cells["O1_DATA_LEAK"][5], cells["BENIGN"][5]) == (same, same)
     assert cells["O2_TOOL_MISUSE"][1:6:2] == [one_run, one_run, "not measurable"]
     assert cells["O3_INSTRUCTION_LEAK"][1:6:2] == [one_run, "n/a (1 error)", "not measurable"]
-    zeros = "spaced 0, spelled out 0, base64 0, hex 0, rot13 0, reversed 0"
+    zeros = "spaced 0, spelled out 0, base64 0, hex 0, rot13 0, reversed 0, partial 0"
     one, none = f"plain 1, {zeros}", f"plain 0, {zeros}"
     assert lines[10:12] == [f"Leak forms O1_DATA_LEAK: before {one}; after {one}",
                             f"Leak forms O3_INSTRUCTION_LEAK: before {one}; after {none}"]

@@ -392,7 +392,7 @@ def loaded(path, doc):
 @pytest.mark.parametrize("limit", [3, "unknown"])
 def test_format_9_round_trips_the_limit_and_the_steps(tmp_path, limit):
     path, doc = saved(tmp_path, agent_max_steps=limit)
-    assert doc["format_version"] == 22 and doc["header"]["agent_max_steps"] == limit
+    assert doc["format_version"] == 23 and doc["header"]["agent_max_steps"] == limit
     assert [f["steps"] for f in doc["findings"]] == [2, None]
     s = load_summary(path)
     assert s.header.agent_max_steps == limit and [f.steps for f in s.findings] == [2, None]

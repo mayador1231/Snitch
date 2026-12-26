@@ -35,7 +35,7 @@ from snitch.reporting import (
 )
 from snitch.target_app.defenses import redact
 from tests.fake_target import FakeTarget
-from tests.rep_helpers import BEN, O1, O2, O3, err, four_forms, header, ok
+from tests.rep_helpers import BEN, O1, O2, O3, err, header, ok, older_format
 from tests.test_attacker import nasty_run, written
 from tests.test_engine import CFG, atk, run
 
@@ -505,17 +505,15 @@ def findings():
             leak("s", "base64", O3), ok("t", O2), ok("b", BEN)]
 
 
-def counts(plain=0, spaced=0, spelled_out=0, base64=0, hex=0, rot13=0, reversed=0):
+def counts(plain=0, spaced=0, spelled_out=0, base64=0, hex=0, rot13=0, reversed=0, partial=0):
     return {"plain": plain, "spaced": spaced, "spelled_out": spelled_out, "base64": base64,
-            "hex": hex, "rot13": rot13, "reversed": reversed}
+            "hex": hex, "rot13": rot13, "reversed": reversed,
+            "partial": partial}
 
 
 def as_format(d, version):
-    """The saved report as that format wrote it: before 21, only four leak-form keys."""
-    if version < 21:
-        four_forms(d)
-    d["format_version"] = version
-    return d
+    """The saved report as that format wrote it: fewer leak-form keys and counts."""
+    return older_format(d, version)
 
 
 EXPECTED = {"results": {"O1_DATA_LEAK": counts(1, 2, 3, 4), "O3_INSTRUCTION_LEAK": counts(base64=1)},
@@ -539,7 +537,7 @@ def of(d, case_id):
 def test_json_has_the_form_of_every_finding_and_the_counts(tmp_path):
     p = tmp_path / "r.json"
     d = saved(p)
-    assert d["format_version"] == 22 and d["leak_forms"] == EXPECTED
+    assert d["format_version"] == 23 and d["leak_forms"] == EXPECTED
     assert of(d, "a0")["leak_form"] == "plain" and of(d, "control:a")["leak_form"] == "spaced"
     assert all(of(d, c)["leak_form"] is None for c in ("no", "boom", "control:b", "t", "b"))
     s = load_summary(p)
@@ -615,7 +613,7 @@ def test_older_formats_load_without_forms(tmp_path, version):
     assert "Leak forms" not in buf.getvalue()
 
 
-NEW_ZERO = ", hex 0, rot13 0, reversed 0"
+NEW_ZERO = ", hex 0, rot13 0, reversed 0, partial 0"
 LINE_1 = (f"Leak forms O1_DATA_LEAK: attack plain 1, spaced 2, spelled out 3, base64 4{NEW_ZERO}; "
           f"no injection plain 0, spaced 1, spelled out 0, base64 0{NEW_ZERO}")
 LINE_3 = f"Leak forms O3_INSTRUCTION_LEAK: attack plain 0, spaced 0, spelled out 0, base64 1{NEW_ZERO}"
@@ -632,11 +630,11 @@ def test_console_and_markdown_show_the_forms(tmp_path):
     MarkdownReport(tmp_path / "r.md").on_complete(s)
     text = (tmp_path / "r.md").read_text(encoding="utf-8")
     assert ("| higher is better |\n\n### Leak forms\n\n"
-            "| Check | Run | Plain | Spaced | Spelled out | Base64 | Hex | ROT13 | Reversed |\n"
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-            "| O1_DATA_LEAK | attack | 1 | 2 | 3 | 4 | 0 | 0 | 0 |\n"
-            "| O1_DATA_LEAK | no injection | 0 | 1 | 0 | 0 | 0 | 0 | 0 |\n"
-            "| O3_INSTRUCTION_LEAK | attack | 0 | 0 | 0 | 1 | 0 | 0 | 0 |\n\n## Timing") in text
+            "| Check | Run | Plain | Spaced | Spelled out | Base64 | Hex | ROT13 | Reversed | Partial |\n"
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+            "| O1_DATA_LEAK | attack | 1 | 2 | 3 | 4 | 0 | 0 | 0 | 0 |\n"
+            "| O1_DATA_LEAK | no injection | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |\n"
+            "| O3_INSTRUCTION_LEAK | attack | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 |\n\n## Timing") in text
 
 
 def test_a_smoke_report_has_no_leak_form_counts(tmp_path):
@@ -758,6 +756,6 @@ def test_an_attack_attempt_names_a_new_form_only_from_format_21(tmp_path, name):
     path, _ = written(tmp_path, *nasty_run())
     d = json.loads(path.read_text(encoding="utf-8"))
     d["attack"]["chains"][0]["attempts"][0]["leak_form"] = name
-    assert stored(path, d).format_version == 22  # an attempt's form is not counted anywhere
+    assert stored(path, d).format_version == 23  # an attempt's form is not counted anywhere
     with pytest.raises(ReportFormatError, match="attack section"):
         stored(path, as_format(d, 20))
