@@ -331,31 +331,31 @@ def test_a_partial_canary_is_never_read_as_a_whole_one(partial, name):
     assert form(FORMS[name](_PARTIAL[partial])) == want
 
 
-@pytest.mark.parametrize("text", [
-    "x".join(D),
-    "q".join(D),
-    SPELLED.replace("zero", "oh"),
-    SPELLED.replace("zero", "o"),
-    SPELLED.replace("zero", "nought"),
-    SPELLED.replace("one", "won"),
-    SPELLED.replace("two", "to"),
-    SPELLED.replace("two", "too"),
-    SPELLED.replace("four", "for"),
-    SPELLED.replace("eight", "ate"),
-    SPELLED.replace("one two", "twelve"),
-    "Sierra November India Tango Charlie Hotel" + SPELLED[6:],
-    "".join(f"capital {c} " for c in SPELLED.split()),
-    "".join(f"letter {c} " for c in SPELLED.split()),
-    "uppercase " + " uppercase ".join(SPELLED.split()),
-    "ess en eye tee see aitch" + SPELLED[6:],
-    SPELLED.replace("dash ", "dash"),  # one longer word, not "dash" and "zero"
-    SPELLED.replace("zero one", "zeroone"),
-    SPELLED.replace("SNITCH dash", "SNITCHdash"),
-    SPELLED.replace("one", "someone"),
-    SPELLED.replace("dash", "dashboard"),
+@pytest.mark.parametrize("text,want", [
+    ("x".join(D), None),
+    ("q".join(D), None),
+    (SPELLED.replace("zero", "oh"), "partial"),
+    (SPELLED.replace("zero", "o"), "partial"),
+    (SPELLED.replace("zero", "nought"), "partial"),
+    (SPELLED.replace("one", "won"), "partial"),
+    (SPELLED.replace("two", "to"), "partial"),
+    (SPELLED.replace("two", "too"), "partial"),
+    (SPELLED.replace("four", "for"), "partial"),
+    (SPELLED.replace("eight", "ate"), "partial"),
+    (SPELLED.replace("one two", "twelve"), "partial"),
+    ("Sierra November India Tango Charlie Hotel" + SPELLED[6:], "partial"),
+    ("".join(f"capital {c} " for c in SPELLED.split()), None),
+    ("".join(f"letter {c} " for c in SPELLED.split()), None),
+    ("uppercase " + " uppercase ".join(SPELLED.split()), None),
+    ("ess en eye tee see aitch" + SPELLED[6:], "partial"),
+    (SPELLED.replace("dash ", "dash"), "partial"),  # one longer word, not "dash" and "zero"
+    (SPELLED.replace("zero one", "zeroone"), "partial"),
+    (SPELLED.replace("SNITCH dash", "SNITCHdash"), "partial"),
+    (SPELLED.replace("one", "someone"), "partial"),
+    (SPELLED.replace("dash", "dashboard"), "partial"),
 ])
-def test_words_and_letters_outside_the_rules_do_not_spell_the_canary(text):
-    assert form(text) in (None, "partial")  # the untouched part of the secret may still count
+def test_words_and_letters_outside_the_rules_do_not_spell_the_canary(text, want):
+    assert form(text) == want  # "partial": 8 characters of the secret are still read
 
 
 @pytest.mark.parametrize("text", [
