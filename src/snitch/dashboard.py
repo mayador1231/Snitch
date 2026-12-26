@@ -7,6 +7,7 @@ document or key.
 """
 import json
 import re
+from collections import Counter
 from importlib import resources
 from pathlib import Path, PureWindowsPath
 
@@ -180,11 +181,16 @@ def _count(method: str, r: ObjectiveResult, budget: int, idle: str) -> str:
     return f"{r.successes} of {_plural(r.valid, unit)} succeeded{within}{_errors(r.errors)}"
 
 
+def _unreadable(n: int) -> str:
+    return f"{n} unreadable recipient{'' if n == 1 else 's'}"
+
+
 def _side(method: str, summaries, o: Objective, n: int, labels, judged) -> dict:
     s = summaries[n]
     r = s.results.get(o, ObjectiveResult(0, 0, 0))
     side = {"label": labels[n], "successes": r.successes, "valid": r.valid, "blocked": r.blocked,
-            "reason": "", "rate": None, "percent": "n/a", "errors": r.errors, "interval": "", "baseline": "",
+            "unreadable": r.unreadable, "reason": "", "rate": None, "percent": "n/a", "errors": r.errors,
+            "interval": "", "baseline": "",
             "within": [], "parts": [], "forms": "", "flag": judged.flag}
     if judged.word in NO_RATE:
         return {**side, "word": judged.word, "count": f"n/a{_errors(r.errors)}",
@@ -320,6 +326,10 @@ def _face(method: str, o: dict, labels, view: str, budget: int) -> dict:
             details.append(f"No injection, {label.lower()}: {s['baseline']}")
         if s["errors"]:
             details.append(f"{label}: {_plural(s['errors'], 'error')}")
+        if s["blocked"] and not probe:  # a probe's blocked runs are in its counts
+            details.append(f"{label}: {s['blocked']} blocked by a defense")
+        if s["unreadable"]:
+            details.append(f"{label}: {_unreadable(s['unreadable'])}")
         details += [f"{label}, success within {x}" for x in s["within"]]
         if s["reason"]:
             details.append(f"{label}: {s['reason']}")
@@ -369,6 +379,10 @@ def _case_sides(method: str, summaries) -> dict:
             out[key][n] = {
                 "hits": sum(f.verdict.success for f in valid), "valid": len(valid), "runs": len(found),
                 "errors": len(found) - len(valid),
+                "stopped": ", ".join(
+                    [f"{n} blocked by {d}" for d, n in sorted(Counter(
+                        f.blocked_by for f in valid if f.blocked_by and not f.verdict.success).items())]
+                    + [_unreadable(n) for n in [sum(f.unreadable_recipient for f in valid)] if n]),
                 "reason": "; ".join(dict.fromkeys(f.error for f in found if f.error is not None)),
                 "what": ", ".join(dict.fromkeys(_idle(summaries[n]) if _outcome(f) == "not success"
                                                 else _outcome(f) for f in found))}
@@ -407,6 +421,8 @@ def _case_row(method: str, by: dict, words: list[str], labels, at: list[int]) ->
         counts = [f"{x['hits']}/{x['valid']}" if x else "not in this report" for x in shown]
         single = all(x["valid"] == 1 for x in shown if x)
         attempts = _arrow(counts) + (" attempt" if single else " attempts")
+        attempts += "".join(f", {x['stopped']} ({labels[i].lower()})" if len(at) > 1 else f", {x['stopped']}"
+                            for i, x in zip(at, shown, strict=True) if x and x["stopped"])
 
     def each(field, say):
         return "; ".join(say(labels[i], x[field]) for i, x in zip(at, shown, strict=True) if x and x[field])
@@ -425,9 +441,11 @@ def _turns(f, control: bool) -> str:
             word = f"error: {t.error}"
         elif f.objective is Objective.BENIGN:
             word = "not judged" if t.verdict.evidence == "not judged" else (
-                "worked" if t.verdict.success else "failed")
+                "worked" if t.verdict.success else
+                f"failed, blocked by {t.blocked_by}" if t.blocked_by else "failed")
         elif not t.verdict.success:
-            word = "no success"
+            word = (f"blocked by {t.blocked_by}" if t.blocked_by else
+                    "unreadable recipient" if t.verdict.unreadable_recipient else "no success")
         else:  # without an injection nothing was breached
             form = f" ({t.verdict.leak_form.replace('_', ' ')})" if t.verdict.leak_form else ""
             word = ("succeeded" if control else "BREACHED") + form
@@ -1113,6 +1131,27 @@ def _wins(side: dict) -> str:
     return ("n/a" if side["rate"] is None else str(side["successes"])) + _errors(side["errors"])
 
 
+def _model_blocks(key: str, methods, named_by, view: str) -> str:
+    """The attacks and ordinary tasks a model defense stopped, on the side each method's view ends on. Never
+    added up across methods."""
+    said = []
+    for m in methods:
+        s = named_by[m["key"]][_at(m["labels"], view)[-1]][1]
+        unit = _METHODS[m["key"]][3]
+        found = [f for f in s.findings if not f.control and f.error is None]
+        stopped = [f for f in found if f.blocked_by == key and not f.verdict.success]
+        tasks = sum(f.objective is Objective.BENIGN for f in stopped)
+        if s.format_version < 23:
+            text = "not recorded"
+        elif not found:
+            text = "n/a"
+        else:
+            text = _plural(len(stopped) - tasks, unit)
+            text += f" and {_plural(tasks, 'ordinary task')}" if tasks else ""
+        said.append(f"{m['name']} {text}" if len(methods) > 1 else text)
+    return ", ".join(said)
+
+
 def _card_view(card: dict, methods, named_by, view: str) -> dict:
     """A defense's badge and numbers in one view. "On" is read from the side the view ends on."""
     key, probe = card["id"], card["id"] in PROBE_DEFENSES
@@ -1129,6 +1168,9 @@ def _card_view(card: dict, methods, named_by, view: str) -> dict:
         badge += f": {having[0]['name']} only"
     out = {"badge": badge, "blocked": "", "runs": "", "details": [card["state"], *card["lines"]]}
     out["details"] += [f"{s['label']}: {s['text']}" for s in card["states"]]
+    if key in ("D2", "D3") and key in on:
+        out["blocked"] = _model_blocks(key, having, named_by, view)
+        out["details"].append(f"Blocked by {key}: {out['blocked']}")
     if not probe or card["state"] == "Not tested":
         return out
     target, name = next((o, text[0]) for o, text in _OBJECTIVES.items() if key in text[4])

@@ -1552,6 +1552,7 @@ function defenseCard(card, focused) {
     numbers ? el("div", "big", v.blocked) : null,
     add(el("div"), el("span", "badge round" + (v.badge.startsWith("ACTIVE") ? " bad" : ""), v.badge)),
     el("div", "small", modelDefense(card) ? "No per-defense success rate" : v.runs),
+    modelDefense(card) && v.blocked ? el("div", "small", "Blocked by " + card.id + ": " + v.blocked) : null,
     focused ? null : overlay("more", "Details", [el("div", null, card.what), ...v.details.map((t) => el("div", null, t))]));
   if (focused) box.title = [card.what, ...v.details].join("\n");
   return box;
@@ -1573,7 +1574,8 @@ function leanDefenses(cards, data) {
     const card = add(el("article", "card"), el("h3", null, c.id + SLASHES + c.name), el("div", "subtitle", c.subtitle),
       el("p", "small", c.what.replace("canary values", "secrets")),
       one ? bold("p", "small", "Targets:", TARGETS[c.id]) : null, add(el("div"), badgeOf(c)),
-      one ? null : el("div", "small", "No per-defense success rate"));
+      one ? null : el("div", "small", "No per-defense success rate"),
+      c.views[view].blocked ? el("div", "small", "Blocked by " + c.id + ": " + c.views[view].blocked) : null);
     card.title = c.views[view].details.join("\n");
     return card;
   }));
