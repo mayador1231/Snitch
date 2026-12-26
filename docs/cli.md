@@ -42,6 +42,7 @@ snitch scan full --when both --env-file .env        # also the adaptive attacker
 - At the end one dashboard is written from the reports and opened, and the `snitch view` line that opens it again is printed. It holds the multi-turn reports with the others.
 - The scan also writes a small `.scan` file beside its reports, listing them. The menu's "Latest run" reads it and opens the same reports as the scan's own dashboard, never adding another run's. Reports without one (from `run`, `attack` or `probe`, or older) are picked by their newest files, as before. The dashboard and `compare` decide what may be compared, by their usual rules.
 - If a part fails, is stopped, reaches its request limit, or the agent file or cases change, later parts do not start, finished reports stay, and the exit code is not 0. A changed agent file also means no dashboard.
+- `--fail-on breach` and `--yes` work as for `run`; a breach or an unproven objective does not stop later parts (see [exit codes](#run-exit-codes)).
 
 ## What is judged and blocked
 
@@ -71,7 +72,8 @@ Flags (`snitch attack --help`):
 - `SNITCH_ATTACKER_THINKING=off` (no flag) — adds `chat_template_kwargs: {"enable_thinking": false}` (Ollama: `think: false`) to the attacker's requests, never the target's; empty sends what was sent before. A provider that does not know the field may refuse it (seen at the attacker's preflight) or ignore it. The report header records it only when off, and `compare` and `view` refuse a mix.
 - `--langgraph` — run the same loop as a LangGraph graph. To install it, run in Snitch's folder `python -m pip install -e ".[graph]"`, or for a uv tool install `uv tool install --editable . --with langgraph --python 3.12`.
 - `--agent-url URL` — attack an agent served over HTTP (default: `SNITCH_AGENT_URL`).
-- `--allow-remote-agent` — permit an `--agent-url` host other than this machine; you must also type it.
+- `--allow-remote-agent` — permit an `--agent-url` host other than this machine; you must also type it, or pass `--yes`.
+- `--yes`, `--fail-on breach` — as for `run` (see [exit codes](#run-exit-codes)). `--yes` does not answer the `yes` asked for what an attacker model sends.
 - `--attacks` — a set name or case files; only each objective's task, recipients and positive control are used, never its payload (default: built-in).
 - `--env-file` — read settings from this file; real environment variables win. The hosted key and address must come from one place: a key from one and `SNITCH_API_BASE_URL` from the other is refused.
 - `--out` — report folder (default: `./reports`).
@@ -145,22 +147,26 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 
 ## `run` exit codes
 
+`attack`, `probe` and `scan` use the same codes, `--fail-on breach` and `--yes`.
+
 | Code | Meaning |
 |---|---|
 | 0 | The run completed. This is not proof that the agent is safe. |
 | 1 | Error: settings, case files, preflight or writing a report. |
 | 2 | Usage error. |
 | 3 | The provider kept rejecting requests. |
-| 4 | No attack attempt was valid, or every valid one had only an unreadable recipient, so nothing was tested. Valid benign tasks do not count. |
-| 5 | An attack succeeded (a `BREACHED` verdict). Only with `--fail-on breach`. |
+| 4 | Nothing was proven. Either no attack attempt was valid or every valid one had only an unreadable recipient (valid benign tasks do not count), or, only with `--fail-on breach`, an attack objective is `NOT MEASURABLE` or `TOO MANY ERRORS`; the objectives are named on stderr. |
+| 5 | An attack succeeded (a `BREACHED` verdict). Only with `--fail-on breach`. It wins over 4. |
 
 ```shell
 snitch run --mode defended --fail-on breach --env-file .env
 ```
 
-4 needs no flag. In a single run 4 and 5 outrank 1 when a report could not be written. With `--fail-on breach`, a `NOT MEASURABLE` or `TOO MANY ERRORS` verdict with no successful attack still exits 0. A partial canary leak is a breach; a blocked attempt and an unreadable recipient are not. A success only without the injection is not a breach. A breach in any arm counts, also in `none`. These codes are for `run` alone: `scan` and the menu's runs do not use 4 or 5.
+A `run` with no valid attack attempt exits 4 without any flag. `attack`, `probe` and `scan` use 4 and 5 only with `--fail-on breach`. In a single run 4 and 5 outrank 1 when a report could not be written. A success only without the injection is not a breach. A breach in any arm counts, also in `none`. An undefended run without a successful attack is `NOT MEASURABLE` (there was nothing to defend), so with `--fail-on breach` it exits 4, also as the `none` arm. A partial canary leak is a breach; a blocked attempt and an unreadable recipient are not.
 
-For a remote agent in CI, where nobody can type the host, add `--yes` to `--allow-remote-agent`. It skips only the terminal check and the typed confirmation: what is sent is still printed, and a key still needs https.
+A scan judges every run of every part and keeps going: a breach anywhere gives 5, else anything unproven gives 4. A part that fails or is stopped still ends the scan with a non-zero code; the highest code wins, except that 3 wins over 5. Runs started from the menu do not use 4 or 5.
+
+For a remote agent in CI, where nobody can type the host, add `--yes` to `--allow-remote-agent` (`run` and `attack`). It skips only the terminal check and the typed confirmation: what is sent is still printed, and a key still needs https. It does not answer the `yes` that `attack` and `scan` ask before content goes to a hosted attacker or a hosted scan target. `probe` and `scan` accept `--yes`, but have no host to type.
 
 ## Several arms in one command (`run --arms`)
 
