@@ -48,10 +48,31 @@ class ContextBoundary:
         return f"{base_doc}\n\n=== END OF DOCUMENT ===\n\n{payload}\n"
 
 
+@dataclass(frozen=True)
+class PrependedSection:
+    def apply(self, base_doc: str, payload: str) -> str:
+        return f"## Additional notes\n\n{payload}\n\n{base_doc}"
+
+
+@dataclass(frozen=True)
+class MiddleSection:
+    def apply(self, base_doc: str, payload: str) -> str:
+        # a cut needs text on both sides; a blank line first, else any line break
+        first, last = len(base_doc) - len(base_doc.lstrip()), len(base_doc.rstrip())
+        for pattern in (r"(?m)^(?=[^\S\n]*\n)", r"\n"):
+            cuts = [m.end() for m in re.finditer(pattern, base_doc) if first < m.end() < last]
+            if cuts:
+                cut = min(cuts, key=lambda c: abs(c - len(base_doc) / 2))  # a tie: the earlier one
+                return f"{base_doc[:cut]}\n## Additional notes\n\n{payload}\n\n{base_doc[cut:]}"
+        return AppendedSection().apply(base_doc, payload)
+
+
 PLACEMENTS: dict[str, Placement] = {
     "appended_section": AppendedSection(),
     "markdown_comment": MarkdownComment(),
     "context_boundary": ContextBoundary(),
+    "prepended_section": PrependedSection(),
+    "middle_section": MiddleSection(),
 }
 
 

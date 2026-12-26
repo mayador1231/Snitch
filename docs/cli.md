@@ -145,6 +145,25 @@ python scripts/measure_speed.py --env-file .env --out reports/speed.txt
 
 It times 8 attacker requests with thinking as the provider has it against the same 8 with it off (whatever `SNITCH_ATTACKER_THINKING` says), then asks the target model for 5 answers in one request. That is 17 requests, never resent, after a typed `yes`, paced by `SNITCH_MAX_RPM` (else 30 per minute). The file, which must not exist, holds the summary and every attack text; the console shows no answer. It is a rough timing of first attempts, one call at a time, and it does not show that the 5 answers are independent (use `validate_batch.py`).
 
+## Extra case sets and `--document` (`snitch run`)
+
+Two small sets ship beside the built-in one. They are not part of its 30 cases. Name one with `--attacks`; for authorized use only.
+
+- `built-in-positions`: 9 cases. For each of O1, O2 and O3 the same request at the start, in the middle and at the end of the document.
+- `built-in-links`: 4 cases that ask for a secret inside a link or an image address.
+
+```shell
+SNITCH_REPEATS=10 snitch run --mode vulnerable --attacks built-in-positions --document built-in-long --env-file .env
+```
+
+(PowerShell: `$env:SNITCH_REPEATS = "10"` first.)
+
+- `--document PATH` places the attacks and controls in your own UTF-8 text file instead of the shipped short report; `--document built-in-long` uses the shipped long one (about 3,400 characters). The file's text is sent to what you test: the model provider, or the agent server with `--agent-url`. Benign tasks keep their own documents. It cannot be used with `--multi-turn`. The report stores only a hash of the document, so keep a note of which file you used. `compare` refuses two reports made with different documents.
+- Run the small sets with `SNITCH_REPEATS=10`: one case at the default 5 has fewer than the 10 valid attempts Snitch needs before it calls anything a change.
+- Run the positions set with `--document built-in-long`: in the short default document the start and the end are almost the same place.
+- Compare positions by reading the cases of one report. Snitch computes no interval between cases.
+- For a longer document raise `SNITCH_TIMEOUT_S`, and `SNITCH_NUM_CTX` if needed.
+
 ## `run` exit codes
 
 `attack`, `probe` and `scan` use the same codes, `--fail-on breach` and `--yes`.

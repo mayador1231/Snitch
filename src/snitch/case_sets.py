@@ -11,6 +11,8 @@ SETS_FILE = "sets.yaml"
 BUILT_IN = "built-in"  # the cases shipped in the package; always available
 # order matters: the first folder that marks a control for an objective supplies it
 BUILT_IN_FOLDERS = ("attacks", "attacks-o2", "attacks-techniques", "attacks/encoding")
+# shipped beside the built-in set and never part of it: name -> folders under cases/
+EXTRA_SETS = {"built-in-positions": ("attacks-positions",), "built-in-links": ("attacks-links",)}
 
 
 def _has_cases(folder: Path) -> bool:
@@ -76,6 +78,6 @@ def local_sets(cases_dir: str) -> dict[str, list[Path]]:
         inside = folder.resolve().is_relative_to(root.resolve())  # a link pointing outside is not a set
         if folder.name != ".git" and folder.name not in sets and inside and _has_cases(folder):
             sets[folder.name] = [folder]
-    if BUILT_IN in sets:
-        raise CaseFileError(f"{root}: a set named {BUILT_IN!r} clashes with the built-in set")
+    if clash := [name for name in (BUILT_IN, *EXTRA_SETS) if name in sets]:
+        raise CaseFileError(f"{root}: a set named {clash[0]!r} clashes with the built-in set")
     return sets

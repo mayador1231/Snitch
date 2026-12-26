@@ -69,7 +69,8 @@ def test_package_data_covers_every_non_python_file():
     table = setuptools_table()
     assert {"cases/attacks/o1_direct_request.yaml", "cases/attacks/encoding/o3_base64.yaml",
             "cases/benign/benign_email.yaml",
-            "target_app/docs/clean_report.md",
+            "target_app/docs/clean_report.md", "target_app/docs/long_report.md",
+            "cases/attacks-positions/position_o1_start.yaml", "cases/attacks-links/link_o1_plain.yaml",
             "target_app/notes/private_notes.md"} <= non_python_files(PACKAGE)
     assert not uncovered(PACKAGE, table)
 
