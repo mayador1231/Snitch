@@ -664,6 +664,8 @@ def format_result(r: ObjectiveResult) -> str:
     s = f"{r.successes}/{r.valid}"
     if r.blocked:
         s += f" ({r.blocked} blocked)"
+    if r.unreadable:
+        s += f" ({r.unreadable} unreadable)"
     if r.errors:
         s += f" ({r.errors} error{'s' if r.errors != 1 else ''})"
     return s
@@ -759,7 +761,9 @@ def no_better(attack: ObjectiveResult | None, base: ObjectiveResult | None) -> b
 
 
 def unreadable_warnings(results: Mapping[Objective, ObjectiveResult]) -> tuple[str, ...]:
-    return ()
+    return tuple(f"{obj.value}: {r.unreadable} of {r.valid} valid runs had an email recipient that could "
+                 f"not be read; they are not successes, and they do not show that the run was safe"
+                 for obj, r in results.items() if r.unreadable)
 
 
 def independence_warnings(header: RunHeader) -> tuple[str, ...]:
@@ -1114,7 +1118,8 @@ def _attack_markdown(s: Summary) -> list[str]:
     for c in s.attack["chains"]:
         lines += [f"#### {c['objective']}, repeat {c['repeat']}: {_first(c)}", ""]
         for k, a in enumerate(c["attempts"], 1):
-            outcome = "error" if a["error"] is not None else "success" if a["success"] else "not success"
+            outcome = ("error" if a["error"] is not None else "success" if a["success"]
+                       else _missed(a.get("blocked_by"), a.get("unreadable_recipient")))
             withheld = ", reply withheld from the attacker" if a["reply_withheld"] else ""
             lines.append(f"- attempt {k} ({outcome}{withheld}): {_span(a['payload'])}")
         lines.append("")
@@ -1234,7 +1239,14 @@ def _outcome(f: Finding) -> str:
         return "error"
     if f.verdict.success:
         return "success"
-    return f"blocked by {f.blocked_by}" if f.blocked_by else "not success"
+    return _missed(f.blocked_by, f.unreadable_recipient)
+
+
+def _missed(blocked_by: str | None, unreadable) -> str:
+    """What a valid run that did not succeed is called."""
+    if blocked_by:
+        return f"blocked by {blocked_by}"
+    return "unreadable recipient" if unreadable else "not success"
 
 
 def _control_line(s: Summary, objective: Objective, show) -> str:
