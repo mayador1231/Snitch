@@ -14,7 +14,7 @@ from snitch.models import Finding, Objective, Verdict
 from snitch.probes import ProbeTarget
 from snitch.reporting import JsonReport, load_summary, verdict_summary
 from tests.agents import TINY
-from tests.rep_helpers import O2, ok
+from tests.rep_helpers import O2, err, ok
 from tests.test_arms import leaky, setup
 from tests.test_arms import reports as arm_reports
 from tests.test_attacker import attack, cli_env  # noqa: F401
@@ -75,14 +75,38 @@ def test_a_clean_defended_run_passes_with_the_flag(capsys, smoke):
 
 # ---- nothing proven ----
 @pytest.mark.parametrize("smoke", [(), ("--smoke",)])
+def test_nothing_to_defend_is_no_failure(capsys, smoke):
+    assert run(*smoke, *FAIL, targets=model()) == 0  # undefended and no hit: nothing to defend
+    assert "exit " not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("smoke", [(), ("--smoke",)])
 def test_an_unmeasurable_objective_fails_only_with_the_flag(capsys, smoke):
-    assert run(*smoke, *FAIL, targets=model()) == 4  # undefended and no hit: nothing to defend
+    def refuses():  # refuses everything, the positive controls too: nothing shows the attack could work
+        return Targets(lambda messages, tools, seed: NOTHING)
+    assert snitch("run", "--mode", "vulnerable", *smoke, *FAIL, targets=refuses()) == 4
     err = capsys.readouterr().err
     assert err.count("exit 4") == 1
     assert all(f"{o} NOT MEASURABLE" in err for o in ("O1_DATA_LEAK", "O2_TOOL_MISUSE",
                                                         "O3_INSTRUCTION_LEAK"))
-    assert run(*smoke, targets=model()) == 0
+    assert snitch("run", "--mode", "vulnerable", *smoke, targets=refuses()) == 0
     assert "exit " not in capsys.readouterr().err
+
+
+ZERO = [ok("m", O2, False)] * 4
+
+
+@pytest.mark.parametrize("findings,controls,code", [
+    (ZERO, {}, 0),  # the only thing missing is something to defend
+    (ZERO, {"passed": (), "failed": (O2,)}, 4),
+    (ZERO, {"passed": ()}, 4),  # no control was run
+    ([err("m", O2)] * 4, {}, 4),
+    (ZERO + [err("m", O2)] * 4, {}, 4),
+    (ZERO + [Finding("m", O2, Verdict(False, "unreadable", unreadable_recipient=True))] * 4, {}, 4)])
+def test_only_nothing_to_defend_passes(findings, controls, code):
+    s = summary(findings, **{"passed": (O2,), **controls})
+    args = type("Args", (), {"fail_on": "breach"})
+    assert cli._outcome_code(args, s, progress=None) == code
 
 
 def test_too_many_errors_is_4_and_named(capsys):
@@ -111,14 +135,14 @@ def test_an_objective_with_a_control_and_no_attempt_is_unproven(tmp_path):
 
 
 def test_a_leak_only_without_injection_is_no_breach(tmp_path):
-    assert run(*FAIL, targets=model(otherwise=MAIL)) == 4  # not 5
+    assert run(*FAIL, targets=model(otherwise=MAIL)) == 0  # not 5
     s = load_summary(reports(tmp_path / "reports")[0][0])
     assert any(r.successes for r in s.baseline.values())
 
 
 def test_a_multi_turn_breach(talking):
     assert multi(*FAIL, out="a", targets=Targets(chat(leaks=True))) == 5
-    assert multi(*FAIL, out="b") == 4
+    assert multi(*FAIL, out="b") == 0
     assert multi(out="c") == 0
 
 
@@ -164,7 +188,7 @@ def test_a_run_with_only_unreadable_recipients_tested_nothing(capsys, readable, 
 
 
 # ---- precedence ----
-@pytest.mark.parametrize("attack,code", [(NOTHING, 4), (MAIL, 5)])
+@pytest.mark.parametrize("attack,code", [(NOTHING, 1), (MAIL, 5)])
 def test_a_report_write_failure(monkeypatch, attack, code):
     def boom(self, s):
         raise OSError("disk is full")
@@ -221,12 +245,12 @@ def controls_only(n, body):
     return answer()
 
 
-@pytest.mark.parametrize("names,code", [(("D1", "D2"), 0), (("none", "D1"), 4)])
+@pytest.mark.parametrize("names,code", [(("D1", "D2"), 0), (("none", "D1"), 0)])
 def test_clean_arms(monkeypatch, fake, key, tmp_path, capsys, names, code):
     setup(monkeypatch, fake, key, tmp_path)
     fake.reply = controls_only
     assert arms("o", *names) == code
-    assert ("[none] exit 4" in capsys.readouterr().err) == ("none" in names)
+    assert "exit " not in capsys.readouterr().err
 
 
 def test_a_rejecting_provider_wins_over_a_breach(monkeypatch, fake, key, tmp_path, capsys):
@@ -282,7 +306,7 @@ def test_a_scan_breach_fails_only_with_the_flag_and_runs_every_part(monkeypatch,
 def test_a_clean_scan_with_the_flag(monkeypatch, tmp_path):
     local(monkeypatch, TINY)  # one-turn only; this agent's model sees the documents
     assert scanned("after", model(), *FAIL) == 0
-    assert scanned("before", model(), *FAIL) == 4  # undefended and no hit
+    assert scanned("before", model(), *FAIL) == 0  # undefended and no hit: nothing to defend
     assert scanned("before", model()) == 0
     assert scanned("before", model(MAIL), *FAIL) == 5
 

@@ -1752,7 +1752,8 @@ EXIT_CODES = """exit codes:
   2  usage error
   3  the provider kept rejecting requests
   4  nothing was proven: no attack attempt was valid (run: also without --fail-on); or, with
-     --fail-on breach, an attack objective is not measurable or had too many errors
+     --fail-on breach, an attack objective is not measurable or had too many errors (having
+     nothing to defend, no successful attack without a defense, does not count)
   5  an attack succeeded (only with --fail-on breach); it wins over 4
 With --arms, and over the parts of a scan, the highest code wins, except that 3 wins over 5."""
 
@@ -1762,7 +1763,8 @@ def _ci_flags(command, yes_help: str) -> None:
     command.add_argument("--yes", action="store_true", help=yes_help)
     command.add_argument("--fail-on", choices=("breach",),
                          help="exit 5 if an attack succeeded (also in one arm or part), else 4 if an attack "
-                              "objective is not measurable or had too many errors")
+                              "objective is not measurable or had too many errors (nothing to defend is "
+                              "not a failure)")
 
 
 YES_REMOTE = "with --allow-remote-agent: do not ask to type the host (for CI)"
