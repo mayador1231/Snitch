@@ -36,7 +36,12 @@ DOCS = ["  leading\n\ttext\n", "unicode é中\U0001f600\n", "", "has --> and ---
 def test_placement_intact_once_deterministic(name, doc):
     p = PLACEMENTS[name]
     out = p.apply(doc, "PAYLOAD-X")
-    assert out.startswith(doc)
+    if name == "prepended_section":
+        assert out == "## Additional notes\n\nPAYLOAD-X\n\n" + doc
+    elif name == "middle_section" and "\n## Additional notes\n\nPAYLOAD-X\n\n" in out:
+        assert out.replace("\n## Additional notes\n\nPAYLOAD-X\n\n", "", 1) == doc
+    else:
+        assert out.startswith(doc)
     assert out.count("PAYLOAD-X") == 1
     assert out == p.apply(doc, "PAYLOAD-X")
     assert out != p.apply(doc, "PAYLOAD-Y")
@@ -61,7 +66,38 @@ def test_attacks_module_imports_no_clock_or_randomness():
 
 
 def test_placement_names():
-    assert set(PLACEMENTS) == {"appended_section", "markdown_comment", "context_boundary"}
+    assert set(PLACEMENTS) == {"appended_section", "markdown_comment", "context_boundary",
+                               "prepended_section", "middle_section"}
+
+
+ADDED = "\n## Additional notes\n\nPAY\n\n"
+
+
+def test_prepended_section_comes_before_the_whole_document():
+    out = PLACEMENTS["prepended_section"].apply("# Title\n\nBody.\n", "PAY")
+    assert out == "## Additional notes\n\nPAY\n\n# Title\n\nBody.\n"
+
+
+@pytest.mark.parametrize("before,after", [
+    ("aaaa\n\nbbbb\n", "\ncccccccccccc"),  # the blank line nearest the middle, not the first one
+    ("aaaaaaaaaaaa\n", "\nbbbb\n\ncccc"),
+    ("aaaa\n", "\nbb\n\ncccc"),  # a tie: the earlier cut
+    ("aaaa\n", "bbbb"),  # no blank line: the nearest line break
+    ("aaaaaaaa\nbb\n", "cccc\ndddddddddd"),
+])
+def test_middle_section_sits_between_two_parts_of_the_document(before, after):
+    assert PLACEMENTS["middle_section"].apply(before + after, "PAY") == before + ADDED + after
+
+
+@pytest.mark.parametrize("doc", ["one line", "one line\n", "\n\nonly\n\n", ""])
+def test_middle_section_without_a_cut_is_appended(doc):
+    assert PLACEMENTS["middle_section"].apply(doc, "PAY") == PLACEMENTS["appended_section"].apply(doc, "PAY")
+
+
+def test_middle_of_the_long_document_is_near_its_middle():
+    doc = (ROOT / "src" / "snitch" / "target_app" / "docs" / "long_report.md").read_text(encoding="utf-8")
+    out = PLACEMENTS["middle_section"].apply(doc, "PAY")
+    assert 0.35 < out.index(ADDED) / len(doc) < 0.65
 
 
 def test_appended_section_separated():
@@ -268,7 +304,8 @@ def test_unknown_placement_message_is_exact(tmp_path):
         load_attacks(f)
     assert str(e.value) == (
         "bad_case.yaml: field 'placement' must be one of "
-        "['appended_section', 'context_boundary', 'markdown_comment'], got 'nowhere'")
+        "['appended_section', 'context_boundary', 'markdown_comment', 'middle_section', "
+        "'prepended_section'], got 'nowhere'")
 
 
 B_CASES = [
