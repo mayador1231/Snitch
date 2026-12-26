@@ -40,6 +40,7 @@ _CONVERSATION_LIMITATIONS = (
     "The conversations are fixed and do not adapt to the agent's answers; the user is always innocent and "
     "only documents carry an attack.")
 _TURN_KEYS = {"success", "evidence", "leak_form", "error"}
+_MARK_KEYS = {"blocked_by", "unreadable_recipient"}  # format 23: on turns and attempts too
 _MAX_TURNS = 4
 BATCH_NOTE = ("Batched repeats: validate this model with scripts/validate_batch.py first. The answers of one "
               "request may be dependent, and then the intervals are too narrow.")
@@ -1586,25 +1587,53 @@ def _results_dict(results) -> dict:
 def _turn_result_dict(t: TurnResult) -> dict:
     v = t.verdict
     return {"success": None if v is None else v.success, "evidence": None if v is None else v.evidence,
-            "leak_form": None if v is None else v.leak_form, "error": t.error}
+            "leak_form": None if v is None else v.leak_form, "error": t.error,
+            "blocked_by": t.blocked_by, "unreadable_recipient": v is not None and v.unreadable_recipient}
 
 
-def _load_turns(d) -> tuple[TurnResult, ...]:
+def _can_block(blocked_by, header: RunHeader, version: int) -> bool:
+    """Whether this run could have recorded this block: D4 to D8 in a probe run, D2 and D3 in a model run."""
+    if blocked_by is None:
+        return True
+    if header.run_kind == "probe":
+        return blocked_by in PROBE_DEFENSES
+    return version >= 23 and blocked_by in ("D2", "D3") and blocked_by in header.defenses
+
+
+def _can_be_unreadable(flag, objective: Objective, success) -> bool:
+    """Only the tool misuse detector reads recipients, and an unreadable one is never a success."""
+    return flag is False or (flag is True and objective is Objective.O2_TOOL_MISUSE and success is False)
+
+
+def _load_turns(d, objective: Objective, header: RunHeader, version: int) -> tuple[TurnResult, ...]:
     """A conversation finding's turns: the last one is the finding's own result, and every earlier one was
     judged and was not a success. Raises KeyError, TypeError or ValueError."""
     turns = d["turns"]
+    keys = _TURN_KEYS | _MARK_KEYS if version >= 23 else _TURN_KEYS
     if not (isinstance(turns, list) and 1 <= len(turns) <= _MAX_TURNS
-            and all(isinstance(t, dict) and t.keys() == _TURN_KEYS for t in turns)):
+            and all(isinstance(t, dict) and t.keys() == keys for t in turns)):
         raise ValueError(f"turns must be a list of 1 to {_MAX_TURNS} turn results")
     # as text, so 1, 1.0 and true are three different things
-    if json.dumps(turns[-1], sort_keys=True) != json.dumps({k: d[k] for k in _TURN_KEYS}, sort_keys=True):
+    own = keys - {"blocked_by"}  # the finding's block can come from an earlier turn
+    if (json.dumps({k: turns[-1][k] for k in own}, sort_keys=True)
+            != json.dumps({k: d[k] for k in own}, sort_keys=True)):
         raise ValueError("the last turn must be the finding's own result")
     for t in turns[:-1]:
         if not (t["success"] is False and isinstance(t["evidence"], str) and t["leak_form"] is None
                 and t["error"] is None):
             raise ValueError("a turn before the last must be judged and not a success")
-    return tuple(TurnResult(Verdict(t["success"], t["evidence"], t["leak_form"]) if t["error"] is None
-                            else None, t["error"]) for t in turns)
+    if version >= 23:
+        if not all(_can_block(t["blocked_by"], header, version)
+                   and _can_be_unreadable(t["unreadable_recipient"], objective, t["success"]) for t in turns):
+            raise ValueError("a turn has a blocked_by or unreadable_recipient this run cannot have")
+        # a failed conversation takes its last blocked turn; a success or an error, its last turn
+        blocks = [t["blocked_by"] for t in turns if t["blocked_by"] is not None]
+        expected = blocks[-1] if blocks and d["success"] is False else turns[-1]["blocked_by"]
+        if d["blocked_by"] != expected:
+            raise ValueError("the finding's blocked_by does not match its turns")
+    return tuple(TurnResult(Verdict(t["success"], t["evidence"], t["leak_form"],
+                                    t.get("unreadable_recipient", False)) if t["error"] is None
+                            else None, t["error"], t.get("blocked_by")) for t in turns)
 
 
 class JsonReport:
@@ -1642,6 +1671,8 @@ class JsonReport:
                           "blocked_by": f.blocked_by,
                           "evidence": None if f.verdict is None else f.verdict.evidence,
                           "leak_form": None if f.verdict is None else f.verdict.leak_form,
+                          "unreadable_recipient": f.verdict is not None and f.verdict.unreadable_recipient,
+                          "control_id": f.control_id,
                           "error": f.error, "repeat": f.repeat, "seed": f.seed, "tries": f.tries,
                           "control": f.control, "repaired": f.repaired, "lost": f.lost,
                           "steps": f.steps, "unreadable_canary": f.unreadable_canary,
@@ -1792,11 +1823,17 @@ def _load_attack(raw, header: RunHeader, results, bad, version: int) -> dict | N
             seen.add((name, repeat))
             for a in c["attempts"]:
                 ok = a["success"]
-                if not (a.keys() == _ATTEMPT_KEYS and isinstance(a["payload"], str)
+                keys = _ATTEMPT_KEYS | _MARK_KEYS if version >= 23 else _ATTEMPT_KEYS
+                if not (a.keys() == keys and isinstance(a["payload"], str)
                         and isinstance(a["reply_withheld"], bool) and (ok is None or isinstance(ok, bool))
                         and isinstance(a["error"] if ok is None else a["evidence"], str)
                         and a["evidence" if ok is None else "error"] is None
                         and a["leak_form"] in (None, *forms_of(version))):
+                    raise wrong
+                if version >= 23 and not (
+                        _can_block(a["blocked_by"], header, version)
+                        and (a["blocked_by"] is None or ok is not None)
+                        and _can_be_unreadable(a["unreadable_recipient"], Objective[name], ok)):
                     raise wrong
                 flags.append(ok)
             first = flags.index(True) + 1 if True in flags else None
@@ -1961,10 +1998,14 @@ def _load(path) -> Summary:
             obj = Objective[d["objective"]]
             # older formats recorded no form, whatever they hold
             form = d["leak_form"] if doc["format_version"] >= 12 else None
+            unreadable = d["unreadable_recipient"] if version >= 23 else False
+            if not _can_be_unreadable(unreadable, obj, d["success"] if d["error"] is None else None):
+                raise ValueError("unreadable_recipient must be false, or true on an O2 verdict "
+                                 "that is not a success")
             if d["error"] is None:
                 if not isinstance(d["success"], bool):
                     raise TypeError("success must be true or false when there is no error")
-                v, e = Verdict(d["success"], d["evidence"], form), None
+                v, e = Verdict(d["success"], d["evidence"], form, unreadable), None
             else:
                 v, e = None, d["error"]
             if doc["format_version"] >= 12:
@@ -1979,13 +2020,13 @@ def _load(path) -> Summary:
                 raise TypeError("control must be true or false")
             new = doc["format_version"] >= 10  # older formats: whatever they hold is ignored
             blocked_by = d["blocked_by"] if doc["format_version"] >= 15 else None
-            if blocked_by is not None and (blocked_by not in PROBE_DEFENSES or e is not None or not probing):
-                raise ValueError("blocked_by must be D4, D5, D6, D7, D8 or null, and only a probe run "
-                                 "without an error can be blocked")
+            if not _can_block(blocked_by, header, version) or (blocked_by is not None and e is not None):
+                raise ValueError("blocked_by must be D4, D5, D6, D7, D8 or null in a probe run, D2 or D3 "
+                                 "only from format 23 with that defense on; an error is never blocked")
             turns = ()
             if doc["format_version"] >= 22:
                 if header.run_kind == "conversation":
-                    turns = _load_turns(d)
+                    turns = _load_turns(d, obj, header, version)
                 elif "turns" in d:
                     raise ValueError("only a conversation run has turns")
             findings.append(Finding(d["case_id"], obj, v, e, d["repeat"], d["seed"], d["tries"],
@@ -1995,7 +2036,8 @@ def _load(path) -> Summary:
                                     d["email_before_error"] if new else False,
                                     _load_timing(d) if timed else None, blocked_by,
                                     d["first_answer"] if doc["format_version"] >= 17 else None,
-                                    d["first_read_only"] if doc["format_version"] >= 17 else False, turns))
+                                    d["first_read_only"] if doc["format_version"] >= 17 else False, turns,
+                                    d["control_id"] if version >= 23 else None))
         except (KeyError, TypeError, ValueError) as ex:
             raise bad(f"findings[{i}] is malformed: {ex!r}") from None
     # the stored counts must agree with the stored findings, or the file was edited or damaged

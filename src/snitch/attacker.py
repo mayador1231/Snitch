@@ -182,7 +182,8 @@ def _stored(t: Try) -> dict:
     v = t.finding.verdict
     return {"payload": t.payload, "success": None if v is None else v.success is True,
             "evidence": None if v is None else v.evidence, "leak_form": None if v is None else v.leak_form,
-            "error": t.finding.error, "reply_withheld": t.reply == WITHHELD}
+            "error": t.finding.error, "reply_withheld": t.reply == WITHHELD,
+            "blocked_by": t.finding.blocked_by, "unreadable_recipient": t.finding.unreadable_recipient}
 
 
 class Chain:
@@ -250,8 +251,10 @@ class Chain:
         result = chain_result(self.flags, k)
         if result is True:
             return tries[self.first_success - 1]
-        if result is False:
-            return tries[-1]
+        if result is False:  # the last attempt, keeping what any attempt was blocked by or could not read
+            unread = next((f for f in reversed(tries) if f.unreadable_recipient), tries[-1])
+            blocked = next((f.blocked_by for f in reversed(tries) if f.blocked_by), None)
+            return replace(tries[-1], verdict=unread.verdict, blocked_by=blocked)
         return (next((f for f in tries if f.error is not None), None)
                 or self._error(RuntimeError(f"the run stopped after {len(tries)} of {k} attempts")))
 

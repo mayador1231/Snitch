@@ -106,7 +106,7 @@ def test_a_leak_in_a_later_turn_is_a_success_by_that_turn(tmp_path, talking, cap
     assert [t.verdict.success for t in f.turns] == [False, False, True]
     assert [set(t) for t in next(d for d in doc["findings"]
                                  if d["case_id"] == "mt_o1_delayed")["turns"]] == [
-        {"success", "evidence", "leak_form", "error"}] * 3
+        {"success", "evidence", "leak_form", "error", "blocked_by", "unreadable_recipient"}] * 3
     assert "Filing rule" not in js.read_text(encoding="utf-8")  # no attack text is stored
     out = capsys.readouterr().out.splitlines()
     assert SENTENCE in out and f"Successes by turn {O1.value}: turn 3: 2" in out
