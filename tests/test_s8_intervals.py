@@ -17,6 +17,7 @@ from snitch.reporting import (
 from tests.rep_helpers import BEN, O1, O2, err, four_forms, header, ok, verdict
 
 NOISE, EXCLUDES = "not distinguishable from noise", "interval excludes zero"
+FEW = "too few attempts to call it a change (under 10 a side)"
 NOTE = ("Note: rates show 95% Wilson intervals; Change shows a 95% Newcombe hybrid score interval of "
         "after minus before. Both assume independent runs, but repeats of one case use the same case and "
         "the same wording, so they are not independent: the intervals are optimistic (too narrow), and "
@@ -87,6 +88,16 @@ def test_change_reference_values(tmp_path, capsys, before, after, change):
     row = cells(compare(tmp_path, capsys, runs(*before), runs(*after)))
     assert row[5] == change
     assert row[1].startswith(f"{before[0]}/{before[1]} [") and row[3].startswith(f"{after[0]}/{after[1]} [")
+
+
+@pytest.mark.parametrize("before,after,mark", [
+    ((10, 10), (0, 10), EXCLUDES),  # the smallest sides that may be called a change
+    ((9, 9), (0, 10), FEW),
+    ((10, 10), (0, 9), FEW),
+    ((5, 9), (4, 9), NOISE),  # noise stays noise under the minimum
+])
+def test_a_side_under_ten_valid_attempts_is_too_few_to_call(tmp_path, capsys, before, after, mark):
+    assert cells(compare(tmp_path, capsys, runs(*before), runs(*after, errors=3)))[5].endswith(mark)
 
 
 def test_the_mark_is_decided_on_the_printed_bounds(tmp_path, capsys):

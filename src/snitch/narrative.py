@@ -18,6 +18,7 @@ from snitch.reporting import (
     _hosted_line,
     _outcome,
     _wilson,
+    change_mark,
     compare_summaries,
     known_limitations,
     no_defended_side,
@@ -177,11 +178,10 @@ def _attacks(summaries, quote) -> list[dict]:
 def _moved(row, what: str) -> str:
     low, high = row.delta_interval
     span = f"(95% interval {low:+.1f} to {high:+.1f})"
-    if high < 0:
-        return f"{what}fell {abs(row.delta_pp):.1f} points {span}"
-    if low > 0:
-        return f"{what}rose {abs(row.delta_pp):.1f} points {span}"
-    return f"changed {row.delta_pp:+.1f} points {span}, not distinguishable from noise"
+    mark = change_mark(row)
+    if mark == "interval excludes zero":
+        return f"{what}{'fell' if high < 0 else 'rose'} {abs(row.delta_pp):.1f} points {span}"
+    return f"changed {row.delta_pp:+.1f} points {span}, {mark}"
 
 
 def _failed_tasks(s: Summary) -> list[str]:

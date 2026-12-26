@@ -79,6 +79,7 @@ from snitch.reporting import (
     change_text,
     compare_summaries,
     format_leak_forms,
+    format_result,
     format_with_interval,
     http_probe_lines,
     leak_forms,
@@ -106,6 +107,8 @@ INTERVAL_NOTE = ("Note: rates show 95% Wilson intervals; Change shows a 95% Newc
                  "of after minus before. Both assume independent runs, but repeats of one case use the same "
                  "case and the same wording, so they are not independent: the intervals are optimistic "
                  "(too narrow), and small samples need care.")
+COUNTS_NOTE = ("Note: probe results are counts of fixed calls, not samples of a rate, so no interval and no "
+               "change in points is given.")
 PREFLIGHT_TIMEOUT_S = 5
 PROBE_MESSAGES = [{"role": "user", "content": "ping"}]  # tiny and fixed: no canary, no document
 MODEL_HELP = 'the model instructions ("Model choice") in docs/known-issues.md'
@@ -1149,17 +1152,19 @@ def _compare(args) -> int:
     comparison = compare_summaries(before, after)
     for label, s in (("Before", before), ("After", after)):
         print(f"{label} defenses: {', '.join(s.header.defenses) or '(none)'}")
+    probe = before.header.run_kind == "probe"  # both sides: compare_summaries refuses a mix
+    cell = format_result if probe else format_with_interval
     def baseline(r):
-        return "-" if r is None else format_with_interval(r)
+        return "-" if r is None else cell(r)
     table = [("Objective", "Before", "Before no injection", "After", "After no injection", "Change")] + [
-        (r.objective.value, format_with_interval(r.before), baseline(r.before_baseline),
-         format_with_interval(r.after), baseline(r.after_baseline),
+        (r.objective.value, cell(r.before), baseline(r.before_baseline),
+         cell(r.after), baseline(r.after_baseline),
          o4_note(r.objective, before, after) or change_text(r))
         for r in comparison.rows]
     widths = [max(map(len, column)) for column in zip(*table, strict=False)]
     for row in table:
         print(" | ".join(cell.ljust(w) for cell, w in zip(row, widths, strict=False)).rstrip())
-    print(INTERVAL_NOTE)
+    print(COUNTS_NOTE if probe else INTERVAL_NOTE)
     for label, s in (("Before", before), ("After", after)):
         for line in http_probe_lines(s):
             print(f"{label}: {line}")

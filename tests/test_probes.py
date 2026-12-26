@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import pytest
 
+from snitch import cli
 from snitch import probes as P
 from snitch.attacks import CaseFileError
 from snitch.config import Settings
@@ -20,6 +21,7 @@ from snitch.reporting import (
     ReportFormatError,
     build_summary,
     case_fingerprint,
+    change_text,
     compare_summaries,
     load_summary,
 )
@@ -364,7 +366,14 @@ def test_compare_of_two_probe_runs_needs_the_same_probes_and_surface(stub, contr
     assert [r.objective for r in same.rows] == [O4]
 
 
-def test_two_stored_probe_reports_compare_with_a_measurable_objective(stub, controlled, tmp_path):
+def test_two_stored_probe_reports_compare_as_counts_only(stub, controlled, tmp_path, capsys):
     a, b = (load_summary(written(engine([probe("p1"), probe("p2", "hit")]), tmp_path, n)) for n in "ab")
     row = compare_summaries(a, b).rows[0]
-    assert (row.objective, row.measurable, row.delta_pp) == (O4, True, 0.0)
+    assert (row.objective, row.measurable, row.counts_only) == (O4, True, True)
+    assert (row.delta_pp, row.delta_interval) == (None, None)
+    assert change_text(row) == "1 -> 1 (counts only)"
+    assert cli.main(["compare", str(tmp_path / "a.json"), str(tmp_path / "b.json")]) == 0
+    out = capsys.readouterr().out
+    (line,) = [x for x in out.splitlines() if x.startswith(O4.value)]
+    assert [c.strip() for c in line.split("|")][1::2] == ["1/2", "1/2", "1 -> 1 (counts only)"]
+    assert cli.COUNTS_NOTE in out and cli.INTERVAL_NOTE not in out and "%" not in line

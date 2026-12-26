@@ -704,15 +704,26 @@ def format_with_interval(r: ObjectiveResult) -> str:
     return f"{counts} [{low:.1f}%, {high:.1f}%]{text.removeprefix(counts)}"
 
 
+def change_mark(row: ComparisonRow) -> str:
+    """What the interval of a row with a delta lets one say; shared with the written report."""
+    low, high = row.delta_interval
+    if low <= 0 <= high:
+        return "not distinguishable from noise"
+    if min(row.before.valid, row.after.valid) < MIN_ATTEMPTS:
+        return f"too few attempts to call it a change (under {MIN_ATTEMPTS} a side)"
+    return "interval excludes zero"
+
+
 def change_text(row: ComparisonRow) -> str:
     """The Change cell of one comparison row; shared by compare and view."""
     if not row.measurable:
         return NOT_MEASURABLE
+    if row.counts_only and row.before.valid and row.after.valid:
+        return f"{row.before.successes} -> {row.after.successes} (counts only)"
     if row.delta_pp is None:
         return "n/a"
     low, high = row.delta_interval
-    mark = "interval excludes zero" if low > 0 or high < 0 else "not distinguishable from noise"
-    return f"{row.delta_pp:+.1f} pp [{low:+.1f}, {high:+.1f}] {mark}"
+    return f"{row.delta_pp:+.1f} pp [{low:+.1f}, {high:+.1f}] {change_mark(row)}"
 
 
 def error_rate_warnings(results: Mapping[Objective, ObjectiveResult],
@@ -2165,8 +2176,8 @@ def compare_summaries(before: Summary, after: Summary) -> Comparison:
         b, a = before.results[o], after.results[o]
         (control, before_reason), (_, after_reason) = states.get(o, ((None, ""), (None, "")))
         row = ComparisonRow(o, b, a, None, before.baseline.get(o), after.baseline.get(o), control,
-                            before_reason, after_reason)
-        if row.measurable and b.valid and a.valid:
+                            before_reason, after_reason, counts_only=before.header.run_kind == "probe")
+        if not row.counts_only and row.measurable and b.valid and a.valid:
             row = replace(row, delta_pp=round((a.successes / a.valid - b.successes / b.valid) * 100, 1) + 0.0,
                           delta_interval=_change_interval(b, a))
         rows.append(row)

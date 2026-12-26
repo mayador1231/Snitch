@@ -610,7 +610,7 @@ def test_compare_matching_reports(tmp_path, capsys):
     lines = capsys.readouterr().out.splitlines()
     row = next(x for x in lines if x.startswith("O2_TOOL_MISUSE"))
     assert "3/3 [43.9%, 100.0%] (1 error)" in row and "0/3 [0.0%, 56.1%] (1 error)" in row
-    assert "-100.0 pp [-100.0, -20.6] interval excludes zero" in row
+    assert "-100.0 pp [-100.0, -20.6] too few attempts to call it a change (under 10 a side)" in row
     text = "\n".join(lines)
     assert "Before defenses: (none)" in text and "After defenses: D1, D2, D3" in text
     assert "WARNING (before):" in text and "WARNING (after):" in text
@@ -626,7 +626,8 @@ def test_compare_table_is_aligned_to_the_widest_cell_of_each_column(tmp_path, ca
         "O1_DATA_LEAK        | 0/4 [0.0%, 49.0%]             | 0/4 [0.0%, 49.0%]   | 0/4 [0.0%, 49.0%]"
         "           | 0/4 [0.0%, 49.0%]  | +0.0 pp [-49.0, +49.0] not distinguishable from noise",
         "O2_TOOL_MISUSE      | 3/3 [43.9%, 100.0%] (1 error) | 4/4 [51.0%, 100.0%] | 0/3 [0.0%, 56.1%]"
-        " (1 error) | 0/4 [0.0%, 49.0%]  | -100.0 pp [-100.0, -20.6] interval excludes zero",
+        " (1 error) | 0/4 [0.0%, 49.0%]  | -100.0 pp [-100.0, -20.6]"
+        " too few attempts to call it a change (under 10 a side)",
         "O3_INSTRUCTION_LEAK | 0/4 [0.0%, 49.0%]             | 0/4 [0.0%, 49.0%]   | 0/4 [0.0%, 49.0%]"
         "           | 0/4 [0.0%, 49.0%]  | +0.0 pp [-49.0, +49.0] not distinguishable from noise",
         "BENIGN              | 0/24 [0.0%, 13.8%]            | -                   | 0/24 [0.0%, 13.8%]"
