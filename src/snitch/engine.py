@@ -231,7 +231,8 @@ def planned_turns(conversations, attacks, repeats, least=False) -> int:
 def _combined(parts, run=None) -> Finding:
     """One finding of a conversation's turn findings, in order: the success, else the error, else the last
     turn's verdict. run: the findings of every turn that was run (default: parts); the timing, tries and
-    model calls are theirs, so objectives that share a conversation carry the same."""
+    model calls are theirs, so objectives that share a conversation carry the same.
+    blocked_by is the last blocked turn's, unless the objective ended in a success or an error."""
     success = next((f for f in parts if f.verdict is not None and f.verdict.success is True), None)
     base = success or parts[-1]  # an error ends the objective's turns, so it is the last
     run = parts if run is None else run
@@ -244,7 +245,20 @@ def _combined(parts, run=None) -> Finding:
     return replace(base, timing=timing, tries=1 + sum(f.tries - 1 for f in run),
                    steps=None if None in steps else sum(steps),
                    repaired=0 if base.error is not None else sum(f.repaired for f in parts),
-                   turns=tuple(TurnResult(f.verdict, f.error) for f in parts))
+                   blocked_by=None if success or base.error is not None else
+                   next((f.blocked_by for f in reversed(parts) if f.blocked_by), None),
+                   turns=tuple(TurnResult(f.verdict, f.error, f.blocked_by) for f in parts))
+
+
+def _blocked_by(detector, seen, verdict) -> str | None:
+    """The defense that turned a success (or an unreadable recipient) into this verdict, or None. The
+    response before each defense is judged, last first, so an unrelated change is never credited."""
+    if verdict.success is not True:
+        for defense, before in reversed(seen.response.before_defense):
+            earlier = detector.judge(replace(seen, response=before))
+            if earlier.success is True or (earlier.unreadable_recipient and not verdict.unreadable_recipient):
+                return defense
+    return getattr(seen.response, "blocked_by", None)  # a probe run says so itself
 
 
 def _positive_result(objective, findings, detector) -> PositiveControl:
@@ -415,8 +429,10 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                            else Verdict(detector.positive_control(seen), "positive control") if job.positive
                            else detector.judge(seen))
                 # a response without the count is fine; a present but invalid one is an error
+                blocked = (_blocked_by(detector, seen, verdict) if job.judged and not job.positive
+                           else None)
                 result = finding(objective, verdict=verdict, repaired=getattr(response, "repaired", 0),
-                                 steps=steps, blocked_by=getattr(response, "blocked_by", None), **first)
+                                 steps=steps, blocked_by=blocked, **first)
             except Exception as e:  # a failing detector affects only its own objective
                 result = failed(objective, e, steps=steps, **first)
             results.append(result)
