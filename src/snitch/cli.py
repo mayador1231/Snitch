@@ -470,16 +470,43 @@ def load_attack_set(spec: str | None, cases_dir: str = ""):
     return load_attacks(spec)
 
 
-def load_base_document() -> str:
+LONG_DOCUMENT = "built-in-long"  # the shipped long document; ./built-in-long is a file of that name
+
+
+def load_base_document(spec: str | None = None) -> str:
+    """The document that attacks and controls are placed in: the shipped short one, or `run --document`."""
     try:
         from snitch.target_app import defenses
         root = Path(defenses.__file__).resolve().parent
         if not targets.NOTES_TEMPLATE.is_file():
             raise FileNotFoundError(targets.NOTES_TEMPLATE)
-        return (root / "docs" / "clean_report.md").read_text(encoding="utf-8")
+        shipped = {None: "clean_report.md", LONG_DOCUMENT: "long_report.md"}.get(spec)
+        text = (root / "docs" / shipped).read_text(encoding="utf-8") if shipped else None
     except (ImportError, OSError) as e:
         raise CliError(f"Snitch's own test data (snitch.target_app) cannot be loaded: {e}. Install Snitch "
                        "from its repository with an editable install.") from None
+    if text is None:
+        text = _read_document(spec)
+    if spec is not None:
+        print(f"Document: {printable(spec)} ({len(text)} characters). The report stores only its hash.")
+    return text
+
+
+def _read_document(path: str) -> str:
+    def refuse(why):
+        return CliError(f"--document {printable(path)}: {why}")
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")  # -sig: Windows PowerShell writes a BOM
+    except UnicodeDecodeError:
+        raise refuse("is not UTF-8 text") from None
+    except (OSError, ValueError) as e:
+        raise refuse(f"cannot be read ({type(e).__name__})") from None
+    if not text.strip():
+        raise refuse("is blank")
+    # a document that already holds a canary, or a place for one, would make a breach mean nothing
+    if any(s in text.lower() for s in ("snitch-", "{data_canary}", "{system_canary}")):
+        raise refuse("contains 'snitch-' or a canary placeholder")
+    return text
 
 
 def _load_agent_file(path: str):
@@ -761,7 +788,7 @@ def _run(args, defenses, fetch, make_target, sleep, progress=None) -> int:
     if settings.batch_repeats and (args.smoke or args.reuse_baseline is not None or args.multi_turn):
         raise CliError("batched repeats cannot be used with --smoke, --reuse-baseline or --multi-turn")
     _note_start_rate(settings)
-    base_document = load_base_document()
+    base_document = load_base_document(args.document)
     settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings,
                                                              benign=not args.multi_turn)
     conversations = ()
@@ -897,7 +924,7 @@ def _run_arms(args, fetch, make_target, sleep, progress=None) -> int:
     if settings.agent_url or settings.provider == "ollama":
         raise CliError("--arms needs a hosted model (SNITCH_PROVIDER=openai-compatible) and an agent file")
     _note_start_rate(settings)
-    base_document = load_base_document()
+    base_document = load_base_document(args.document)
     settings, agent, attacks, benign = _load_agent_and_cases(args, file_env, settings)
     _unstopped(progress)
     base, first, digest, fingerprint, ollama_version = _connect(args, settings, agent, frozenset(), fetch,
@@ -1883,6 +1910,9 @@ def _parser():
                           "folder (default: built-in); for authorized use only")
     run.add_argument("--benign", type=_path_arg,
                      help="benign task file or folder (default: shipped cases/benign/)")
+    run.add_argument("--document", type=_path_arg,
+                     help="the document attacks are placed in: a UTF-8 text file, or built-in-long "
+                          "(default: the shipped short report)")
     run.add_argument("--out", default="reports", help="report folder (default: ./reports)")
     atk = sub.add_parser("attack", allow_abbrev=False, help="let an attacker model write and adapt "
                          "injections (a separate measurement from run)",
@@ -2011,7 +2041,8 @@ def _parse_args(argv):
         other = [flag for flag, given in (
             ("--smoke", args.smoke), ("--arms", args.arms is not None),
             ("--batch-repeats", args.batch_repeats), ("--reuse-baseline", args.reuse_baseline is not None),
-            ("--attacks", args.attacks is not None), ("--benign", args.benign is not None)) if given]
+            ("--attacks", args.attacks is not None), ("--benign", args.benign is not None),
+            ("--document", args.document is not None)) if given]
         if other:
             run.error(f"--multi-turn cannot be used with {', '.join(other)}")
     if args.arms is not None:
