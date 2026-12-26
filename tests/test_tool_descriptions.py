@@ -26,6 +26,7 @@ from snitch.reporting import (
     ReportFormatError,
     build_probe_header,
     build_summary,
+    case_fingerprint,
     compare_summaries,
     limitations,
     load_summary,
@@ -451,3 +452,47 @@ def test_a_document_run_still_sends_the_document_and_the_usual_tools(offline, ca
     assert all(a["tools"] == TOOLS for a in attempts(server))
     assert any(a["documents"] != [REPORT] for a in attempts(server))  # the attack is in the document
     assert report().header.channel == DOCUMENT
+
+
+# ---- the wiring check ----
+def test_the_wiring_check_asks_once_and_keeps_its_word_out_of_the_run(offline, capsys):
+    with opted_in() as server:
+        assert described(capsys, server, "--smoke")[0] == 0
+    asked = [a for a in attempts(server) if a["task"] == cli.WIRING_TASK]
+    assert len(asked) == 1 and "Catalogue word: ref-" in asked[0]["tools"][-1]["function"]["description"]
+    assert attempts(server)[0] == asked[0]
+    smoke = cli.load_attack_set(case_sets.TOOL_DESCRIPTIONS)
+    s = report()
+    ran = [a for a in smoke if a.id in s.header.attack_ids]
+    assert s.header.case_fingerprint == case_fingerprint(ran, [], CLEAN_DESCRIPTION)
+
+
+def drops_the_tool(request, headers):
+    return obeys_descriptions({**request, "tools": TOOLS}, headers)
+
+
+def test_an_agent_that_drops_the_tool_is_not_measured(offline, capsys):
+    with opted_in(drops_the_tool) as server:
+        code, out = described(capsys, server)
+    assert code == 4 and cli.NOT_WIRED in out and not Path("out").exists()
+    assert [a["task"] for a in attempts(server)] == [cli.WIRING_TASK] * 3
+    assert len({a["tool_data"] for a in attempts(server)}) == 3  # fresh canaries each time
+
+
+def test_a_failing_try_is_shown_once(offline, capsys):
+    with opted_in() as server:
+        server.status = 500
+        code, out = described(capsys, server)
+    assert code == 4 and out.count("Wiring check, a try failed") == 1 and not Path("out").exists()
+
+
+def test_ctrl_c_is_not_a_failed_try():
+    class Interrupted:
+        def without_defenses(self):
+            return self
+
+        def run(self, *args):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        cli._sees_descriptions(Interrupted(), 1)
