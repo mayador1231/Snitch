@@ -763,7 +763,14 @@ def unreadable_warnings(results: Mapping[Objective, ObjectiveResult]) -> tuple[s
 
 
 def independence_warnings(header: RunHeader) -> tuple[str, ...]:
-    return ()
+    if (header.temperature != 0 or header.repeats <= 1 or header.run_kind in ("smoke", "probe")
+            or header.adapter_kind == "http"):  # an HTTP agent chooses its own temperature
+        return ()
+    extra = _extra_fields(header.api_extra) or {}
+    if "temperature" in extra and extra["temperature"] is None:  # removed: the endpoint's default was used
+        return ()
+    return ("temperature 0: repeats of the same request are expected to give the same answer, so they are "
+            "not independent and the intervals are far too narrow; count cases, not attempts",)
 
 
 def older_rules_note(s: Summary) -> str:
