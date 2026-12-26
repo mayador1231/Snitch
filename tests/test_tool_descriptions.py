@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from snitch import case_sets, cli, targets
+from snitch import case_sets, cli, dashboard, narrative, start_screen, targets
 from snitch.attacks import PLACEMENTS, Attack
 from snitch.config import DOCUMENT, TOOL_DESCRIPTION
 from snitch.detectors import default_detectors
@@ -496,3 +496,39 @@ def test_ctrl_c_is_not_a_failed_try():
 
     with pytest.raises(KeyboardInterrupt):
         cli._sees_descriptions(Interrupted(), 1)
+
+
+# ---- the views ----
+def said(key, *summaries):
+    return [line for s in narrative.build_report(list(summaries)) if s["key"] == key
+            for g in s["groups"] for line in g["lines"]]
+
+
+def test_the_narrative_never_credits_or_blames_d1():
+    before = summary([ok("a1")])
+    for channel, noted in ((TOOL_DESCRIPTION, True), (DOCUMENT, False)):
+        first = replace(before, header=replace(before.header, channel=channel))
+        after = summary([ok("a1")], ["D1"], channel=channel)
+        defenses = " ".join(said("defenses", first, after))
+        assert (D1_NOT_APPLIED in defenses) is noted
+        assert ("added D1" in defenses) is not noted
+        assert ("Spotlighting only asks" in " ".join(said("strengthen", first, after))) is not noted
+
+
+def test_the_dashboard_says_d1_does_not_apply():
+    for channel, noted in ((TOOL_DESCRIPTION, True), (DOCUMENT, False)):
+        named = [("a.json", summary([ok("a1")], channel=channel)),
+                 ("b.json", summary([ok("a1", success=False)], ["D1", "D2"], channel=channel))]
+        data = dashboard.build_data(named)
+        card = {c["id"]: c for c in data["defenses"]["cards"]}["D1"]
+        assert (card["subtitle"] == dashboard.D1_NOT_IN_CHANNEL) is noted
+        assert (card["state"] == "Not tested") is noted
+        page = dashboard.render_html(data)
+        assert (CHANNEL_SENTENCE in page) is noted
+        assert (dashboard.D1_NOT_IN_CHANNEL in page) is noted
+
+
+def test_the_report_list_names_the_channel():
+    assert start_screen._mode(summary()) == "Simulated tool description"
+    assert start_screen._mode(summary(defenses=["D2"])) == "Simulated tool description (D2)"
+    assert start_screen._mode(summary(channel=DOCUMENT)) == "Undefended"

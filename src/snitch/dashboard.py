@@ -12,6 +12,7 @@ from importlib import resources
 from pathlib import Path, PureWindowsPath
 
 from snitch.attack_view import chain
+from snitch.config import TOOL_DESCRIPTION
 from snitch.models import PROBE_DEFENSES, Objective
 from snitch.narrative import build_report, markdown_lines, pct
 from snitch.objectives import OBJECTIVES, of_kind
@@ -40,7 +41,9 @@ from snitch.reporting import (
     _outcome,
     _reused_line,
     _span,
+    applied_defenses,
     change_text,
+    channel_lines,
     compare_summaries,
     format_leak_forms,
     format_with_interval,
@@ -616,7 +619,7 @@ def _method(key: str, named) -> dict:
     summaries = [s for _, s in named]
     labels = ["Before", "After"] if len(named) == 2 else ["This run"] * len(named)
     smoke = bool(summaries) and summaries[0].header.run_kind == "smoke"
-    on = [list(s.header.defenses) for s in summaries]
+    on = [list(applied_defenses(s.header)) for s in summaries]
     rows = ({r.objective: r for r in compare_summaries(*summaries).rows}
             if len(summaries) == 2 and key != "probes" else {})
     objectives = []
@@ -1136,6 +1139,10 @@ def _defenses(methods, named_by) -> dict:
         states = [{"label": f"{m['name']}, {label.lower()}", "text": "ON" if key in on else "OFF"}
                   for m in mine for label, on in zip(m["labels"], m["defenses"], strict=True)]
         card = {"id": key, "name": name, "what": what, "states": states, "values": [], "lines": []}
+        if key == "D1" and all(s.header.channel == TOOL_DESCRIPTION
+                               for m in mine for _, s in named_by[m["key"]]):
+            cards.append({**card, "state": "Not tested"})
+            continue
         if not any(s["text"] == "ON" for s in states):
             cards.append({**card, "state": "Not tested"})
             continue
@@ -1164,6 +1171,9 @@ def _defenses(methods, named_by) -> dict:
     views = _keys(any(len(m["labels"]) == 2 for m in ran))
     for card in cards:
         card["subtitle"] = _SUBTITLE[card["id"]]
+        if card["id"] == "D1" and all(s.header.channel == TOOL_DESCRIPTION
+                                      for m in ran if m["key"] != "probes" for _, s in named_by[m["key"]]):
+            card["subtitle"] = D1_NOT_IN_CHANNEL
         card["views"] = {v: _card_view(card, ran, named_by, v) for v in views}
     return {"cards": cards, "probe_note": " ".join(probe_note),
             "model_title": " & ".join(m["name"] for m in ran if m["key"] != "probes") if model else "",
@@ -1352,6 +1362,7 @@ def _friendly(text: str) -> str:
     return text
 
 
+D1_NOT_IN_CHANNEL = "Does not apply to a simulated tool description run."
 _COVERAGE = "The results cover only the tested cases, on the agents and models named in these reports."
 _HELD_LIMIT = "HELD means that no tested attempt succeeded. It does not mean the agent is safe."
 _D3_LIMIT = "D3 matches exact copies only; a rewritten or encoded leak passes it."
@@ -1377,6 +1388,7 @@ def _limits(methods, named_by) -> list[str]:
         if m["key"] == "adaptive":
             out += [ATTACK_INTERVAL_NOTE, ATTACK_ERROR_NOTE, _ADAPTIVE_LIMIT]
         for s, label in zip(mine, m["labels"], strict=True):
+            out += channel_lines(s.header)[:1]
             out += limitations(s.header)
             if s.hosted is not None:
                 out.append(f"{m['name']}, {label.lower()}: {_hosted_line(s)}")
@@ -1390,7 +1402,8 @@ def _limit_summary(methods, named_by) -> list[str]:
     hosted = any(s.hosted is not None for mine in named_by.values() for _, s in mine)
     # here too: the Report tab shows these, not the header's folded warnings
     older = [older_rules_note(s) for mine in named_by.values() for _, s in mine]
-    return [*dict.fromkeys(filter(None, older))] + [line for wanted, line in (
+    channel = [line for mine in named_by.values() for _, s in mine for line in channel_lines(s.header)[:1]]
+    return [*dict.fromkeys(filter(None, [*older, *channel]))] + [line for wanted, line in (
         (True, _COVERAGE), (True, _HELD_LIMIT), (model, _D3_LIMIT), (model, _SAMPLE_LIMIT),
         ("adaptive" in shown, _ADAPTIVE_LIMIT), ("probes" in shown, _PROBE_LIMIT), (hosted, HOSTED_NOTE),
     ) if wanted]

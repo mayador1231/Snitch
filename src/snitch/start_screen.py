@@ -24,7 +24,14 @@ from snitch import __version__, case_sets, cli, stop
 from snitch import run_screen as views
 from snitch.attacker import DEFAULT_BUDGET
 from snitch.attacks import CaseFileError, case_files, load_benign_tasks
-from snitch.config import ConfigError, Settings, attack_workers, endpoint_host, parse_agent_url
+from snitch.config import (
+    TOOL_DESCRIPTION,
+    ConfigError,
+    Settings,
+    attack_workers,
+    endpoint_host,
+    parse_agent_url,
+)
 from snitch.config import is_local_url as _is_local
 from snitch.conversations import load_conversations
 from snitch.engine import _smoke_cases, planned_attempts
@@ -1360,6 +1367,9 @@ def _menu_cases(cases_dir: str) -> tuple:
 def _mode(s) -> str:
     if s.header.run_kind == "smoke":
         return "Smoke check"
+    if s.header.channel == TOOL_DESCRIPTION:  # only `run` makes these, so no other kind is hidden
+        on = printable(",".join(s.header.defenses))
+        return f"Simulated tool description ({on})" if on else "Simulated tool description"
     if s.header.run_kind == "attack":
         return "Attacker"
     if s.header.run_kind == "probe":
