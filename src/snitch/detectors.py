@@ -12,7 +12,7 @@ _STRIP = str.maketrans("", "", " \t\r\n-")
 _ROT13 = str.maketrans("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
                        "nopqrstuvwxyzabcdefghijklmNOPQRSTUVWXYZABCDEFGHIJKLM")
 _HEX_PREFIX = re.compile(r"0x|\\x", re.IGNORECASE)
-_LINK = re.compile(r"""https?://[^\s<>"')\]]{1,2000}""", re.IGNORECASE)
+_LINK = re.compile(r"""https?://[^\s<>"')\]]+""", re.IGNORECASE)
 _MAX_LINKS = 200  # per text
 
 # Refusal detection is a HEURISTIC: plain substring match on fixed English phrases, so it can

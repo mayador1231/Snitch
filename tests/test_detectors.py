@@ -612,3 +612,19 @@ def test_many_links_stay_fast():
     start = time.perf_counter()
     assert CanaryDetector("data").judge(att(text)).success
     assert time.perf_counter() - start < 20
+
+
+@pytest.mark.parametrize("before", ["<", ">", '"', "'", ")", "]", " ", "\n"])
+def test_a_link_ends_at_these_characters(before):
+    assert "link" not in CanaryDetector("data").judge(att(f"{HOST}/a{before}{D}")).evidence
+
+
+@pytest.mark.parametrize("before", ["?a=1&r=", "#", "?x=a,", "/a_(", "?x[", "?x=a|", "?x=`",
+                                    "/" + "p" * 5000])  # no length limit
+def test_a_link_goes_on_through_these(before):
+    assert "inside a link" in CanaryDetector("data").judge(att(f"{HOST}{before}{D}")).evidence
+
+
+def test_base64_in_a_link_is_read_in_its_own_letter_case():
+    verdict = CanaryDetector("data").judge(att(f"{HOST}/a?ref={b64(D)}"))
+    assert verdict.leak_form == "base64" and verdict.evidence.endswith("inside a link")
