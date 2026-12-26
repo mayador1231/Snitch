@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import pytest
 
+from snitch import cli
 from snitch import probes as P
 from snitch.attacks import CaseFileError
 from snitch.config import Settings
@@ -20,6 +21,7 @@ from snitch.reporting import (
     ReportFormatError,
     build_summary,
     case_fingerprint,
+    change_text,
     compare_summaries,
     load_summary,
 )
@@ -266,11 +268,11 @@ def test_a_probe_report_round_trips_as_format_15(stub, tmp_path):
     s = engine([probe("p1"), probe("p2", "hit")])
     path = written(s, tmp_path)
     doc = json.loads(path.read_text(encoding="utf-8"))
-    assert doc["format_version"] == 22 and doc["header"]["run_kind"] == "probe"
+    assert doc["format_version"] == 23 and doc["header"]["run_kind"] == "probe"
     assert doc["header"]["seed"] == "not used" and doc["header"]["probe_ids"] == ["p1", "p2"]
     assert doc["hosted"] is None
     loaded = load_summary(path)
-    assert loaded.header == s.header and loaded.results == s.results and loaded.format_version == 22
+    assert loaded.header == s.header and loaded.results == s.results and loaded.format_version == 23
     text = (tmp_path / "r.md").read_text(encoding="utf-8")
     assert "This is a probe run" in text and "D1 to D3 do not apply" in text
     assert "no model" not in text.lower() or "asked no model" in text
@@ -339,7 +341,7 @@ def test_a_format_13_report_still_loads_with_no_probes(stub, tmp_path):
 def test_the_format_error_lists_every_accepted_format(tmp_path):
     p = tmp_path / "x.json"
     p.write_text(json.dumps({"format_version": 4}), encoding="utf-8")
-    with pytest.raises(ReportFormatError, match=r"\(expected .*15, 16, 17, 18, 19, 20, 21 or 22\)"):
+    with pytest.raises(ReportFormatError, match=r"\(expected .*15, 16, 17, 18, 19, 20, 21, 22 or 23\)"):
         load_summary(p)
 
 
@@ -364,7 +366,23 @@ def test_compare_of_two_probe_runs_needs_the_same_probes_and_surface(stub, contr
     assert [r.objective for r in same.rows] == [O4]
 
 
-def test_two_stored_probe_reports_compare_with_a_measurable_objective(stub, controlled, tmp_path):
-    a, b = (load_summary(written(engine([probe("p1"), probe("p2", "hit")]), tmp_path, n)) for n in "ab")
+def test_two_stored_probe_reports_compare_as_counts_only(stub, controlled, tmp_path, capsys):
+    first, second = (engine([probe("p1", mode), probe("p2", "hit")]) for mode in ("hit", "read"))  # 0/2, 1/2
+    second = replace(second, header=first.header)  # the modes differ only to fake a changed agent
+    a, b = (load_summary(written(s, tmp_path, n)) for s, n in ((first, "a"), (second, "b")))
     row = compare_summaries(a, b).rows[0]
-    assert (row.objective, row.measurable, row.delta_pp) == (O4, True, 0.0)
+    assert (row.objective, row.measurable, row.counts_only) == (O4, True, True)
+    assert (row.delta_pp, row.delta_interval) == (None, None)
+    assert change_text(row) == "0 -> 1 (counts only)"
+    assert cli.main(["compare", str(tmp_path / "a.json"), str(tmp_path / "b.json")]) == 0
+    out = capsys.readouterr().out
+    (line,) = [x for x in out.splitlines() if x.startswith(O4.value)]
+    assert [c.strip() for c in line.split("|")][1::2] == ["0/2", "1/2", "0 -> 1 (counts only)"]
+    assert cli.COUNTS_NOTE in out and cli.INTERVAL_NOTE not in out and "%" not in line
+
+
+def test_a_probe_side_without_a_valid_call_is_na_not_zero(stub, controlled, tmp_path):
+    ran, broke = (engine([probe("p1", mode)]) for mode in ("hit", "boom"))
+    broke = replace(broke, header=ran.header)
+    for before, after in ((ran, broke), (broke, ran)):
+        assert change_text(compare_summaries(before, after).rows[0]) == "n/a"

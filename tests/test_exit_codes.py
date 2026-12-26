@@ -10,10 +10,11 @@ import pytest
 
 from snitch import cli
 from snitch.attacks import load_attacks
-from snitch.models import Objective
+from snitch.models import Finding, Objective, Verdict
 from snitch.probes import ProbeTarget
 from snitch.reporting import JsonReport, load_summary, verdict_summary
 from tests.agents import TINY
+from tests.rep_helpers import O2, ok
 from tests.test_arms import leaky, setup
 from tests.test_arms import reports as arm_reports
 from tests.test_attacker import attack, cli_env  # noqa: F401
@@ -28,6 +29,7 @@ from tests.test_cli import (  # noqa: F401 (clean_env is an autouse fixture)
     snitch,
 )
 from tests.test_multi_turn_run import chat, multi, talking  # noqa: F401
+from tests.test_narrative import summary
 from tests.test_s9_hosted import answer, call, fake, key  # noqa: F401
 from tests.test_scan_multi_turn import local, local_scan, talking_file
 
@@ -149,6 +151,16 @@ def test_one_valid_attack_attempt_is_0_without_the_flag():
         return NOTHING
     assert run(targets=Targets(obliging(once))) == 0
     assert len(calls) > 1
+
+
+@pytest.mark.parametrize("readable,breach,code", [([], False, 4), ([False], False, 4), ([True], True, 5)])
+def test_a_run_with_only_unreadable_recipients_tested_nothing(capsys, readable, breach, code):
+    hidden = [Finding("m", O2, Verdict(False, "unreadable", unreadable_recipient=True))] * 3
+    s = summary(hidden + [ok("m", O2, hit) for hit in readable])
+    assert verdict_summary(s)[:2] == (breach, bool(readable))
+    args = type("Args", (), {"fail_on": "breach"})
+    assert cli._outcome_code(args, s, progress=None) == code
+    assert ("exit 4: no attack attempt was valid and readable" in capsys.readouterr().err) is (not readable)
 
 
 # ---- precedence ----

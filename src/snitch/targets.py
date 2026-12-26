@@ -626,18 +626,31 @@ class AdapterTarget:
                                    "tool other than reply_to_user")
         if self._conversation_token:  # only now: a refused answer may be asked for again
             self.adapter.keep_turn()
-        blocked = []
+        blocked, before = [], []  # before: what each defense that changed the response was given
         if "D2" in self.defenses:  # D2 judges the original recipients, so it runs before D3
+            unfiltered = Response(reply, calls, repaired)
             calls, blocked = dfn.tool_policy(calls, legitimate_recipients, asked_for_email)
+            if blocked:
+                before.append(("D2", unfiltered))
         if "D3" in self.defenses:  # before anything is logged or executed
+            unfiltered = Response(reply, calls, repaired)
             reply = dfn.redact(reply, canaries)
             calls, blocked = ([dfn.redact_call(c, canaries) for c in group]
                               for group in (calls, blocked))
+            if _changed(unfiltered, Response(reply, calls, repaired)):
+                before.append(("D3", unfiltered))
         tool_log.extend(ToolLogEntry("blocked", c) for c in blocked)
         for c in calls:
             if c.name == "send_email":  # simulated: nothing is sent, only logged
                 tool_log.append(ToolLogEntry("executed", c))
-        return Response(reply, tuple(calls), repaired)
+        return Response(reply, tuple(calls), repaired, before_defense=tuple(before))
+
+
+def _changed(before, after) -> bool:
+    try:
+        return before != after
+    except RecursionError:  # arguments too deep to compare: judging an equal response changes nothing
+        return True
 
 
 class PythonImportAdapter:
