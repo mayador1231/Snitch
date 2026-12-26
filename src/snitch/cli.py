@@ -875,6 +875,7 @@ def _wait_arms(ended: list, controls: list, outer=None) -> None:
         except KeyboardInterrupt:
             for c in controls:
                 c.force.set()
+            stop.gave_up.set()
             wait()
         raise
 
@@ -2052,8 +2053,9 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
                   file=sys.stderr)
         return 2
     with redirect_stdout(Redacted(sys.stdout)), redirect_stderr(Redacted(sys.stderr)):
+        stop.gave_up.clear()
         code = _command(argv, fetch, make_target, sleep, progress)
-    if argv is None and code == 130:
+    if argv is None and code == 130 and stop.gave_up.is_set():
         # Python joins pool threads at exit: a request a second Ctrl+C gave up on would still hold it
         sys.stdout.flush()
         sys.stderr.flush()

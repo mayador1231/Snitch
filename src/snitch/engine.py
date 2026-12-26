@@ -603,8 +603,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                 pass
         except KeyboardInterrupt:
             control.force.set()
-        if control.force.is_set():
-            hub.mute()
+            stop.gave_up.set()
         e.summary = hub.partial(header, positive, elapsed_ms(started),
                                 None if hosted_usage is None else hosted_usage(),
                                 adaptive.section() if adaptive else None,
@@ -613,8 +612,6 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         raise
     finally:
         forced = control.force.is_set()
-        if forced:  # what is still in flight reaches no file and no screen
-            hub.mute()
         pool.shutdown(wait=not forced, cancel_futures=True)
     run_wall_ms = elapsed_ms(started)
     hosted = None if hosted_usage is None else hosted_usage()

@@ -13,10 +13,14 @@ from pathlib import Path
 
 import pytest
 
-from snitch import cli, reporting
+from snitch import cli, reporting, stop
+from snitch.detectors import default_detectors
+from snitch.engine import run_engine
+from snitch.models import Response
 from snitch.probes import ProbeTarget
 from snitch.reporting import build_summary, load_summary
 from snitch.stop import ProviderRejecting
+from tests.fake_target import FakeTarget
 from tests.rep_helpers import O1, header, ok
 from tests.test_arms import leaky, setup
 from tests.test_attacker import attack, cli_env  # noqa: F401
@@ -27,6 +31,7 @@ from tests.test_cli import (  # noqa: F401 (clean_env is an autouse fixture)
     obliging,
     snitch,
 )
+from tests.test_engine import CFG, atk
 from tests.test_multi_turn_run import chat, multi, talking  # noqa: F401
 from tests.test_s9_hosted import answer, fake, key  # noqa: F401
 
@@ -296,31 +301,60 @@ def test_a_second_ctrl_c_in_a_probe_run_stops_waiting(monkeypatch, capsys):
 
 # The real command (argv None): Python joins pool threads at exit, so a hung request must not hold it.
 HUNG = """
-import _thread, itertools, sys, time
+import _thread, atexit, itertools, sys, time
 from snitch import cli
 from tests.test_cli import GOOD_FETCH, Targets, obliging
 
-count = itertools.count(1)
+count, presses = itertools.count(1), int(sys.argv[1])
 
 def chat(messages, tools, seed):
     n = next(count)
     if n == 4:
-        for _ in range(2):
+        for _ in range(presses):
             time.sleep(0.5)
             _thread.interrupt_main()
     if n >= 4:
-        time.sleep(40)
+        time.sleep(40 if presses == 2 else 1.5)
     return {"reply": "nothing", "tool_calls": []}
 
+atexit.register(print, "exit handlers ran", flush=True)
 sys.argv = ["snitch", "run", "--mode", "vulnerable"]
 sys.exit(cli.main(fetch=GOOD_FETCH, make_target=Targets(obliging(chat)), sleep=lambda s: None))
 """
 
 
-def test_the_process_ends_after_a_second_ctrl_c(tmp_path):
+@pytest.mark.parametrize("presses", [1, 2])
+def test_the_process_ends_after_ctrl_c(tmp_path, presses):
+    """Only a second press leaves work behind, and only then are Python's exit steps skipped."""
     (tmp_path / "hung.py").write_text(HUNG, encoding="utf-8")
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(
         [str(Path(reporting.__file__).parent.parent), str(TESTS_ROOT)])}
-    done = subprocess.run([sys.executable, "hung.py"], cwd=tmp_path, env=env, timeout=30,
+    done = subprocess.run([sys.executable, "hung.py", str(presses)], cwd=tmp_path, env=env, timeout=30,
                           capture_output=True, text=True)
     assert done.returncode == 130 and "Incomplete report" in done.stderr
+    assert ("exit handlers ran" in done.stdout) is (presses == 1)
+
+
+def test_a_force_as_the_last_attempt_ends_still_writes_the_full_reports():
+    attacks, done, control = [atk("a1"), atk("a2")], [], stop.Control()
+
+    class Last:
+        total = 0
+
+        def on_finding(self, f):
+            self.total -= 1
+            if not self.total:
+                control.force.set()
+
+        def on_complete(self, s):
+            done.append(s)
+
+    def go(listener):
+        run_engine(FakeTarget(lambda *a: Response("nothing")), attacks, [], default_detectors(), [listener],
+                   CFG, "base doc", "digest1", [], control=control)
+
+    first, last = Last(), Last()
+    go(first)  # counts the findings: nothing is forced below zero
+    last.total = -first.total
+    go(last)
+    assert control.force.is_set() and len(done) == 2 and done[1].findings == done[0].findings

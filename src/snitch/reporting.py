@@ -1291,11 +1291,6 @@ class ReportHub:
             self._findings.append(finding)
             self._notify("on_finding", finding)
 
-    def mute(self) -> None:
-        """For work that was given up on: what it still finishes is told to no listener."""
-        with self._lock:
-            self._listeners = []
-
     def complete(self, header: RunHeader, positive_controls=(), run_wall_ms: int = 0,
                  hosted: Mapping | None = None, attack: Mapping | None = None,
                  attacker_ms: int | None = None, paced_ms: int = 0) -> Summary:

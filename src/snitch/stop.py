@@ -2,6 +2,7 @@
 import threading
 
 _local = threading.local()
+gave_up = threading.Event()  # a second Ctrl+C left work behind: the process must not wait for it
 
 
 class RunStopped(BaseException):
