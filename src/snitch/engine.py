@@ -593,9 +593,18 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         stopped = True
     except KeyboardInterrupt as e:  # parallel chains would each spend the rest of their budget first
         control.stop.set()  # and paced or paused workers must be released, or the exit waits for them
-        # what is in flight finishes and counts. Ctrl+C again does not shorten the wait (the shutdown
-        # below still waits); it only loses the incomplete report, and the partial file stays
-        pool.shutdown(cancel_futures=True)
+        # what is in flight finishes and counts; Ctrl+C again stops waiting for it. The wait is on an
+        # Event: on Python 3.12 a Ctrl+C during Thread.join marks a running thread as finished
+        ended = threading.Event()
+        try:
+            threading.Thread(target=lambda: (pool.shutdown(cancel_futures=True), ended.set()),
+                             daemon=True).start()
+            while not ended.wait(0.2):
+                pass
+        except KeyboardInterrupt:
+            control.force.set()
+        if control.force.is_set():
+            hub.mute()
         e.summary = hub.partial(header, positive, elapsed_ms(started),
                                 None if hosted_usage is None else hosted_usage(),
                                 adaptive.section() if adaptive else None,
@@ -603,8 +612,10 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                                 sum(all_paced) + (adaptive.attacker_paced_ms if adaptive else 0))
         raise
     finally:
-        forced = control is not None and control.force.is_set()
-        pool.shutdown(wait=not forced, cancel_futures=control is not None)
+        forced = control.force.is_set()
+        if forced:  # what is still in flight reaches no file and no screen
+            hub.mute()
+        pool.shutdown(wait=not forced, cancel_futures=True)
     run_wall_ms = elapsed_ms(started)
     hosted = None if hosted_usage is None else hosted_usage()
     attack = adaptive.section() if adaptive else None

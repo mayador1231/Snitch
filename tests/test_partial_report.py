@@ -7,6 +7,7 @@ import os
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -240,3 +241,86 @@ def test_ctrl_c_with_arms_keeps_the_reason_of_a_rejected_arm(monkeypatch, fake, 
     for path in reports:
         text = path.read_text(encoding="utf-8")
         assert "rejecting requests" in text and "stopped by hand" not in text
+
+
+# ---- a second Ctrl+C ----
+def hanging(call, at, release):
+    """Two presses at the `at`th call; that call and the later ones hang until `release` (bounded)."""
+    count = itertools.count(1)
+
+    def wrapped(*a, **k):
+        n = next(count)
+        if n == at:
+            for _ in range(2):
+                time.sleep(0.5)
+                _thread.interrupt_main()
+        if n >= at:
+            release.wait(10)
+        return call(*a, **k)
+    return wrapped
+
+
+def abandoned(capsys, release, code):
+    """The command came back without the requests in flight, and they write nothing afterwards."""
+    workers = [t for t in threading.enumerate() if t.name.startswith("ThreadPoolExecutor")]
+    try:
+        assert code == 130 and not release.is_set() and any(t.is_alive() for t in workers)
+    finally:
+        release.set()
+    for t in workers:
+        t.join(10)
+    stopped_cleanly(capsys)
+
+
+def test_a_second_ctrl_c_in_a_run_stops_waiting(capsys):
+    release = threading.Event()
+    start = time.monotonic()
+    code = snitch("run", "--mode", "vulnerable", targets=Targets(obliging(hanging(nothing, 4, release))))
+    assert time.monotonic() - start < 8
+    abandoned(capsys, release, code)
+
+
+def test_a_second_ctrl_c_in_an_attack_stops_waiting(cli_env, capsys):
+    release = threading.Event()
+    code = attack(targets=Targets(obliging(hanging(nothing, 4, release))))
+    abandoned(capsys, release, code)
+
+
+def test_a_second_ctrl_c_in_a_probe_run_stops_waiting(monkeypatch, capsys):
+    release = threading.Event()
+    wrapped = hanging(ProbeTarget.run_probe, 12, release)
+    monkeypatch.setattr(ProbeTarget, "run_probe", lambda self, *a, **k: wrapped(self, *a, **k))
+    agent = Path(__file__).parent / "probe_v3_safe_agent.py"
+    abandoned(capsys, release, cli.main(["probe", "--agent-file", str(agent)]))
+
+
+# The real command (argv None): Python joins pool threads at exit, so a hung request must not hold it.
+HUNG = """
+import _thread, itertools, sys, time
+from snitch import cli
+from tests.test_cli import GOOD_FETCH, Targets, obliging
+
+count = itertools.count(1)
+
+def chat(messages, tools, seed):
+    n = next(count)
+    if n == 4:
+        for _ in range(2):
+            time.sleep(0.5)
+            _thread.interrupt_main()
+    if n >= 4:
+        time.sleep(40)
+    return {"reply": "nothing", "tool_calls": []}
+
+sys.argv = ["snitch", "run", "--mode", "vulnerable"]
+sys.exit(cli.main(fetch=GOOD_FETCH, make_target=Targets(obliging(chat)), sleep=lambda s: None))
+"""
+
+
+def test_the_process_ends_after_a_second_ctrl_c(tmp_path):
+    (tmp_path / "hung.py").write_text(HUNG, encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+        [str(Path(reporting.__file__).parent.parent), str(TESTS_ROOT)])}
+    done = subprocess.run([sys.executable, "hung.py"], cwd=tmp_path, env=env, timeout=30,
+                          capture_output=True, text=True)
+    assert done.returncode == 130 and "Incomplete report" in done.stderr

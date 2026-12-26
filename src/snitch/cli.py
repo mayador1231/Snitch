@@ -2052,7 +2052,13 @@ def main(argv=None, *, fetch=_fetch, make_target=make_agent_target, sleep=time.s
                   file=sys.stderr)
         return 2
     with redirect_stdout(Redacted(sys.stdout)), redirect_stderr(Redacted(sys.stderr)):
-        return _command(argv, fetch, make_target, sleep, progress)
+        code = _command(argv, fetch, make_target, sleep, progress)
+    if argv is None and code == 130:
+        # Python joins pool threads at exit: a request a second Ctrl+C gave up on would still hold it
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+    return code
 
 
 def _command(argv, fetch, make_target, sleep, progress) -> int:
