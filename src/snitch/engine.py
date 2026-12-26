@@ -593,7 +593,9 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         stopped = True
     except KeyboardInterrupt as e:  # parallel chains would each spend the rest of their budget first
         control.stop.set()  # and paced or paused workers must be released, or the exit waits for them
-        pool.shutdown(cancel_futures=True)  # what is in flight finishes and counts; Ctrl+C again: no wait
+        # what is in flight finishes and counts. Ctrl+C again does not shorten the wait (the shutdown
+        # below still waits); it only loses the incomplete report, and the partial file stays
+        pool.shutdown(cancel_futures=True)
         e.summary = hub.partial(header, positive, elapsed_ms(started),
                                 None if hosted_usage is None else hosted_usage(),
                                 adaptive.section() if adaptive else None,
