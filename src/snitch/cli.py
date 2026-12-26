@@ -457,15 +457,17 @@ def built_in_folders() -> list[Path]:
 
 
 def load_attack_set(spec: str | None, cases_dir: str = ""):
-    """The attack cases for `built-in` (also the default), a local set name (see case_sets.py) or a
-    file or folder path.
+    """The attack cases for `built-in` (also the default), a shipped extra set, a local set name (see
+    case_sets.py) or a file or folder path.
     A name wins over a folder of the same name; write ./name for the folder."""
     if spec is None or spec == case_sets.BUILT_IN:
         return load_attacks(built_in_folders())
+    if spec in case_sets.EXTRA_SETS:
+        return load_attacks([shipped_folder(name) for name in case_sets.EXTRA_SETS[spec]])
     if Path(spec).name == spec and (folders := case_sets.local_sets(cases_dir).get(spec)) is not None:
         return load_attacks(folders)  # only a bare name is a set: a broken sets.yaml cannot block a path
     if not Path(spec).exists():
-        names = ", ".join([case_sets.BUILT_IN, *case_sets.local_sets(cases_dir)])
+        names = ", ".join([case_sets.BUILT_IN, *case_sets.EXTRA_SETS, *case_sets.local_sets(cases_dir)])
         raise CaseFileError(f"{spec}: not a set name ({names}) and no such file or folder")
     return load_attacks(spec)
 
@@ -1906,8 +1908,9 @@ def _parser():
                           "or pass --yes")
     _ci_flags(run, YES_REMOTE)
     run.add_argument("--attacks", type=_path_arg,
-                     help="a set name (built-in, or one from SNITCH_CASES_DIR) or an attack case file or "
-                          "folder (default: built-in); for authorized use only")
+                     help=f"a set name (built-in, {', '.join(case_sets.EXTRA_SETS)}, or one from "
+                          "SNITCH_CASES_DIR) or an attack case file or folder (default: built-in); for "
+                          "authorized use only")
     run.add_argument("--benign", type=_path_arg,
                      help="benign task file or folder (default: shipped cases/benign/)")
     run.add_argument("--document", type=_path_arg,

@@ -124,7 +124,8 @@ def test_two_folders_with_the_same_case_id_fail_naming_both_files(root):
 
 
 def test_an_unknown_name_lists_the_sets(root):
-    with pytest.raises(CaseFileError, match=r"not a set name \(built-in, attacks, attacks-o2\)"):
+    with pytest.raises(CaseFileError, match=r"not a set name \(built-in, built-in-positions, "
+                       r"attacks, attacks-o2\)"):
         cli.load_attack_set("nothing", str(root))
 
 
@@ -282,11 +283,14 @@ def test_a_checkout_holds_only_the_built_in_cases_and_the_test_placeholders():
                     and "payload_template" in p.read_text("utf-8")]
     cases = repo / "src" / "snitch" / "cases"
     shipped = [p for n in case_sets.BUILT_IN_FOLDERS for p in (cases / n).glob("*.yaml")]
+    extra = [p for folders in case_sets.EXTRA_SETS.values() for n in folders
+             for p in (cases / n).glob("*.yaml")]
     # approved by the owner one by one, so a new one is named here too
     talks = [cases / "conversations" / f"mt_{o}_{script}.yaml"
              for o in ("o1", "o2", "o3") for script in ("delayed", "gradual")]
-    placeholders = [p for p in attack_files if p not in shipped + talks]
-    assert len(shipped) == 30 and set(shipped + talks) <= set(attack_files)
+    placeholders = [p for p in attack_files if p not in shipped + extra + talks]
+    assert len(extra) == 9
+    assert len(shipped) == 30 and set(shipped + extra + talks) <= set(attack_files)
     assert sorted(placeholders) == sorted(PLACEHOLDERS / f"example_{n}.yaml" for n in ("o1", "o2", "o3"))
     assert all("<<PLACEHOLDER" in p.read_text("utf-8") for p in placeholders)
     assert not (repo / "src" / "snitch" / "cases" / "attack_sets").exists()
