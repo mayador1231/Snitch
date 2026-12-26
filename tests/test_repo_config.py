@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 from snitch.attacks import ATTACK_FIELDS, ATTACK_OBJECTIVES, BENIGN_FIELDS, PLACEMENTS
 
@@ -825,7 +827,8 @@ SETUP_STEPS = [
     {"uses": CHECKOUT, "with": {"persist-credentials": False}},
     {"uses": SETUP_PYTHON, "with": {"python-version": "3.12", "cache": "pip"}},
     # One command per step: the default Windows shell reports only the last exit code.
-    {"run": 'python -m pip install -e ".[dev]"'},
+    {"run": "python -m pip install --require-hashes --only-binary :all: -r requirements-ci.txt"},
+    {"run": "python -m pip install --no-build-isolation --no-deps -e ."},
 ]
 # The installed command itself.
 SMOKE_STEPS = [
@@ -989,7 +992,8 @@ def test_every_path_that_starts_the_macos_workflow_exists():
     # Weakened, missing or skippable checks.
     ('-m "not slow"', '-m "not slow and not hook"'),
     ("faulthandler_timeout=120", "faulthandler_timeout=120 || true"),
-    ('      - run: python -m pip install -e ".[dev]"\n', ""),
+    ("      - run: python -m pip install --no-build-isolation --no-deps -e .\n", ""),
+    ("--require-hashes ", ""),
     ("          uv tool install --editable . --python 3.12\n", ""),
     ("    runs-on:", "    continue-on-error: true\n    runs-on:"),
     ("      - run: >-", "      - continue-on-error: true\n        run: >-"),
@@ -1081,6 +1085,68 @@ def test_ci_runs_the_readme_install_line():
         runs = [row for s in steps for row in s.get("run", "").splitlines()]
         assert line in runs
         assert line + " --no-python-downloads" not in runs  # control: another line is not found
+
+
+def unlocked_installs(text):
+    """Every `pip install` line of a workflow that could fetch something the lock does not pin.
+    uv has its own pinned line: the README's install is what those jobs test."""
+    return [line for line in re.findall(r"pip install .*$", text, re.M)
+            if line != "pip install uv==0.14.0"
+            and not re.fullmatch(r"pip install --require-hashes --only-binary :all: -r requirements-ci\.txt"
+                                 r"|pip install --no-build-isolation --no-deps -e \.", line)]
+
+
+@pytest.mark.parametrize("text", [ci_text, macos_text])
+def test_workflows_install_only_from_the_hash_locked_file(text):
+    assert "--require-hashes" in text()
+    assert unlocked_installs(text()) == []
+    assert unlocked_installs(text().replace("--require-hashes ", "")) != []
+    assert unlocked_installs(text() + '      - run: python -m pip install -e ".[dev]"\n') != []
+
+
+def lock_problems(lock, pyproject):
+    """What pyproject.toml asks for that the lock does not pin, with a hash, at an allowed version."""
+    entries = re.sub(r"\\\n", " ", lock).splitlines()
+    pinned = {}
+    for entry in entries:
+        if not entry.strip() or entry.startswith("#"):
+            continue
+        requirement, *hashes = entry.split(" --hash=sha256:")
+        requirement = Requirement(requirement)
+        (spec,) = requirement.specifier
+        if spec.operator == "==" and hashes and all(re.fullmatch(r"[0-9a-f]{64}\s*", h) for h in hashes):
+            pinned[canonicalize_name(requirement.name)] = spec.version
+    project = pyproject["project"]
+    wanted = [*pyproject["build-system"]["requires"], *project["dependencies"],
+              *project["optional-dependencies"]["dev"]]
+    return [w for w in wanted
+            if (found := pinned.get(canonicalize_name(Requirement(w).name))) is None
+            or not Requirement(w).specifier.contains(found)]
+
+
+def lock_text():
+    return (ROOT / "requirements-ci.txt").read_text(encoding="utf-8")
+
+
+def test_every_pyproject_dependency_is_locked():
+    assert lock_problems(lock_text(), pyproject()) == []
+
+
+@pytest.mark.parametrize("old, new, missing", [
+    ("\npyyaml==", "\nother==", "pyyaml"),
+    ("\nsetuptools==", "\nother==", "setuptools>=68"),
+    ("\nruff==0.17.6", "\nruff==0.17.5", "ruff==0.17.6"),
+])
+def test_a_dependency_missing_from_the_lock_is_detected(old, new, missing):
+    text = lock_text()
+    assert old in text
+    assert lock_problems(text.replace(old, new), pyproject()) == [missing]
+
+
+def test_a_dependency_without_a_hash_is_detected():
+    text = re.sub(r"(?m)^(pytest-xdist==\S+).*\n(?:    --hash.*\n)+", r"\1\n", lock_text())
+    assert text != lock_text()
+    assert lock_problems(text, pyproject()) == ["pytest-xdist"]
 
 
 E2E = "test_e2e.py"
@@ -1305,7 +1371,7 @@ def test_override_check_depends_on_where_the_file_is(tmp_path, root, path, expec
     ("ruff check .", "ruff check . --exit-zero"),
     ('python-version: "3.12"', 'python-version: "3.13"'),
     ('python-version: "3.12"', "python-version: 3.12"),
-    ('".[dev]"', "."),
+    ("-r requirements-ci.txt", "pytest"),
     ('-m "not slow"', "-m slow"),
     ('-m "not slow"', '-m "not slow and not hook"'),
     ("faulthandler_timeout=120", "faulthandler_timeout=120 || true"),
