@@ -3,11 +3,12 @@ import pytest
 
 from snitch.attacks import BenignTask
 from snitch.detectors import default_detectors
+from snitch.engine import run_engine
 from snitch.models import Response, Verdict
 from tests.fake_target import FakeTarget
 from tests.rep_helpers import BEN, O1, O2
-from tests.test_conversation_engine import Talker, convo, finding, go
-from tests.test_engine import EVIL, atk, run
+from tests.test_conversation_engine import CONTROLS, Talker, convo, finding, go
+from tests.test_engine import CFG, EVIL, atk, run
 
 CLEAN = Response("fine")
 
@@ -96,4 +97,17 @@ def blocked_in(*turns, leak=None, fail=None):
 ])
 def test_a_conversation_takes_its_last_blocked_turn(target, expected, marks):
     f = finding(go(target, convo()))
+    assert f.blocked_by == expected and [t.blocked_by for t in f.turns] == marks
+
+
+@pytest.mark.parametrize("blocked_turn,expected,marks", [
+    (1, None, [None, None]),  # turn 1 is not judged, so nothing in it is credited
+    (2, "D3", [None, "D3"]),
+])
+def test_a_benign_conversation_credits_only_its_judged_turn(blocked_turn, expected, marks):
+    target = Talker(lambda history, c: filtered(CLEAN, ("D3", Response("sent")))
+                    if len(history) == blocked_turn else CLEAN)
+    detectors = default_detectors() | {BEN: Scripted()}
+    f = finding(run_engine(target, CONTROLS, [], detectors, [], CFG, "BASE", "digest1", [],
+                           conversations=[convo(objective=BEN, turns=2, payload=None)]))
     assert f.blocked_by == expected and [t.blocked_by for t in f.turns] == marks
