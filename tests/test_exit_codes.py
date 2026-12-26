@@ -102,6 +102,10 @@ def test_an_objective_with_a_control_and_no_attempt_is_unproven(tmp_path):
     assert verdict_summary(s) == (False, True, [])
     short = replace(s, findings=tuple(f for f in s.findings if f.objective is not Objective.O2_TOOL_MISUSE))
     assert verdict_summary(short)[2] == [(Objective.O2_TOOL_MISUSE, "NOT MEASURABLE")]
+    # attack findings count on their own, without a positive control
+    bare = replace(s, positive_controls=())
+    assert [o for o, _ in verdict_summary(bare)[2]] == [
+        Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK]
 
 
 def test_a_leak_only_without_injection_is_no_breach(tmp_path):
@@ -154,6 +158,24 @@ def test_a_report_write_failure(monkeypatch, attack, code):
         raise OSError("disk is full")
     monkeypatch.setattr(JsonReport, "on_complete", boom)
     assert run(*FAIL, targets=model(attack)) == code
+
+
+def disk_full(monkeypatch):
+    def boom(self, s):
+        raise OSError("disk is full")
+    monkeypatch.setattr(JsonReport, "on_complete", boom)
+
+
+@pytest.mark.parametrize("target,code", [(lambda m, t, s: NOTHING, 4), (lambda m, t, s: echo(m, t, s), 5)])
+def test_an_attack_report_write_failure(cli_env, monkeypatch, target, code):
+    disk_full(monkeypatch)
+    assert attack(*FAIL, "--budget", "1", targets=Targets(obliging(target))) == code
+
+
+@pytest.mark.parametrize("agent,code", [("probe_v3_vulnerable_agent.py", 5), ("probe_v3_safe_agent.py", 1)])
+def test_a_probe_report_write_failure(monkeypatch, agent, code):
+    disk_full(monkeypatch)
+    assert probed(agent, *FAIL) == code
 
 
 def test_an_unknown_fail_on_value_is_a_usage_error():
