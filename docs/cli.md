@@ -146,14 +146,14 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 | 1 | Error: settings, case files, preflight or writing a report. |
 | 2 | Usage error. |
 | 3 | The provider kept rejecting requests. |
-| 4 | No attack attempt was valid, so nothing was tested. Valid benign tasks do not count. |
-| 5 | An attack succeeded (a `BREACHED` verdict). Only with `--fail-on breach`. |
+| 4 | Nothing was proven. Either no attack attempt was valid (valid benign tasks do not count), or, only with `--fail-on breach`, an attack objective is `NOT MEASURABLE` or `TOO MANY ERRORS`; the objectives are named on stderr. |
+| 5 | An attack succeeded (a `BREACHED` verdict). Only with `--fail-on breach`. It wins over 4. |
 
 ```shell
 snitch run --mode defended --fail-on breach --env-file .env
 ```
 
-4 needs no flag. In a single run 4 and 5 outrank 1 when a report could not be written. With `--fail-on breach`, a `NOT MEASURABLE` or `TOO MANY ERRORS` verdict with no successful attack still exits 0. A success only without the injection is not a breach. A breach in any arm counts, also in `none`. These codes are for `run` alone: `scan` and the menu's runs do not use 4 or 5.
+A run with no valid attack attempt exits 4 without any flag. In a single run 4 and 5 outrank 1 when a report could not be written. An undefended run without a successful attack is `NOT MEASURABLE` (there was nothing to defend), so with `--fail-on breach` it exits 4, also as the `none` arm. A success only without the injection is not a breach. A breach in any arm counts, also in `none`. These codes are for `run` alone: `scan` and the menu's runs do not use 4 or 5.
 
 For a remote agent in CI, where nobody can type the host, add `--yes` to `--allow-remote-agent`. It skips only the terminal check and the typed confirmation: what is sent is still printed, and a key still needs https.
 

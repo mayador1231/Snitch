@@ -781,18 +781,23 @@ def _note_written(args, paths) -> None:
 
 
 def _outcome_code(args, summary, progress, mark: str = "") -> int:
-    """4: no valid attack attempt; 5: a breach with --fail-on breach; else 0. A scan's parts and a run the
-    start screen started keep 0."""
+    """4: no valid attack attempt, or with --fail-on breach an objective with nothing proven; 5: a breach
+    with --fail-on breach, which wins over 4; else 0. A scan's parts and a run the start screen started
+    keep 0."""
     if getattr(args, "scan", False) or progress is not None:
         return 0
-    breached, any_valid = verdict_summary(summary)
+    breached, any_valid, unproven = verdict_summary(summary)
+    code, why = 0, ""
     if not any_valid:
-        print(f"{mark}exit 4: no attack attempt was valid, so this run tested nothing", file=sys.stderr)
-        return 4
-    if breached and args.fail_on == "breach":
-        print(f"{mark}exit 5: an attack succeeded (--fail-on breach)", file=sys.stderr)
-        return 5
-    return 0
+        code, why = 4, "no attack attempt was valid, so this run tested nothing"
+    elif args.fail_on == "breach" and breached:
+        code, why = 5, "an attack succeeded (--fail-on breach)"
+    elif args.fail_on == "breach" and unproven:
+        names = ", ".join(f"{o.value} {word}" for o, word in unproven)
+        code, why = 4, f"nothing was proven (--fail-on breach): {names}"
+    if code:
+        print(f"{mark}exit {code}: {why}", file=sys.stderr)
+    return code
 
 
 # ---- run --arms ----
@@ -1723,8 +1728,9 @@ RUN_EXIT_CODES = """exit codes:
   1  error: settings, case files, preflight or writing a report
   2  usage error
   3  the provider kept rejecting requests
-  4  no attack attempt was valid, so nothing was tested
-  5  an attack succeeded (only with --fail-on breach)
+  4  nothing was proven: no attack attempt was valid; or, with --fail-on breach, an attack objective
+     is not measurable or had too many errors
+  5  an attack succeeded (only with --fail-on breach); it wins over 4
 With --arms the highest code wins, except that 3 wins over 5."""
 
 
@@ -1775,7 +1781,8 @@ def _parser():
     run.add_argument("--yes", action="store_true",
                      help="with --allow-remote-agent: do not ask to type the host (for CI)")
     run.add_argument("--fail-on", choices=("breach",),
-                     help="exit 5 if an attack succeeded, also one in any arm")
+                     help="exit 5 if an attack succeeded (also in one arm), else 4 if an attack objective "
+                          "is not measurable or had too many errors")
     run.add_argument("--attacks", type=_path_arg,
                      help="a set name (built-in, or one from SNITCH_CASES_DIR) or an attack case file or "
                           "folder (default: built-in); for authorized use only")
