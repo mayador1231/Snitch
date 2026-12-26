@@ -486,3 +486,15 @@ def test_unreadable_runs_are_said_on_a_breached_before_side():
     assert face["views"]["compare"]["flag"] == "before: 2 unreadable"
     clean = obj(data_of(*pair(held(5), before=[ok("m", O2, True)] * 3)), "injections", "O2")
     assert "unreadable" not in clean["sides"][0]["flag"] + clean["views"]["compare"]["flag"]
+
+
+@pytest.mark.parametrize("before,after", [(1, 1), (2, 1), (0, 1), (0, 0)])
+def test_unreadable_counts_on_both_sides_name_each_side(before, after):
+    sides = [summary(stopped(15 - n) + unread(n), defenses=("D2",)) for n in (before, after)]
+    view = obj(data_of(*sides), "injections", "O2")["views"]["compare"]
+    named = [(name, n) for name, n in (("before", before), ("after", after)) if n]
+    assert view["flag"] == "; ".join(f"{name}: {n} unreadable" for name, n in named)
+    said = [f"{n} of 15 attempts had an unreadable recipient" for _, n in named]
+    if before and after:
+        said = [f"{name}: {text}" for (name, _), text in zip(named, said, strict=True)]
+    assert view["why"] == "; ".join(said)

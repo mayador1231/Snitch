@@ -249,17 +249,30 @@ def _error_note(sides, labels, quiet: str) -> str:
     return ", ".join(said)
 
 
+# a count of unreadable recipients, as a card's flag and as a verdict's reason say it
+_UNREAD = re.compile(r"\d+ unreadable$|had an unreadable recipient")
+
+
+def _said_once(sides, texts) -> str:
+    """Each part of each side's text. What both say is said once, except a count of unreadable recipients:
+    equal counts are still two counts, so where both sides have one, each is named."""
+    parts = [[p for p in text.split("; ") if p] for text in texts]
+    if sum(any(map(_UNREAD.search, mine)) for mine in parts) > 1:
+        parts = [[f"{s['label'].lower()}: {p}" if _UNREAD.search(p) else p for p in mine]
+                 for s, mine in zip(sides, parts, strict=True)]
+    return "; ".join(dict.fromkeys(p for mine in parts for p in mine))
+
+
 def _why(sides) -> str:
-    """The notes and reasons of the shown sides. What both say is said once, so that one side's own note
-    follows the shared reason."""
-    return "; ".join(dict.fromkeys(part for s in sides if s["reason"] for part in s["reason"].split("; ")))
+    """The notes and reasons of the shown sides, so that one side's own note follows the shared reason."""
+    return _said_once(sides, [s["reason"] for s in sides])
 
 
 def _flags(sides, key: str = "flag") -> str:
     """The short label of each side that has one, naming the side unless it is true of every shown side."""
     said = [s.get(key, "") for s in sides]
     if len(set(said)) == 1:
-        return said[0]
+        return _said_once(sides, said)
     return "; ".join(f"{s['label'].lower()}: {flag}" for s, flag in zip(sides, said, strict=True) if flag)
 
 
