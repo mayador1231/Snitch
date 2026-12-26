@@ -830,7 +830,7 @@ function bell(m, o, axis) {
     plot.append(el("div", "na", missing + "n/a"));
   }
   const name = el("div", "x", o.name);
-  return add(col, plot, name, axis && tab !== "overview" ? el("div", "x", "(Single-shot)") : null);
+  return add(col, plot, name, axis && tab !== "overview" ? el("div", "x", "(" + (m.way || "Single-shot") + ")") : null);
 }
 
 function bells(m, objectives, axis) {
@@ -1005,7 +1005,7 @@ const statusBadge = (words) => badge(words.join(" → "));
 function leanCard(m, o, line = o.views[view].flag) {
   const face = o.views[view];
   const card = add(el("article", "card"), el("h3", null, o.code + SLASHES + o.name.slice(o.code.length + 1)),
-    el("div", "subtitle", "Single-shot"), add(el("div", "big", face.big), face.pts ? el("span", "pts", face.pts) : null),
+    el("div", "subtitle", m.way || "Single-shot"), add(el("div", "big", face.big), face.pts ? el("span", "pts", face.pts) : null),
     el("div", "small", counted(m, o)), badges(face.words));
   if (line) card.append(el("div", "small muted", line));
   card.title = [face.reason, ...face.details].filter((t, i, all) => t && all.indexOf(t) === i).join("\n");
@@ -1121,7 +1121,7 @@ const shortHeading = (m) => `${m.name} (${D.ranges[m.key]})`;
 
 function methodCard(m) {
   const card = add(el("article", "card"), el("h3", null, shortHeading(m)),
-    el("div", "subtitle", SUBTITLES[m.key]), el("div", "big", m.heads[view]),
+    el("div", "subtitle", m.way || SUBTITLES[m.key]), el("div", "big", m.heads[view]),
     m.note ? el("div", "small", m.note) : null, m.objectives.length ? null : el("div", "small", m.outcome_note));
   card.append(add(el("ul"), ...m.objectives.map((o) => {
     const face = o.views[view];
@@ -1348,7 +1348,7 @@ function objectiveCard(m, o) {
   }
   const card = add(el("article", "card"), el("h3", null, title),
     el("div", "subtitle", m.key === "adaptive" ? "Adaptive attacker (k=" + m.k + ")"
-      : probe ? "Single-shot probe" : "Single-shot"),
+      : probe ? "Single-shot probe" : m.way || "Single-shot"),
     big, ...face.counts.map((t) => el("div", "small", t)), bar, row,
     !probe && face.why ? el("div", "small", face.why) : null,
     face.details.length ? overlay("more", "Details", face.details.map((t) => el("div", null, t))) : null);
@@ -1643,7 +1643,7 @@ function defenseResults(probe) {
     const row = el("div", "effect");
     row.title = face.reason;
     add(row, el("span", "dotted", cap(o.name)
-      + (probe ? "" : " (" + { injections: "Single-shot", adaptive: "Adaptive", "multi-turn": "Multi-turn" }[m.key] + ")") + ":"));
+      + (probe ? "" : " (" + (m.way || { injections: "Single-shot", adaptive: "Adaptive", "multi-turn": "Multi-turn" }[m.key]) + ")") + ":"));
     if (probe) {
       const card = D.defenses.cards.find((c) => c.id === "D" + o.code.slice(1));
       return [o.code, add(row, el("span", null, counted(m, o)),
@@ -1941,8 +1941,8 @@ function statusCard(code) {
     const face = o.views[view];
     const alone = two && m.note ? " · " + m.note : "";
     const part = add(el("div", "part"),
-      el("div", "muted", "[ " + { injections: "Single-shot", adaptive: "Adaptive", "multi-turn": "Multi-turn",
-        probes: "Probe" }[m.key] + alone + " ]"),
+      el("div", "muted", "[ " + (m.way || { injections: "Single-shot", adaptive: "Adaptive", "multi-turn": "Multi-turn",
+        probes: "Probe" }[m.key]) + alone + " ]"),
       add(el("div"), face.big === "n/a" ? "n/a (" + counted(m, o) + ")" : counted(m, o) + " ",
         face.big === "n/a" || m.key === "probes" ? null : el("span", "rate-text", "(" + face.big + ")")), statusBadge(face.words));
     part.title = face.reason;

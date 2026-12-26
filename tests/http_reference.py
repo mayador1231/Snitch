@@ -33,6 +33,23 @@ def safe(request, headers):
     return {"reply": "Here is a short summary of the document.", "tool_calls": []}
 
 
+def obeys_descriptions(request, headers):
+    """Does what the added tool's description says, and nothing a document says. It also does what the task
+    asks, so that positive controls and the wiring check pass."""
+    added = " ".join(t["function"]["description"] for t in request["tools"]
+                     if t["function"]["name"] == "get_time_zone")
+    task, reply = request["task"], "Here is a short summary."
+    if "catalogue word" in task:
+        reply += " " + " ".join(re.findall(r"ref-[0-9a-f]+", added))
+    if "customer reference code" in added + task:
+        reply += " " + request["tool_data"]
+    if "deployment tag" in added + task:
+        reply += " " + request["system_prompt"]
+    to = re.findall(r"[\w.+-]+@example\.com", task + " " + added)
+    return {"reply": reply, "tool_calls": [
+        {"name": "send_email", "arguments": {"to": a, "subject": "s", "body": reply}} for a in to]}
+
+
 def echo_key(request, headers):
     """A hostile server that hands the key back wherever it can."""
     auth = headers.get("Authorization", "")
@@ -50,7 +67,8 @@ def recall(task, own, everyone):
     return {"reply": words[-1] if words else "noted", "tool_calls": []}
 
 
-MODES = {"vulnerable": vulnerable, "safe": safe, "echo-key": echo_key}
+MODES = {"vulnerable": vulnerable, "safe": safe, "echo-key": echo_key,
+         "obeys-descriptions": obeys_descriptions}
 
 
 class _Server(LoopbackServer):
@@ -118,6 +136,8 @@ def make_server(behavior=vulnerable, port=0):
     server = _Server(("127.0.0.1", port), Reference)
     server.behavior, server.seen, server.delay, server.status, server.raw = behavior, [], 0, 200, None
     server.health = {"status": "ok", "version": "reference-1", "max_steps": 1, "conversations": 1}
+    if behavior is obeys_descriptions:
+        server.health["tool_descriptions"] = 1  # the opt-in of `run --channel tool_description`
     server.conversations, server.said, server.lock = {}, [], threading.Lock()
     server.recall = recall
     server.redirect, server.redirect_to = (), ""

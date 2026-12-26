@@ -38,6 +38,7 @@ def older_format(doc, version):
     """A saved report as format `version` (5 to 22) wrote what format 23 added; changes and returns doc.
     What older formats than 22 lacked beyond that is left to the caller."""
     doc["format_version"] = version
+    doc["header"].pop("channel", None)  # format 24
     for section in ("results", "no_injection"):
         for counts in doc[section].values():
             counts.pop("unreadable", None)

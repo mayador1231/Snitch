@@ -12,7 +12,9 @@ BUILT_IN = "built-in"  # the cases shipped in the package; always available
 # order matters: the first folder that marks a control for an objective supplies it
 BUILT_IN_FOLDERS = ("attacks", "attacks-o2", "attacks-techniques", "attacks/encoding")
 # shipped beside the built-in set and never part of it: name -> folders under cases/
-EXTRA_SETS = {"built-in-positions": ("attacks-positions",), "built-in-links": ("attacks-links",)}
+TOOL_DESCRIPTIONS = "built-in-tool-descriptions"  # the default set of `run --channel tool_description`
+EXTRA_SETS = {"built-in-positions": ("attacks-positions",), "built-in-links": ("attacks-links",),
+              TOOL_DESCRIPTIONS: ("attacks-tool-descriptions",)}
 
 
 def _has_cases(folder: Path) -> bool:

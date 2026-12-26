@@ -93,4 +93,5 @@
 - [Task 38: the run menu and `snitch scan`](spec/task-38.md)
 - [Task 39: more leak forms and four more benign tasks](spec/task-39.md)
 - [Task 40: multi-turn testing](spec/task-40.md)
+- [Task 41: simulated tool description](spec/task-41.md)
 - [Coverage check against the spec](spec/coverage-check.md)

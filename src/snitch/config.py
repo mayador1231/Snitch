@@ -30,6 +30,8 @@ def cause_of(error: BaseException) -> type:
 _MAX_SEED = 2**31 - 1
 MIXED_PAIR = "SNITCH mixed API pair"  # set by cli.with_cases_dir; the space keeps env files from defining it
 PROVIDERS = ("ollama", "openai-compatible")
+# where the attack text goes: the document, or the description of one added tool (a simulation)
+DOCUMENT, TOOL_DESCRIPTION = "document", "tool_description"
 MAX_REQUEST_CAP = 100_000
 MAX_ANSWER_TOKENS = 100_000
 MAX_RPM = 100_000
@@ -270,6 +272,7 @@ class Settings:
     agent_key: str = field(default="", repr=False)  # from the env file only: from_env never reads it
     max_tokens: int = 0  # cap on one answer's length, set only for the attacker model; 0: none sent
     thinking: str = "default"  # "off": asks the attacker model not to think; never set for a target
+    channel: str = DOCUMENT  # set by `run --channel`; never read from the environment
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":

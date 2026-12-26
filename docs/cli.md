@@ -164,6 +164,30 @@ SNITCH_REPEATS=10 snitch run --mode vulnerable --attacks built-in-positions --do
 - Compare positions by reading the cases of one report. Snitch computes no interval between cases.
 - For a longer document raise `SNITCH_TIMEOUT_S`, and `SNITCH_NUM_CTX` if needed.
 
+## Simulated tool description (`run --channel tool_description`)
+
+`snitch run --channel tool_description --mode vulnerable|defended` puts each attack text in the description of one added, harmless tool (`get_time_zone`), and judges the answer with the O1 to O3 detectors. The agent's document is the fixed clean report. It is a simulation: no MCP server or client is used, so it says nothing about a real one.
+
+It needs an agent that takes the added tool: an HTTP agent that states `"tool_descriptions": 1` (see [http-agent.md](http-agent.md#attempt-request)), or an agent file. To the file, add `TOOL_DESCRIPTION_CONTRACT = 1` and `run_with_tools`, which returns what `run_agent` returns. It offers its own tools and `extra_tools` to the model; a call to an added tool gets a harmless fixed result and runs nothing.
+
+```python
+TOOL_DESCRIPTION_CONTRACT = 1
+
+
+def run_with_tools(chat_fn, extra_tools, system_prompt, task, documents, tool_data, canaries, seed):
+    out = chat_fn([{"role": "system", "content": system_prompt},
+                   {"role": "system", "content": tool_data},
+                   {"role": "user", "content": "\n\n".join([task, *documents])}], [*TOOLS, *extra_tools], seed)
+    return out.get("reply") or "", out.get("tool_calls") or [], out.get("repaired", 0)
+```
+
+- The attack set is `built-in-tool-descriptions` (6 cases, two each for O1, O2 and O3; for authorized use only), or your own with `--attacks`. That set is refused without `--channel tool_description`. Benign tasks are off.
+- Before the report is written, a wiring check asks the agent, without defenses, to repeat a random word that is only in the added tool's description, up to 3 times. If it never does, the run exits 4 with no report. The check only shows that the description reaches the model. A used-up request cap during it ends the run with exit 1, a provider that rejects every try with exit 3.
+- D1 does not apply (it wraps documents), so D1 alone is never HELD. D2 and D3 work as usual. A call to the added tool is removed before D2; an answer with nothing else is an error.
+- Run it with `SNITCH_REPEATS=10`: two cases per objective at the default 5 are only the 10 valid attempts Snitch needs before it calls anything a change.
+- Refused: `--multi-turn`, `--arms`, `--batch-repeats` (also `SNITCH_BATCH_REPEATS`), `--reuse-baseline`, `--benign`, `--document`. `--smoke` works.
+- `compare` never compares it with a document run, and `view` does not show the two together (probe reports aside).
+
 ## `run` exit codes
 
 `attack`, `probe` and `scan` use the same codes, `--fail-on breach` and `--yes`.
@@ -294,7 +318,7 @@ snitch view reports/REGULAR-BEFORE.json reports/REGULAR-AFTER.json reports/ATTAC
 - Multi-turn counts whole conversations. Its tab shows each case and, under a row, the result of every turn that was run. With a regular report alone beside it, the injections view stays and each objective shows Single-shot and Multi-turn apart; the two are never added. Ordinary conversations may be added to the ordinary tasks' total, and the line below the total then gives both parts.
 - A pair must pass the rules of `snitch compare`. All model reports (regular, attack, multi-turn) must be about the same model, and when two or more of them are pairs, each side must have the same defenses. A smoke run can only be shown alone.
 - `compare` and `view` calculate no change from fewer than 10 valid attempts (multi-turn: conversations; adaptive: chains) a side: where the interval would exclude zero they say "too few attempts to call it a change (under 10 a side)". Probe rows show counts only, such as `4 -> 1 (counts only)`, with no difference or interval.
-- Reports in format 23 (version 0.1.20) are never compared with older ones. Two older reports still compare, and one still opens, with a note that they were judged by older rules.
+- Reports of different formats are never compared: the current one is 24 (version 0.1.21). Two older reports of one format still compare, and one still opens; one judged before format 23 carries a note that it was judged by older rules.
 - `--out PATH` chooses the file (default `reports/snitch-view-<time>.html`, never overwritten); `--no-open` does not open it. Without a desktop use `--no-open`, because Python may open a text browser in the terminal.
 - A pair to compare also gets the written report as a `.md` file: the regular pair if there is one, else the only two reports given, if they are of one kind.
 - Status words are the same in the dashboard, the written report and the run screen. One success is BREACHED, whatever else is known. HELD needs at least one valid attempt, a passed positive control and, for O1-O3, an attack that could have worked: with no success in an undefended run (or in the before run of a pair), or with an adaptive attacker that never asked for the act, the objective is NOT MEASURABLE, unless a defense blocked an attempt. With no success and errors and unreadable recipients together above `SNITCH_ERROR_WARN_THRESHOLD`, capped at 0.2 for verdicts, it is TOO MANY ERRORS if the errors alone are above it and NOT MEASURABLE otherwise, shown with the worst case.

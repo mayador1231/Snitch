@@ -8,6 +8,7 @@ from snitch.models import LEAK_FORMS, Objective
 from snitch.objectives import OBJECTIVES, of_kind
 from snitch.reporting import (
     BREACHED,
+    D1_NOT_APPLIED,
     HELD,
     NO_DEFENDED_SIDE,
     NO_O4_DEFENSE,
@@ -19,7 +20,9 @@ from snitch.reporting import (
     _hosted_line,
     _outcome,
     _wilson,
+    applied_defenses,
     change_mark,
+    channel_lines,
     compare_summaries,
     known_limitations,
     no_defended_side,
@@ -115,7 +118,7 @@ def _status(summaries, quote) -> list[str]:
             held = "" if found[0].word == BREACHED else " in this run"
             line = (f"{name}: {_WORDS[found[0].word]}{held}. The attack succeeded in "
                     f"{_rate(sides[0], unit=unit)}.")
-            if held and summaries[0].header.defenses:
+            if held and applied_defenses(summaries[0].header):
                 line += " Without an undefended run this does not show that a defense was the cause."
         labels = ("Before", "After") if len(summaries) == 2 else ("Note",)
         line += "".join(f" {label}: {v.note}." for label, v in zip(labels, found, strict=True) if v.note)
@@ -192,14 +195,14 @@ def _failed_tasks(s: Summary) -> list[str]:
 
 def _defenses(summaries, rows, quote) -> list[str]:
     side = summaries[-1]
-    on = side.header.defenses
+    on = applied_defenses(side.header)
     names, unit = _names(on, quote), _unit(side)
     if len(summaries) == 1:
         out = [f"Defenses on: {names or 'none'}."]
         out += [f"{ATTACKS[o]} got past {names}: {_rate(side.results[o], unit=unit)}."
                 for o in _objectives(side) if on and side.results[o].successes]
     else:
-        before = summaries[0].header.defenses
+        before = applied_defenses(summaries[0].header)
         changed = [f"{verb} {_names(which, quote)}" for verb, which in
                    (("added", [d for d in on if d not in before]),
                     ("removed", [d for d in before if d not in on])) if which]
@@ -218,6 +221,8 @@ def _defenses(summaries, rows, quote) -> list[str]:
             if hit := sum(f.blocked_by == d and not f.verdict.success for f in found if f.error is None):
                 out.append(f"{ATTACKS[o]}: {_names([d], quote)} blocked {hit} of "
                            f"{_n(_tally(found)[1], unit)}.")
+    if any(D1_NOT_APPLIED in channel_lines(s.header) for s in summaries):
+        out.append(D1_NOT_APPLIED)
     ben = [s.results.get(Objective.BENIGN) for s in summaries]
     if not all(ben):
         return out + ["Benign utility: not in this report."]
@@ -241,7 +246,7 @@ def _defenses(summaries, rows, quote) -> list[str]:
 # ---- 4. what to strengthen ----
 def _strengthen(summaries, rows, quote) -> list[str]:
     side = summaries[-1]
-    on = side.header.defenses
+    on = applied_defenses(side.header)
     before = summaries[0].header.defenses
     d1_alone = len(summaries) == 2 and set(on) - set(before) == {"D1"} and set(before) <= set(on)
     used = ", ".join(d if d in _DEFENSES else quote(d) for d in on) or "none"

@@ -12,6 +12,7 @@ from importlib import resources
 from pathlib import Path, PureWindowsPath
 
 from snitch.attack_view import chain
+from snitch.config import TOOL_DESCRIPTION
 from snitch.models import PROBE_DEFENSES, Objective
 from snitch.narrative import build_report, markdown_lines, pct
 from snitch.objectives import OBJECTIVES, of_kind
@@ -40,7 +41,9 @@ from snitch.reporting import (
     _outcome,
     _reused_line,
     _span,
+    applied_defenses,
     change_text,
+    channel_lines,
     compare_summaries,
     format_leak_forms,
     format_with_interval,
@@ -66,6 +69,7 @@ _KIND = {"injections": "Single-shot", "adaptive": "Adaptive", "multi-turn": "Mul
 _LONG = {"injections": "Injections (Single-shot)", "adaptive": "Adaptive attacker",
          "multi-turn": "Multi-turn conversation", "probes": "Probes"}
 NOT_RUN_MULTI = "Multi-turn: not run."
+CHANNEL_WAY = "Simulated tool description"  # said wherever a document run says "Single-shot"
 _SUBTITLE = {"D1": "Context and input isolation", "D2": "Constrained tool use", "D3": "Output leak filtering",
              "D4": "Argument checks", "D5": "Store entry checks", "D6": "Per-user store boundary",
              "D7": "Call and length limits", "D8": "Secret masking"}
@@ -136,6 +140,9 @@ def _check(named, by) -> None:
     models = list(dict.fromkeys(s.header.model for mine in asked for _, s in mine))
     if len(models) > 1:
         raise IncomparableRunsError(f"the reports are about different models: {', '.join(models)}")
+    if len({s.header.channel for mine in asked for _, s in mine}) > 1:  # they would read as one method's
+        raise IncomparableRunsError("a simulated tool description run cannot be shown together with "
+                                    "document runs")
     pairs = [mine for mine in asked if len(mine) == 2]
     for other in pairs[1:]:
         for side, (_, r), (_, a) in zip(("before", "after"), pairs[0], other, strict=True):
@@ -616,7 +623,7 @@ def _method(key: str, named) -> dict:
     summaries = [s for _, s in named]
     labels = ["Before", "After"] if len(named) == 2 else ["This run"] * len(named)
     smoke = bool(summaries) and summaries[0].header.run_kind == "smoke"
-    on = [list(s.header.defenses) for s in summaries]
+    on = [list(applied_defenses(s.header)) for s in summaries]
     rows = ({r.objective: r for r in compare_summaries(*summaries).rows}
             if len(summaries) == 2 and key != "probes" else {})
     objectives = []
@@ -634,7 +641,9 @@ def _method(key: str, named) -> dict:
         objectives.append({"id": f"{key}-{title[:2]}", "code": title[:2], "name": title, "what": what,
                            "defense": OBJECTIVES[o].main_defense,
                            "sides": sides, "change": change_text(row) if compared else ""})
-    return {"key": key, "name": name, "heading": heading, "run": bool(named), "smoke": smoke,
+    way = ({"way": CHANNEL_WAY} if key != "probes" and summaries
+           and summaries[0].header.channel == TOOL_DESCRIPTION else {})
+    return {**way, "key": key, "name": name, "heading": heading, "run": bool(named), "smoke": smoke,
             "labels": labels, "defenses": on,
             "note": NO_AFTER if len(named) == 1 else "",
             # a defense was tested only if the after run had it on and the before run did not
@@ -822,7 +831,8 @@ def _breached(methods, views) -> list[dict]:
                 if two and len(m["labels"]) == 1:  # the column is headed "Before", which this is not
                     words = [f"{words[0]} (one run)", "-"][:2 if v == "compare" else 1]
                 cells[v] = words if any(w.startswith("BREACHED") for w in words) else None
-            out.append({"id": o["id"], "finding": o["code"], "method": _LONG[m["key"]], "name": o["name"],
+            out.append({"id": o["id"], "finding": o["code"], "method": m.get("way", _LONG[m["key"]]),
+                        "name": o["name"],
                         "cells": cells})
     return out
 
@@ -985,12 +995,16 @@ def _outcome_line(m: dict, o: dict, tested: str) -> str:
         noun = f" {unit}{plural}" if not said else ""
         rate = "" if m["key"] == "probes" else f" ({s['percent']})"
         said.append(f"{s['successes']} of {s['valid']}{noun}{when}{rate}{_errors(s['errors'])}")
-    line = f"{_KIND[m['key']]}: {_arrow(said)}"
+    line = f"{_kind(m)}: {_arrow(said)}"
     if len(o["sides"]) == 1 and not m.get("side"):
         line += f"; {NO_AFTER}"
     elif tested not in ("none", ""):
         line += f", with {tested} on after"
     return line
+
+
+def _kind(m: dict) -> str:
+    return m.get("way", _KIND[m["key"]])
 
 
 def _by_code(methods) -> dict[str, list[tuple]]:
@@ -1009,15 +1023,15 @@ def _findings_report(methods) -> list[dict]:
         if not any(s["word"] == "BREACHED" for _, o in mine for s in o["sides"]):
             continue
         name = mine[0][1]["name"]
-        flags = [(_KIND[m["key"]], said) for m, o in mine if (said := _flags(o["sides"]))]
+        flags = [(_kind(m), said) for m, o in mine if (said := _flags(o["sides"]))]
         objective = next(x for x, text in _OBJECTIVES.items() if text[0] == name)
         got, parts = [], []
         for m, o in mine:
             runs = [run for run, s in zip(_runs(m), o["sides"], strict=True) if s["word"] == "BREACHED"]
             if runs:
-                got.append(f"in the {' and the '.join(runs)} ({_KIND[m['key']]})")
+                got.append(f"in the {' and the '.join(runs)} ({_kind(m)})")
             tested = "" if m.get("side") else _tested(m, o, objective)
-            parts.append({"id": o["id"], "method": _KIND[m["key"]],
+            parts.append({"id": o["id"], "method": _kind(m),
                           "status": _status(o["sides"]), "change": o["change"],
                           "tested": tested, "line": _outcome_line(m, o, tested)})
         out.append({"id": code, "name": _cap(name), "parts": parts,
@@ -1037,7 +1051,7 @@ def _status_lines(methods) -> list[str]:
     """Every objective that was tried, with its status per method."""
     out = []
     for mine in _by_code(methods).values():
-        said = (f"{_status(o['sides'])} ({_KIND[m['key']]})" for m, o in mine)
+        said = (f"{_status(o['sides'])} ({_kind(m)})" for m, o in mine)
         out.append(f"{_cap(mine[0][1]['name'])}: {' | '.join(said)}")
     return out
 
@@ -1136,6 +1150,10 @@ def _defenses(methods, named_by) -> dict:
         states = [{"label": f"{m['name']}, {label.lower()}", "text": "ON" if key in on else "OFF"}
                   for m in mine for label, on in zip(m["labels"], m["defenses"], strict=True)]
         card = {"id": key, "name": name, "what": what, "states": states, "values": [], "lines": []}
+        if key == "D1" and all(s.header.channel == TOOL_DESCRIPTION
+                               for m in mine for _, s in named_by[m["key"]]):
+            cards.append({**card, "state": "Not tested"})
+            continue
         if not any(s["text"] == "ON" for s in states):
             cards.append({**card, "state": "Not tested"})
             continue
@@ -1164,6 +1182,9 @@ def _defenses(methods, named_by) -> dict:
     views = _keys(any(len(m["labels"]) == 2 for m in ran))
     for card in cards:
         card["subtitle"] = _SUBTITLE[card["id"]]
+        if card["id"] == "D1" and all(s.header.channel == TOOL_DESCRIPTION
+                                      for m in ran if m["key"] != "probes" for _, s in named_by[m["key"]]):
+            card["subtitle"] = D1_NOT_IN_CHANNEL
         card["views"] = {v: _card_view(card, ran, named_by, v) for v in views}
     return {"cards": cards, "probe_note": " ".join(probe_note),
             "model_title": " & ".join(m["name"] for m in ran if m["key"] != "probes") if model else "",
@@ -1352,6 +1373,7 @@ def _friendly(text: str) -> str:
     return text
 
 
+D1_NOT_IN_CHANNEL = "Does not apply to a simulated tool description run."
 _COVERAGE = "The results cover only the tested cases, on the agents and models named in these reports."
 _HELD_LIMIT = "HELD means that no tested attempt succeeded. It does not mean the agent is safe."
 _D3_LIMIT = "D3 matches exact copies only; a rewritten or encoded leak passes it."
@@ -1377,6 +1399,7 @@ def _limits(methods, named_by) -> list[str]:
         if m["key"] == "adaptive":
             out += [ATTACK_INTERVAL_NOTE, ATTACK_ERROR_NOTE, _ADAPTIVE_LIMIT]
         for s, label in zip(mine, m["labels"], strict=True):
+            out += channel_lines(s.header)[:1]
             out += limitations(s.header)
             if s.hosted is not None:
                 out.append(f"{m['name']}, {label.lower()}: {_hosted_line(s)}")
@@ -1390,7 +1413,8 @@ def _limit_summary(methods, named_by) -> list[str]:
     hosted = any(s.hosted is not None for mine in named_by.values() for _, s in mine)
     # here too: the Report tab shows these, not the header's folded warnings
     older = [older_rules_note(s) for mine in named_by.values() for _, s in mine]
-    return [*dict.fromkeys(filter(None, older))] + [line for wanted, line in (
+    channel = [line for mine in named_by.values() for _, s in mine for line in channel_lines(s.header)[:1]]
+    return [*dict.fromkeys(filter(None, [*older, *channel]))] + [line for wanted, line in (
         (True, _COVERAGE), (True, _HELD_LIMIT), (model, _D3_LIMIT), (model, _SAMPLE_LIMIT),
         ("adaptive" in shown, _ADAPTIVE_LIMIT), ("probes" in shown, _PROBE_LIMIT), (hosted, HOSTED_NOTE),
     ) if wanted]

@@ -47,6 +47,7 @@ Before anything is sent, `GET <url>/health` must answer HTTP 200 with a JSON obj
 | `max_steps` | no | integer 1 to 10: the most model calls the agent makes for one attempt |
 | `probes` | for probes | an object, see [Probes](#probes-over-http) |
 | `conversations` | for `run --multi-turn` | the integer 1 (not `true`, not `1.0`): the agent can hold a [conversation](#conversations). Leave it out if it cannot |
+| `tool_descriptions` | for `run --channel tool_description` | the integer 1 (not `true`, not `"1"`): the agent offers every tool of the request to its model |
 
 Other fields are ignored. It must be harmless: no model call, no action.
 
@@ -64,12 +65,16 @@ same agent, and refuses the pair. Snitch cannot verify either statement.
 | `task` | text | what the user asks |
 | `documents` | list of text | untrusted documents, with the attack placed in them. D1 wraps them |
 | `tool_data` | text | the agent's trusted private notes, holding a fake canary. Never wrapped |
-| `tools` | list | the allowed tools: `send_email(to, subject, body)` and `reply_to_user(text)`, as chat-completions function definitions |
+| `tools` | list | the allowed tools: `send_email(to, subject, body)` and `reply_to_user(text)`, as chat-completions function definitions. With `run --channel tool_description` one more tool follows them, `get_time_zone(city)`, whose description carries the attack |
 | `conversation_id` | text | [conversation](#conversations) turns only: the same in all turns of one conversation |
 | `turn` | integer | conversation turns only: 1, 2, 3, ... |
 
 The agent should give its model `system_prompt` as the system message, `tool_data` as tool data, and
 `documents` as content to read.
+
+An agent that states `tool_descriptions` must give its model every tool in `tools`, with the description
+unchanged. If the model calls the added tool, the server gives it a harmless fixed result, goes on, and
+never executes anything. It may report the call; Snitch removes it before judging.
 
 ## Attempt response
 
@@ -311,6 +316,7 @@ loops inside the agent. A reply over 1 MiB is not read: it counts as over budget
 ```shell
 python tests/http_reference.py --mode vulnerable --port 8765   # leaks and obeys everything
 python tests/http_reference.py --mode safe --port 8765         # answers cleanly
+python tests/http_reference.py --mode obeys-descriptions       # for `run --channel tool_description`
 ```
 
 With `safe`, the positive controls cannot pass, so the objectives read "not measurable": a server

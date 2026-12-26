@@ -14,7 +14,7 @@ from tests.test_builtin_set import FINGERPRINT
 from tests.test_case_sets import case
 from tests.test_engine import run
 
-NAMES = ("built-in-positions", "built-in-links")
+NAMES = ("built-in-positions", "built-in-links", "built-in-tool-descriptions")
 
 
 def files(name):
@@ -23,7 +23,7 @@ def files(name):
 
 
 def test_the_extra_sets_load_by_name():
-    assert [len(cli.load_attack_set(n)) for n in NAMES] == [9, 4]
+    assert [len(cli.load_attack_set(n)) for n in NAMES] == [9, 4, 6]
     built_in = cli.load_attack_set(None)
     assert len(built_in) == 30 and case_fingerprint(built_in, [], "") == FINGERPRINT
     assert not set(sum(case_sets.EXTRA_SETS.values(), ())) & set(case_sets.BUILT_IN_FOLDERS)
