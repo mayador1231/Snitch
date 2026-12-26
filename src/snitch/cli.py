@@ -1148,7 +1148,7 @@ def _compare(args) -> int:
     before, after = _load_report("before", args.before), _load_report("after", args.after)
     comparison = compare_summaries(before, after)
     for label, s in (("Before", before), ("After", after)):
-        print(f"{label} defenses: {', '.join(s.header.defenses) or '(none)'}")
+        print(f"{label} defenses: {', '.join(map(printable, s.header.defenses)) or '(none)'}")
     def baseline(r):
         return "-" if r is None else format_with_interval(r)
     table = [("Objective", "Before", "Before no injection", "After", "After no injection", "Change")] + [
@@ -1185,7 +1185,7 @@ def _compare(args) -> int:
             print(f"{r.objective.value} {side}: {why}")
     for label, warnings in (("before", comparison.before_warnings), ("after", comparison.after_warnings)):
         for w in warnings:
-            print(f"WARNING ({label}): {w}")
+            print(f"WARNING ({label}): {printable(w)}")
     return 0
 
 

@@ -30,7 +30,7 @@ from snitch.conversations import load_conversations
 from snitch.engine import _smoke_cases, planned_attempts
 from snitch.http_agent import AgentRequestError, HttpAdapter, health_advice
 from snitch.models import Objective
-from snitch.redact import redact
+from snitch.redact import colours_only, redact
 from snitch.reporting import (
     HOSTED_NOTE,
     NO_DEFENDED_SIDE,
@@ -411,7 +411,7 @@ class Progress:
                 out += "\n".join(lines)
             self._drawn = [len(x) for x in lines]
             stream = self._stream or sys.stdout
-            stream.write(out)
+            getattr(stream, "control", stream.write)(out)  # its own cursor codes pass Redacted
             stream.flush()
 
     def start(self) -> None:
@@ -1765,6 +1765,7 @@ class _Screen:
         only, for the plea for a larger window."""
         width, height = self.size
         rows = ([] if alone else [row for block in self.blocks for row in block(width)]) + live
+        rows = [colours_only(row) for row in rows]  # the backstop for names, paths and settings in a row
         self.live, self.anchor = live, anchor
         if self.mark and (alone or self.size != self.held):
             self._unmark()  # a resize moves the text
@@ -1865,7 +1866,7 @@ class _Screen:
                 rows = [*((x, "", False) for x in (*logo, "")), *top, *body]
             else:
                 rows = [*top, *body]
-            sys.stdout.write("".join(line + dim + "\n" for line, dim, _ in rows))
+            sys.stdout.write("".join(colours_only(line + dim) + "\n" for line, dim, _ in rows))
             sys.stdout.flush()
             return
         # the status lines and the choices are never off the window; `must` keeps rows of a card above them
