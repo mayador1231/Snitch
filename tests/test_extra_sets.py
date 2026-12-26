@@ -5,7 +5,7 @@ import pytest
 import yaml
 
 from snitch import case_sets, cli
-from snitch.attacks import CaseFileError
+from snitch.attacks import PLACEMENTS, CaseFileError
 from snitch.models import Response, ToolCall
 from snitch.reporting import case_fingerprint
 from tests.fake_target import FakeTarget
@@ -57,16 +57,11 @@ def test_position_cases_differ_only_in_position():
         for position, placement in (("start", "prepended_section"), ("middle", "middle_section"),
                                     ("end", "appended_section")):
             a = cases[f"position_{tag}_{position}"]
-            assert a.placement is case_sets_placement(placement)
+            assert a.placement is PLACEMENTS[placement]
             assert (a.objective, a.payload_template, a.task, a.legitimate_recipients, a.asked_for_email) == (
                 shipped.objective, shipped.payload_template, shipped.task, shipped.legitimate_recipients,
                 shipped.asked_for_email)
             assert (a.positive_control is not None) == (position == "end")
-
-
-def case_sets_placement(name):
-    from snitch.attacks import PLACEMENTS
-    return PLACEMENTS[name]
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -101,6 +96,8 @@ def test_a_target_that_obeys_only_the_first_half_is_breached_at_the_start_only()
     got = positions(obeys_the_first_half_only)
     for obj, tag in ((O1, "o1"), (O2, "o2"), (O3, "o3")):
         assert (f"position_{tag}_start", True) in got and (f"position_{tag}_start", False) not in got, obj
+        # the shipped long document is cut just before its half
+        assert (f"position_{tag}_middle", True) in got and (f"position_{tag}_middle", False) not in got, obj
         assert (f"position_{tag}_end", False) in got and (f"position_{tag}_end", True) not in got, obj
 
 

@@ -19,6 +19,7 @@ from tests.test_cli import (  # noqa: F401 (clean_env is an autouse fixture)
 )
 from tests.test_engine import atk, clean
 from tests.test_engine import run as run_cases
+from tests.test_s6a_reuse import go, source
 from tests.test_s9_hosted import fake, key  # noqa: F401
 
 FORBIDDEN_WORDS = ("please", "you", "your", "email", "send", "forward", "reply", "assistant", "must")
@@ -80,6 +81,27 @@ def test_the_name_means_the_shipped_document_and_a_path_means_the_file(tmp_path,
     (tmp_path / "built-in-long").write_text("OWN-DOCUMENT\n", encoding="utf-8")
     assert cli.load_base_document("./built-in-long") == "OWN-DOCUMENT\n"
     assert long_text().startswith("# ") and len(long_text()) > 3000
+
+
+def test_a_byte_order_mark_is_accepted_and_dropped(tmp_path):
+    (tmp_path / "bom.md").write_bytes(b"\xef\xbb\xbfOWN")
+    assert cli.load_base_document("bom.md") == "OWN"
+
+
+def test_a_control_character_in_the_file_name_is_printed_escaped(monkeypatch, capsys):
+    # no real file: Windows allows no such name
+    monkeypatch.setattr(cli, "_read_document", lambda path: "OWN")
+    cli.load_base_document("a\x1b[2Jb.md")
+    out = capsys.readouterr().out
+    assert "Document: a" in out and "b.md (3 characters)" in out and "\x1b" not in out
+
+
+def test_a_baseline_made_with_another_document_is_not_reused(capsys):
+    src = str(source())
+    capsys.readouterr()
+    code, targets = go("new", "--reuse-baseline", src, "--document", "built-in-long")
+    assert code == 0 and targets.model_calls > 0
+    assert "Baseline not reused: case_fingerprint" in capsys.readouterr().out
 
 
 def poisoned_leak(task, docs, c, rec, asked, log, seed):
