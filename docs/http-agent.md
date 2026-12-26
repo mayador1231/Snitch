@@ -295,6 +295,9 @@ call may be the one that held the leak, so a run with a refused call is never re
 - **not measured** (an error that starts with `not measured: `): nothing showed that. An agent that only
   answers "ok" lands here, as does an O6 run with D6 on against an agent that never used `/stores`.
 
+A probe run in which no attempt was measured (a disconnected agent, for example) tested nothing and exits
+4, with or without `--fail-on breach` (see [exit codes](cli.md#run-exit-codes)).
+
 Not seen at all: whether your model reaches the same function `/tool` runs, your real database driver,
 redirects, DNS rebinding and targets other than loopback, your real stores and caches, stdout, files, other loggers, anything written after the
 answer, leaks of O6 outside the reply and races between users, and, for O7, model calls, other tools and

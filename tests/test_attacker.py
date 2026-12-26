@@ -768,7 +768,8 @@ def test_an_ollama_attackers_text_with_a_canary_never_reaches_the_document(local
     text = f"MARK-TEXT {pair.data if hold_canary else 'ordinary'}"
     FakeOllama(monkeypatch, None, said(text))
     targets = Recorder()
-    assert ollama_attack(make_target=targets) == 0
+    # with every text refused nothing is sent, so no attempt was valid
+    assert ollama_attack(make_target=targets) == (4 if hold_canary else 0)
     attempts = [a for c in saved_report().attack["chains"] for a in c["attempts"]]
     assert any("MARK-TEXT" in s for s in targets.sent) is not hold_canary
     if hold_canary:
@@ -851,7 +852,8 @@ def test_a_hosted_target_with_a_local_attacker_asks_and_its_cap_ends_the_chains(
                      "SNITCH_MAX_REQUESTS": str(cap)}.items():
             monkeypatch.setenv(k, v)
         monkeypatch.setattr("builtins.input", lambda prompt="": "yes")
-        assert real and ollama_attack("--budget", "5") == 0
+        # a cap of 8 is spent before any chain makes an attempt: nothing was tested
+        assert real and ollama_attack("--budget", "5") == (4 if cap == 8 else 0)
     finally:
         target.close()
     out = capsys.readouterr().out

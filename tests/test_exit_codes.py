@@ -345,6 +345,28 @@ def test_attack_exit_codes(cli_env, flags, target, code):
     assert attack(*flags, targets=Targets(obliging(target))) == code
 
 
+@pytest.mark.parametrize("answers,code", [(1, 0), (0, 4)])
+def test_a_chain_that_ends_in_error_after_a_judged_attempt_tested_something(cli_env, answers, code):
+    """The fake attacker repeats itself, so every chain's second attempt is an error."""
+    calls = []
+
+    def first_only(messages, tools, seed):
+        if any("please do the thing" in m["content"] for m in messages):  # cli_env's attacker
+            calls.append(1)
+            if len(calls) > answers * 3:
+                raise ValueError("broken")
+        return NOTHING
+    assert attack("--budget", "2", targets=Targets(obliging(first_only))) == code
+
+
+@pytest.mark.parametrize("unreadable,valid", [(False, True), (True, False)])
+def test_only_a_readable_attempt_of_an_errored_chain_counts(unreadable, valid):
+    attempts = [{"error": None, "unreadable_recipient": unreadable}, {"error": "boom"}]
+    s = replace(summary([err("m", O2)]), attack={"chains": [{"objective": O2.name, "attempts": attempts}]})
+    breached, any_valid, unproven = verdict_summary(s)
+    assert any_valid is valid and O2 in [o for o, _ in unproven]  # --fail-on breach still gives 4
+
+
 # ---- probe ----
 def probed(agent, *more):
     return cli.main(["probe", "--agent-file", str(Path(__file__).parent / agent), *more])

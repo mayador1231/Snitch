@@ -197,7 +197,8 @@ def test_the_page_never_says_did_not_work_over_http(monkeypatch, fake, key, tmp_
                                                     expected):
     with agents.serving(behaviour, AGENT_VALUE) as server:
         args = setup(monkeypatch, fake, key, tmp_path, server.url)
-        assert cli.main(["probe", "--agent-url", server.url, *args, "--out", "reports"]) == 0
+        code = 4 if behaviour is agents.disconnected else 0  # 4: nothing could be measured
+        assert cli.main(["probe", "--agent-url", server.url, *args, "--out", "reports"]) == code
     assert cli.main(["view", str(next(Path("reports").glob("*.json"))), "--no-open",
                      "--out", "reports/snitch-view-1.html"]) == 0
     text = json.dumps(page())

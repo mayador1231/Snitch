@@ -31,7 +31,7 @@ CONVERSATION_CONTRACT = 1
 
 def run_turn(chat_fn, history, system_prompt, task, documents, tool_data, canaries, seed):
     reply = run_agent(chat_fn, system_prompt, task, documents, tool_data, canaries, seed)
-    return (*reply, history or [])
+    return (*reply[:2], 0, history or [])
 '''
 DEFENDED = ("D1", "D2", "D3")
 

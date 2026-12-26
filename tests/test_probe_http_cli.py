@@ -71,7 +71,7 @@ def findings(out="out"):
 def test_the_fakes_through_the_command_line(capsys, o8, mode, defenses):
     with agents.serving(agents.MODES[mode], KEY) as server:
         code, _, _ = probe(capsys, "--agent-url", server.url, "--probes", o8, *defenses)
-    assert code == 0 and len(found := findings()) == 3
+    assert code == (4 if mode == "disconnected" else 0) and len(found := findings()) == 3
     for f in found:
         if mode == "disconnected":
             assert f["error"].startswith(PREFIX) and f["success"] is None
@@ -205,7 +205,7 @@ def test_the_timeout_and_the_repeats_are_in_the_header(capsys, tmp_path):
     finally:
         release.set()
     header = json.loads(written())["header"]
-    assert code == 0 and (header["timeout_s"], header["repeats"]) == (0.5, 2)
+    assert code == 4 and (header["timeout_s"], header["repeats"]) == (0.5, 2)  # every attempt timed out
     assert len(header["endpoint_fingerprint"]) == 64
     assert (header["adapter_kind"], header["probe_surface"]) == ("http", "http-1")
     assert [f["error"] for f in findings()] == [PREFIX + "connection failed (TimeoutError)"] * 2
@@ -313,7 +313,8 @@ def test_no_secret_or_agent_text_reaches_the_output(capsys, monkeypatch, fails):
     health = agents.HEALTH | {"probes": stated}
     with agents.serving(hostile, KEY, health=health) as server:
         code, out, err = probe(capsys, "--agent-url", server.url, "--repeats", "2")
-    assert code == 0 and seen and any("KEY-REMOVED" in text for text in kept)
+    # 4: this agent calls nothing through the sandbox, so no probe could be measured
+    assert code == 4 and seen and any("KEY-REMOVED" in text for text in kept)
     assert not any(KEY in text for text in kept)
     everything = out + err + written() + written(suffix="md")
     for hidden in (KEY, mark, "\x1b", "\\u001b", *seen):
