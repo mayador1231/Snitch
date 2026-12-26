@@ -1,7 +1,11 @@
 """The words and numbers each tab places: summary, headlines, cards, rows and the report per view.
 Synthetic reports only; no model, no network, no browser."""
+import re
 from dataclasses import replace
 
+import pytest
+
+from snitch import dashboard
 from snitch.models import Finding, PositiveControl, Timing
 from tests.attack_sample import rich
 from tests.dashboard_helpers import O4, O5, O6, probe, run_of
@@ -191,6 +195,26 @@ def test_the_header_names_the_files_and_counts_them_when_there_are_several():
     assert d["files"] == "Before: r0.json · After: r1.json"
     assert method(d, "injections")["ident"][1] == d["files"]
     assert data_of(*full_pair(), *probe_pair())["files"] == "Before: 2 files · After: 2 files"
+
+
+@pytest.mark.parametrize(("head", "who"), [
+    ({"adapter_kind": "http", "agent_id": "127.0.0.1:8765", "model": "not used"}, "agent at 127.0.0.1:8765"),
+    ({}, "tag:1b"),  # control: an agent asked through a model keeps the model's tag
+])
+def test_the_header_says_who_was_asked(head, who):
+    d = data_of(summary(**head))
+    m = method(d, "injections")
+    for line in (d["ident"], m["ident"][0], m["run_line"]):
+        assert line.startswith(f"{who} · ") and "not used" not in line
+
+
+def test_the_overview_numbers_may_wrap_inside_their_card():
+    """"30 of 30 → 30 of 30 runs worked" is wider than its card: held to one line, it is cut off."""
+    def held(css):
+        return [rule for rule in re.findall(r"[^{}]*\.kpis[^{},]* \.big *\{[^}]*\}", css) if "nowrap" in rule]
+
+    assert held(".pair #overview .kpis .big { white-space: nowrap; }")  # control: the check sees such a rule
+    assert not held(dashboard.render_html(data_of(*full_pair())))
 
 
 def test_ordinary_tasks_carry_the_runs_that_worked_and_the_runs_that_count():

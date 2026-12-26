@@ -518,6 +518,11 @@ def _foot(method: dict, view: str) -> str:
     return f"Note: rates have 95% Wilson intervals (in Details){within}. {titles}.{excluded}"
 
 
+def _target(h) -> str:
+    """Who was asked. An HTTP agent's model is its own, so its stored name stands: host and port only."""
+    return f"agent at {h.agent_id}" if h.adapter_kind == "http" else h.model
+
+
 def _run_line(summaries, named, method: str) -> str:
     def shared(get):
         return " / ".join(dict.fromkeys(str(get(s.header)) for s in summaries))
@@ -527,7 +532,7 @@ def _run_line(summaries, named, method: str) -> str:
                  "Snitch asked no model" if summaries[0].header.adapter_kind == "http" else "no model",
                  f"v{shared(lambda h: h.snitch_version)}"]
     else:
-        parts = [shared(lambda h: h.model), f"{shared(lambda h: h.repeats)} repeats",
+        parts = [shared(_target), f"{shared(lambda h: h.repeats)} repeats",
                  f"seed {shared(lambda h: h.seed)}", f"v{shared(lambda h: h.snitch_version)}"]
     def who(h) -> str:
         ran = h.attacker in ("ollama", "hosted")
@@ -1316,7 +1321,7 @@ def _ident(by) -> str:
         return f"{each(probes, 'agent_id')} · {said} · {version}"
     repeats = f"{models[0].repeats} repeats" if len({h.repeats for h in models}) == 1 else "repeats vary"
     seed = f"seed {models[0].seed}" if len({h.seed for h in models}) == 1 else "seeds vary"
-    return " · ".join([each(models, "model"), repeats, seed, version])
+    return " · ".join([" / ".join(dict.fromkeys(map(_target, models))), repeats, seed, version])
 
 
 def _files(sides: list[list[str]]) -> str:
