@@ -8,10 +8,11 @@ from tests.test_dashboard import data_of, obj
 from tests.test_narrative import baseline, summary
 
 
-@pytest.mark.parametrize("total,caveat", [(5, ", too few attempts"), (10, "")])
-def test_a_delta_under_ten_attempts_a_side_is_not_shown_as_a_change(total, caveat):
+@pytest.mark.parametrize("total,after,caveat", [(5, 5, ", too few attempts"), (10, 10, ""),
+                                               (10, 5, ", too few attempts")])
+def test_a_delta_under_ten_attempts_a_side_is_not_shown_as_a_change(total, after, caveat):
     d = data_of(summary(many("a", O1, total, total), defenses=()),
-                summary(many("a", O1, 0, total), defenses=("D3",)))
+                summary(many("a", O1, 0, after), defenses=("D3",)))
     assert obj(d, "injections", "O1")["views"]["compare"]["pts"] == "↓ -100 pts" + caveat
 
 
