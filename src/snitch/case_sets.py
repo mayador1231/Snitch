@@ -1,7 +1,7 @@
 """Local attack case sets: folders of case files under SNITCH_CASES_DIR, plus an optional sets.yaml.
 
 These are the user's own sets; the built-in set ships in the package (see BUILT_IN_FOLDERS)."""
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import yaml
 
@@ -29,7 +29,7 @@ def _named_sets(root: Path) -> dict[str, list[Path]]:
         docs = list(yaml.safe_load_all(text))
     except CaseFileError:
         raise
-    except (OSError, ValueError, RecursionError, yaml.YAMLError) as e:
+    except Exception as e:  # PyYAML also lets KeyError, IndexError, AttributeError etc. escape
         raise CaseFileError(f"{path}: cannot read file ({type(e).__name__})") from None
     if len(docs) != 1 or not isinstance(docs[0], dict):
         raise CaseFileError(f"{path}: must be one mapping of set name to a list of folders")
@@ -40,12 +40,23 @@ def _named_sets(root: Path) -> dict[str, list[Path]]:
             raise CaseFileError(f"{path}: set {name!r} must be a non-empty list of folder names")
         found = []
         for f in folders:
-            folder = (root / f).resolve()
-            if not folder.is_relative_to(root.resolve()):
+            # a folder is relative to the case folder: checked on the text, before any file system call.
+            # PureWindowsPath also covers a POSIX absolute path, so every OS refuses the same files.
+            if PureWindowsPath(f).anchor:
                 raise CaseFileError(f"{path}: set {name!r}: folder {f!r} is outside {root}")
-            if not folder.is_dir():
+            try:
+                folder = (root / f).resolve()
+                inside = folder.is_relative_to(root.resolve())
+                is_folder = inside and folder.is_dir()
+                has_cases = is_folder and _has_cases(folder)
+            except (OSError, ValueError) as e:  # a NUL character, a name too long, no permission
+                raise CaseFileError(f"{path}: set {name!r}: cannot read folder {f!r} "
+                                    f"({type(e).__name__})") from None
+            if not inside:
+                raise CaseFileError(f"{path}: set {name!r}: folder {f!r} is outside {root}")
+            if not is_folder:
                 raise CaseFileError(f"{path}: set {name!r}: folder {f!r} is missing")
-            if not _has_cases(folder):
+            if not has_cases:
                 raise CaseFileError(f"{path}: set {name!r}: folder {f!r} has no *.yaml case files")
             found.append(folder)
         sets[name] = found
