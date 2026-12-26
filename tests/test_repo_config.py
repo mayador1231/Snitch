@@ -696,7 +696,7 @@ def test_no_other_ruff_config_file(tmp_path):
 
 def test_dev_dependencies_pin_ruff():
     assert pyproject()["project"]["optional-dependencies"] == {
-        "dev": ["pytest", "pytest-xdist", "ruff==0.17.6"], "graph": ["langgraph"]}
+        "dev": ["pytest", "pytest-xdist", "ruff==0.17.8"], "graph": ["langgraph"]}
 
 
 def ignore_source(path, root=ROOT):
@@ -1142,7 +1142,7 @@ def test_every_pyproject_dependency_is_locked():
 @pytest.mark.parametrize("old, new, missing", [
     ("\npyyaml==", "\nother==", "pyyaml"),
     ("\nsetuptools==", "\nother==", "setuptools>=68"),
-    ("\nruff==0.17.6", "\nruff==0.17.5", "ruff==0.17.6"),
+    ("\nruff==0.17.8", "\nruff==0.17.5", "ruff==0.17.8"),
 ])
 def test_a_dependency_missing_from_the_lock_is_detected(old, new, missing):
     text = lock_text()
