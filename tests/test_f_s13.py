@@ -71,7 +71,7 @@ def test_a_d3_block_is_shown():
 
 
 def test_adaptive_rows_show_the_notes_and_follow_the_word_rule(tmp_path):
-    _, s = rich(tmp_path, repeats=1, unmeasurable=())
+    _, s = rich(tmp_path, defenses=("D2",), repeats=1, unmeasurable=())
 
     def chain_row(**verdict):
         found = [replace(f, verdict=Verdict(False, "ev", unreadable_recipient=verdict.get("unread", False)),
@@ -85,4 +85,4 @@ def test_adaptive_rows_show_the_notes_and_follow_the_word_rule(tmp_path):
 
     unread, blocked = chain_row(unread=True), chain_row(blocked="D2")
     assert unread["word"] == "NOT MEASURABLE" and unread["attempts"] == "5 / 5, 1 unreadable recipient"
-    assert blocked["word"] != "NOT MEASURABLE" and blocked["attempts"] == "5 / 5, 1 blocked by D2"
+    assert blocked["word"] == "HELD" and blocked["attempts"] == "5 / 5, 1 blocked by D2"
