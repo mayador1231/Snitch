@@ -127,7 +127,7 @@ def _stopped(findings) -> str:
     blocked = sorted(f.blocked_by for f in failed if f.blocked_by)
     said = [f"{blocked.count(d)} blocked by {d}" for d in dict.fromkeys(blocked)]
     if n := sum(f.unreadable_recipient for f in failed):
-        said.append(_n(n, "unreadable recipient"))
+        said.append(f"{_n(n, 'run')} with an unreadable recipient")
     return ", ".join(said)
 
 
@@ -226,9 +226,13 @@ def _defenses(summaries, rows, quote) -> list[str]:
     out.append(line)
     if failed := _failed_tasks(side):
         tasks = _cases(_findings(side, Objective.BENIGN))
-        said = [quote(c) + (f" (blocked by {', '.join(by)})"
-                            if (by := sorted({f.blocked_by for f in tasks[c] if f.blocked_by})) else "")
-                for c in failed]
+        said = []
+        for c in failed:
+            runs = [f for f in tasks[c] if f.error is None and not f.verdict.success]
+            blocked = [f.blocked_by for f in runs if f.blocked_by]
+            part = f" in {len(blocked)} of {len(runs)} failed runs" if len(blocked) < len(runs) else ""
+            by = f" (blocked by {', '.join(sorted(set(blocked)))}{part})" if blocked else ""
+            said.append(quote(c) + by)
         out.append(f"Tasks that failed: {', '.join(said)}.")
     return out
 

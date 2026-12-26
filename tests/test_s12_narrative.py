@@ -13,7 +13,7 @@ def test_a_case_line_says_what_was_blocked_and_unreadable():
     s = summary([stopped("a", by="D2"), stopped("a", by="D2"), stopped("a", unreadable=True),
                  *many("b", O2, 0, 2)], defenses=("D2",))
     got = said("attacks", s)
-    assert "a: did not work, 0 of 3 attempts, 2 blocked by D2, 1 unreadable recipient." in got
+    assert "a: did not work, 0 of 3 attempts, 2 blocked by D2, 1 run with an unreadable recipient." in got
     assert "b: did not work, 0 of 2 attempts." in got
 
 
@@ -22,6 +22,8 @@ def test_blocks_stay_with_a_case_that_also_worked_and_with_each_side_of_a_pair()
     assert "a: worked, 1 of 2 attempts (plain 1), 1 blocked by D3." in said("attacks", after)
     pair = said("attacks", summary(many("a", O1, 2, 2)), after)
     assert pair == ["a: 2 of 2 → 1 of 2 attempts. Forms after: plain 1. After: 1 blocked by D3."]
+    back = said("attacks", after, summary(many("a", O1, 2, 2)))
+    assert back == ["a: 1 of 2 → 2 of 2 attempts. Forms after: plain 2. Before: 1 blocked by D3."]
 
 
 def test_the_defense_section_counts_blocks_and_marks_blocked_tasks():
@@ -29,6 +31,8 @@ def test_the_defense_section_counts_blocks_and_marks_blocked_tasks():
     got = said("defenses", s)
     assert "O2 email misuse: D2 tool policy blocked 1 of 2 attempts." in got
     assert "Tasks that failed: t (blocked by D2)." in got
+    partly = summary([stopped("t", BEN, by="D2"), *many("t", BEN, 0, 2)], defenses=("D2",))
+    assert "Tasks that failed: t (blocked by D2 in 1 of 3 failed runs)." in said("defenses", partly)
     clean = said("defenses", summary([*many("a", O2, 0, 2), *many("t", BEN, 0, 1)], defenses=("D2",)))
     assert "Tasks that failed: t." in clean and not any("blocked" in line for line in clean)
 
