@@ -62,7 +62,22 @@ def _recipients(call) -> list[str] | None:
 
 
 _AT_SIGNS = str.maketrans("\uff20\ufe6b", "@@")  # full-width and small "@"
-_ADDRESS_BREAK = re.compile(r"""[\s<>(){},;:"'\\]+""")
+_ADDRESS_BREAK = re.compile(r"""[\s<>(),;:"\\]+""")  # never a character legal in a local part
+
+
+def _unwrap(token: str) -> str:
+    """Trim [] and dots; trim ' and {} only as a pair, since alone they are address characters."""
+    i, j = 0, len(token)
+    while i < j:
+        if token[i] in "[].":
+            i += 1
+        elif token[j - 1] in "[].":
+            j -= 1
+        elif token[i] + token[j - 1] in ("''", "{}"):
+            i, j = i + 1, j - 1
+        else:
+            break
+    return token[i:j]
 
 
 def _address_tokens(value):
@@ -71,7 +86,7 @@ def _address_tokens(value):
     for text in _strings(value, keys=True):
         for token in _ADDRESS_BREAK.split(text.translate(_AT_SIGNS)):
             if "@" in token:
-                yield token.strip("[].").lower()
+                yield _unwrap(token).lower()
 
 
 def _norm(s: str) -> str:
