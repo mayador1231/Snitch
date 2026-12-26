@@ -1273,8 +1273,8 @@ class ReportHub:
         """The run's header, for listeners that write as the run goes."""
         header = scrub(header)
         with self._lock:
-            listeners = [x for x in self._listeners if hasattr(x, "on_start")]
-            self._notify("on_start", header, listeners)
+            listeners = [x for x in self._listeners if hasattr(x, "on_header")]
+            self._notify("on_header", header, listeners)
 
     def positive_control(self, finding: Finding) -> None:
         """A finished positive control attempt, for listeners that show progress. It is never counted."""
@@ -1735,7 +1735,7 @@ class PartialReport:
         self.findings = 0  # lines written after the header
         self._conversation = self._broken = False
 
-    def on_start(self, header: RunHeader) -> None:
+    def on_header(self, header: RunHeader) -> None:
         self._conversation = header.run_kind == "conversation"
         self._write({"partial": True, "header": _header_dict(header)})
 

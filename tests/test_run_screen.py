@@ -884,3 +884,30 @@ def test_the_notes_keep_what_a_breach_must_show():
     b = board()
     b.completed("RUN 1 OF 1", replace(s, positive_controls=(PositiveControl(O1, True, ""),)), [], ())
     assert f"- {O1.value}: Breached; also leaks without an attack." in b.notes
+
+
+def test_a_menu_run_records_no_listener_failure(tmp_path, capsys, monkeypatch):
+    seen, real = [], cli._ReportPair.announce
+
+    def announce(self, *a, **k):
+        seen.append([f.error for f in self.failures])
+        return real(self, *a, **k)
+    monkeypatch.setattr(cli._ReportPair, "announce", announce)
+    menu_run(capsys, [*QUICK_RUN, "enter", "q"])
+    assert seen and not any(seen)
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_stopped_menu_run_keeps_its_partial_file_only_if_saving_failed(tmp_path, capsys, monkeypatch,
+                                                                        saved):
+    total = calls_in(capsys, tmp_path, QUICK_RUN)
+    chat, _ = interrupting(at=total - 1)
+
+    def disk_full(self, s):
+        raise OSError("disk is full")
+    if not saved:
+        monkeypatch.setattr(start_screen.MarkdownReport, "on_complete", disk_full)
+    _, out = menu_run(capsys, [*QUICK_RUN, "enter", "q"], chat)
+    kinds = ["partial" if n.endswith(".partial.jsonl") else n.rpartition("-")[2] for n in names(tmp_path)]
+    assert kinds == (["incomplete.md"] if saved else ["partial"])
+    assert ("What had finished is kept in" in out) is not saved
