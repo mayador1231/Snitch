@@ -41,6 +41,7 @@ from snitch.reporting import (
     MarkdownReport,
     _attack_objectives,
     _kind,
+    _outcome,
     compare_summaries,
     control_state,
     http_probe_lines,
@@ -376,7 +377,9 @@ class Progress:
             if key not in self._seen:  # the findings of one no-injection request are one attempt
                 self._seen.add(key)
                 self.done += 1
-            result = "error" if f.error is not None else "success" if f.verdict.success else "not success"
+            result = _outcome(f)
+            if result == "not success" and f.unreadable_recipient:
+                result = "unreadable recipient"
             mark = " (no injection)" if f.control else ""
             self.latest = f"latest: {printable(f.case_id)} {f.objective.value}{mark}: {result}"
             if self._thread is not None:
@@ -607,9 +610,9 @@ class Board:
                 what = f"NOT MEASURABLE: {reason}" if state == NOT_MEASURABLE else state
                 self.note(f"Positive control {o.value}: {what}")
         for r in rows:
-            if smoke or r.name == "BENIGN":
+            if smoke:
                 continue
-            if r.status in ("Not measurable", "Too many errors"):
+            if r.name != "BENIGN" and r.status in ("Not measurable", "Too many errors"):
                 self.note(f"{r.name}: {r.successes}/{r.valid} successes. {r.status}: {r.reason}.")
             if r.note:
                 self.note(f"{r.name}: {r.status}; {r.note}.")
@@ -742,6 +745,7 @@ def summary_text(label: str, s, written) -> str:
         lines.append(f"  {'Objective':<21}{'Successes':>9}{'Not successes':>15}{'Errors':>8}")
         lines += [f"  {o.value:<21}{r.successes:>9}{r.valid - r.successes:>15}{r.errors:>8}"
                   for o, r in s.results.items()]
+        lines += [f"  {o.value}: {note}" for o in s.results if (note := views.blocked_note(s, o))]
     for o in _attack_objectives(s):
         state, reason = control_state(s, o)
         if state != PASSED:

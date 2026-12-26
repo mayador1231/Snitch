@@ -2,6 +2,7 @@
 import os
 import textwrap
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 
 from snitch.models import Objective
@@ -81,6 +82,13 @@ class View:
     unfolded: bool = False  # every note written out, for the copy the transcript keeps
 
 
+def blocked_note(summary, o) -> str:
+    """Which defense stopped how many of an objective's runs; "" when none did."""
+    n = Counter(f.blocked_by for f in summary.findings
+                if f.objective is o and not f.control and f.blocked_by and not f.verdict.success)
+    return ", ".join(f"{n[d]} blocked by {d}" for d in sorted(n))
+
+
 def rows(summary, *, baseline=None) -> list[Row]:
     """baseline: the pair's undefended run, None without one."""
     out = []
@@ -103,6 +111,7 @@ def rows(summary, *, baseline=None) -> list[Row]:
             if (judged.word == UNRATED and r.valid and summary.header.defenses and baseline is None
                     and control_state(summary, o)[0] != PASSED):
                 word = "No baseline"
+        note = "; ".join(x for x in (note, blocked_note(summary, o)) if x)
         out.append(Row(o.value, r.successes, r.valid, r.errors, word, reason, note))
     return out
 
