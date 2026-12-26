@@ -175,7 +175,7 @@ def rewritten(path, doc):
 
 def test_format_9_round_trips(tmp_path):
     path, doc = saved(tmp_path)
-    assert doc["format_version"] == 22
+    assert doc["format_version"] == 23
     assert load_summary(path) == build_summary([ok("a")], header())
     MarkdownReport(tmp_path / "r.md").on_complete(load_summary(path))
 
@@ -248,7 +248,7 @@ def test_compare_refuses_each_field_alone(name):
 
 def test_an_older_report_does_not_compare_with_a_format_8_one(tmp_path):
     old = load_summary(older(tmp_path, 7))
-    with pytest.raises(IncomparableRunsError, match="report formats differ: before 7, after 22"):
+    with pytest.raises(IncomparableRunsError, match="report formats differ: before 7, after 23"):
         compare_summaries(old, summary())
     with pytest.raises(IncomparableRunsError, match="agent_fingerprint: before='unknown'"):
         compare_summaries(old, replace(summary(), format_version=7))  # past the format check

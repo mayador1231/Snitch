@@ -245,7 +245,7 @@ def test_harmless_values_stay_exact_and_readable(tmp_path):
     t = render(tmp_path, build_summary([err("example_o1", O1, reason)], h))
     for row in ("| model | `llama3.2:3b` |", "| model_version | `a80c4f17acd5` |",
                 "| attack_ids | `example_o1`, `x_2` |", "| defenses | `D1`, `D2` |",
-                "| seed | 7 |", "| temperature | 0.0 |", "| repeats | 5 |",
+                "| seed | 7 |", "| temperature | 0.7 |", "| repeats | 5 |",
                 "| error_warn_threshold | 0.2 |", "| num_ctx | 4096 |", "| timeout_s | 1.0 |",
                 "| max_workers | 1 |", "| max_retries | 0 |", "| probe_ids | (none) |",
                 "| probe_surface | `not used` |",

@@ -14,7 +14,7 @@ from snitch.hosted import HostedClient, HostedRequestError, RequestCapError
 from snitch.models import CanaryPair
 from snitch.reporting import ARMS_NOTE, ReportFormatError, load_summary, same_command
 from snitch.targets import AdapterTarget, AnswerStore, PythonImportAdapter
-from tests.rep_helpers import four_forms
+from tests.rep_helpers import older_format
 from tests.test_s9_hosted import (  # noqa: F401
     answer,
     call,
@@ -229,7 +229,7 @@ def test_damaged_arms_are_refused(monkeypatch, fake, key, tmp_path):
     assert run(fake, "o", "--arms", "none", "D2")[0] == 0
     js = files(tmp_path, "o")["D2"]
     doc = json.loads(js.read_text(encoding="utf-8"))
-    assert doc["format_version"] == 22 and load_summary(js).hosted["arms"]
+    assert doc["format_version"] == 23 and load_summary(js).hosted["arms"]
 
     def load(change):
         d = json.loads(json.dumps(doc))
@@ -238,8 +238,7 @@ def test_damaged_arms_are_refused(monkeypatch, fake, key, tmp_path):
         return load_summary(js)
 
     def old(d):
-        d["format_version"] = 17
-        four_forms(d)
+        older_format(d, 17)
         del d["hosted"]["arms"]
     assert "arms" not in load(old).hosted
 
@@ -252,7 +251,7 @@ def test_damaged_arms_are_refused(monkeypatch, fake, key, tmp_path):
                    lambda d: arms(d).update(reused=True), lambda d: arms(d).update(extra=1),
                    lambda d: arms(d).update(run=5),
                    lambda d: (d["header"].update(request_mode="separate"), d["hosted"].pop("answers_shared")),
-                   lambda d: four_forms(d).update(format_version=17)):
+                   lambda d: older_format(d, 17)):
         with pytest.raises(ReportFormatError):
             load(damage)
 

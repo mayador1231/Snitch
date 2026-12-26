@@ -13,10 +13,12 @@ from snitch.reporting import (
     build_summary,
     format_with_interval,
     load_summary,
+    older_rules_note,
 )
 from tests.rep_helpers import BEN, O1, O2, err, four_forms, header, ok, verdict
 
 NOISE, EXCLUDES = "not distinguishable from noise", "interval excludes zero"
+FEW = "too few attempts to call it a change (under 10 a side)"
 NOTE = ("Note: rates show 95% Wilson intervals; Change shows a 95% Newcombe hybrid score interval of "
         "after minus before. Both assume independent runs, but repeats of one case use the same case and "
         "the same wording, so they are not independent: the intervals are optimistic (too narrow), and "
@@ -89,6 +91,17 @@ def test_change_reference_values(tmp_path, capsys, before, after, change):
     assert row[1].startswith(f"{before[0]}/{before[1]} [") and row[3].startswith(f"{after[0]}/{after[1]} [")
 
 
+@pytest.mark.parametrize("before,after,mark", [
+    ((10, 10), (0, 10), EXCLUDES),  # the smallest sides that may be called a change
+    ((9, 9), (0, 10), FEW),
+    ((10, 10), (0, 9), FEW),
+    ((9, 9, 3), (0, 10), FEW),  # errors are not attempts, before as after
+    ((5, 9), (4, 9), NOISE),  # noise stays noise under the minimum
+])
+def test_a_side_under_ten_valid_attempts_is_too_few_to_call(tmp_path, capsys, before, after, mark):
+    assert cells(compare(tmp_path, capsys, runs(*before), runs(*after, errors=3)))[5].endswith(mark)
+
+
 def test_the_mark_is_decided_on_the_printed_bounds(tmp_path, capsys):
     # raw lower +0.025: above zero, but printed +0.0
     change = cells(compare(tmp_path, capsys, runs(1, 4), runs(15, 20)))[5]
@@ -143,7 +156,8 @@ def test_compare_ends_a_stored_no_better_warning_without_naming_a_defense(tmp_pa
     before = path.read_bytes()
     assert cli.main(["compare", str(path), str(path)]) == 0
     assert [x for x in capsys.readouterr().out.splitlines() if x.startswith("WARNING")] == [
-        f"WARNING ({side}): {w}" for side in ("before", "after") for w in (head + ENDING, other)]
+        f"WARNING: {older_rules_note(load_summary(path))}",
+        *(f"WARNING ({side}): {w}" for side in ("before", "after") for w in (head + ENDING, other))]
     assert path.read_bytes() == before
     assert load_summary(path).warnings == (head + stored, other)
 
