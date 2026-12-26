@@ -301,8 +301,7 @@ def test_ctrl_c_while_the_arms_start_stops_the_ones_running(monkeypatch, fake, k
             real(self)
     monkeypatch.setattr(cli, "run_engine", engine)
     monkeypatch.setattr(cli.threading, "Thread", Thread)
-    with pytest.raises(KeyboardInterrupt):
-        cli.main(["run", "--arms", "none", "D1", "D2", "--out", "o"], sleep=lambda s: None)
+    assert cli.main(["run", "--arms", "none", "D1", "D2", "--out", "o"], sleep=lambda s: None) == 130
     for t in started:
         t.join(6)
     assert stopped == [True] * fail_at

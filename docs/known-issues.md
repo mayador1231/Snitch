@@ -28,7 +28,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 - The Ollama version is read once, at preflight; an update during a run is not noticed (the adapter still stops if the render-only option disappears). Acceptable: a run is short.
 - The probe waits up to `SNITCH_TIMEOUT_S` and is not retried. In the live smoke test (Ollama 0.40.19, no model loaded at its start) the first render request took 16.1 s and later ones about 2.1 s; it was not established that the difference is all model loading. Acceptable: it fails loudly before any attack and can be run again.
 - A model digest from `/api/tags` holding a lone surrogate passes preflight (the digest is only checked for being non-blank text), so the run completes and then the JSON report write fails (exit 1, only the Markdown report is left; checked offline). This predates Task 10. Acceptable: real digests are hex, so it takes a broken or hostile server, and the failure is reported. Not fixed.
-- Ctrl+C is not handled by `snitch run` (the menu's run screen does handle it): it shows a traceback, and the engine waits for queued attempts before stopping. Acceptable: no report is falsified, and the run only takes longer to stop.
+- Ctrl+C in `run`, `attack`, `probe` or `scan` waits for the requests in flight, then saves what finished and exits 130. A second Ctrl+C does not wait: only the `.partial.jsonl` file is left. That file is not flushed to disk with fsync, so it survives a killed process, not a power cut. A finding is one attempt, one conversation or one adaptive chain, so a kill in the middle of a chain loses that chain.
 
 ## Start screen (`src/snitch/start_screen.py`, spec Tasks 25 and 28)
 

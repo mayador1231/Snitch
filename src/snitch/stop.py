@@ -12,6 +12,7 @@ class RunStopped(BaseException):
         super().__init__("the run was stopped")
         self.summary = summary
         self.path = None  # where the incomplete report goes; set by the command
+        self.partial = None  # the run's partial file, to remove once that report is saved or declined
 
 
 class ProviderRejecting(RunStopped):

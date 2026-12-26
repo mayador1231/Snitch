@@ -157,6 +157,9 @@ It times 8 attacker requests with thinking as the provider has it against the sa
 | 3 | The provider kept rejecting requests. |
 | 4 | Nothing was proven. Either no attack attempt was valid or every valid one had only an unreadable recipient (valid benign tasks do not count), or, only with `--fail-on breach`, an attack objective is `NOT MEASURABLE` or `TOO MANY ERRORS`; the objectives are named on stderr. An objective with nothing to defend (no attack succeeded without a defense, and nothing else is wrong) does not count. |
 | 5 | An attack succeeded (a `BREACHED` verdict). Only with `--fail-on breach`. It wins over 4. |
+| 130 | Stopped by Ctrl+C, also with `--fail-on breach`. |
+
+While `run`, `attack`, `probe` or `scan` works, each finished finding is also written to a `.partial.jsonl` file beside its reports, which is removed once a report holds the findings. After Ctrl+C what had finished goes to an `-incomplete.md` report. After a kill, a second Ctrl+C or a report that could not be written, the partial file stays. `compare` and `view` refuse both.
 
 ```shell
 snitch run --mode defended --fail-on breach --env-file .env

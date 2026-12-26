@@ -184,7 +184,9 @@ def test_report_write_failure(tmp_path, capsys, monkeypatch, cls, label, other):
     monkeypatch.setattr(cls, "on_complete", boom)
     assert snitch("run", "--mode", "vulnerable") == 1
     assert_short_failure(capsys, f"{label} report", "disk is full")
-    assert [p.suffix for p in (tmp_path / "reports").iterdir()] == [other]  # no empty leftover
+    # no empty leftover; without the JSON report the findings stay in the partial file
+    kept = [".jsonl"] if cls is JsonReport else []
+    assert sorted(p.suffix for p in (tmp_path / "reports").iterdir()) == sorted([other, *kept])
 
 
 def test_unusable_out_folder_fails_before_any_attack(tmp_path, capsys):

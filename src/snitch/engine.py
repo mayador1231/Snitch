@@ -315,6 +315,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
     canaries = canaries or CanaryPair.generate()
     all_paced = []  # every attempt's: an attack chain reports only one of its attempts
     hub = ReportHub(listeners)
+    hub.start(header)
     control = control or stop.Control()  # so that the engine can stop its own run
     rejections, tripped, tally_lock = {"target": 0, "attacker": 0}, threading.Event(), threading.Lock()
 
@@ -590,8 +591,14 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                     break
     except stop.RunStopped:  # during the positive controls
         stopped = True
-    except KeyboardInterrupt:  # parallel chains would each spend the rest of their budget first
+    except KeyboardInterrupt as e:  # parallel chains would each spend the rest of their budget first
         control.stop.set()  # and paced or paused workers must be released, or the exit waits for them
+        pool.shutdown(cancel_futures=True)  # what is in flight finishes and counts; Ctrl+C again: no wait
+        e.summary = hub.partial(header, positive, elapsed_ms(started),
+                                None if hosted_usage is None else hosted_usage(),
+                                adaptive.section() if adaptive else None,
+                                adaptive.attacker_ms if adaptive else None,
+                                sum(all_paced) + (adaptive.attacker_paced_ms if adaptive else 0))
         raise
     finally:
         forced = control is not None and control.force.is_set()

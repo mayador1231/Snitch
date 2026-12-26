@@ -216,12 +216,11 @@ def test_ctrl_c_stops_every_arm(monkeypatch, fake, key, tmp_path):
             time.sleep(0.2)
         return leaky(n, body)
     fake.reply = slow
-    with pytest.raises(KeyboardInterrupt):
-        cli.main(["run", "--arms", "none", "D1", "--out", "o"], sleep=lambda s: None)
+    assert cli.main(["run", "--arms", "none", "D1", "--out", "o"], sleep=lambda s: None) == 130
     sent = len(fake.seen)
     time.sleep(0.6)
     assert len(fake.seen) == sent < 20
-    assert not list((tmp_path / "o").glob("*"))
+    assert not list((tmp_path / "o").glob("*"))  # nothing had finished
 
 
 def test_damaged_arms_are_refused(monkeypatch, fake, key, tmp_path):
@@ -497,8 +496,7 @@ def test_ctrl_c_waits_for_every_arm(monkeypatch, fake, key, tmp_path, presses):
     fake.reply = slow
     start = time.monotonic()
     try:
-        with pytest.raises(KeyboardInterrupt):
-            cli.main(["run", "--arms", "none", "D1", "--out", "o"], sleep=lambda s: None)
+        assert cli.main(["run", "--arms", "none", "D1", "--out", "o"], sleep=lambda s: None) == 130
         assert len(ended) == 2
         assert presses == 1 or time.monotonic() - start < 4
     finally:

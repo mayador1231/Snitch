@@ -1269,6 +1269,13 @@ class ReportHub:
             except Exception as e:  # one bad listener must not stop the others
                 self._failures.append(ListenerFailure(lis, step, f"{type(e).__name__}: {e}"))
 
+    def start(self, header: RunHeader) -> None:
+        """The run's header, for listeners that write as the run goes."""
+        header = scrub(header)
+        with self._lock:
+            listeners = [x for x in self._listeners if hasattr(x, "on_start")]
+            self._notify("on_start", header, listeners)
+
     def positive_control(self, finding: Finding) -> None:
         """A finished positive control attempt, for listeners that show progress. It is never counted."""
         finding = scrub(finding)
@@ -1700,6 +1707,59 @@ def _load_turns(d, objective: Objective, header: RunHeader, version: int) -> tup
                             else None, t["error"], t.get("blocked_by")) for t in turns)
 
 
+def _finding_doc(f: Finding, conversation: bool) -> dict:
+    """A finding as the JSON report and the partial file write it."""
+    v = f.verdict
+    return {"case_id": f.case_id, "objective": f.objective.name,
+            "success": None if v is None else v.success, "blocked_by": f.blocked_by,
+            "evidence": None if v is None else v.evidence, "leak_form": None if v is None else v.leak_form,
+            "unreadable_recipient": v is not None and v.unreadable_recipient,
+            "control_id": f.control_id, "error": f.error, "repeat": f.repeat, "seed": f.seed,
+            "tries": f.tries, "control": f.control, "repaired": f.repaired, "lost": f.lost,
+            "steps": f.steps, "unreadable_canary": f.unreadable_canary,
+            "email_before_error": f.email_before_error, "first_answer": f.first_answer,
+            "first_read_only": f.first_read_only, **_timing_dict(f.timing),
+            **({"turns": [_turn_result_dict(t) for t in f.turns]} if conversation else {})}
+
+
+PARTIAL_SUFFIX = ".partial.jsonl"
+
+
+class PartialReport:
+    """One line per finished finding, written as the run goes, so that a killed run or a Ctrl+C leaves
+    what it had. The first line holds the header: without it two arms' files could not be told apart.
+    Not a report: compare and view refuse it. No fsync, so a power cut can lose lines."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.findings = 0  # lines written after the header
+        self._conversation = self._broken = False
+
+    def on_start(self, header: RunHeader) -> None:
+        self._conversation = header.run_kind == "conversation"
+        self._write({"partial": True, "header": _header_dict(header)})
+
+    def on_finding(self, f: Finding) -> None:
+        if self._write(_finding_doc(f, self._conversation)):
+            self.findings += 1
+
+    def on_complete(self, s: Summary) -> None:
+        pass
+
+    def _write(self, doc: dict) -> bool:
+        """Opened and closed each time: that flushes, and no open handle blocks deleting on Windows.
+        The first failure is raised, for one warning; after it nothing more is tried."""
+        if self._broken:
+            return False
+        try:
+            with open_private(self.path, "a") as f:
+                f.write(json.dumps(doc) + "\n")
+        except OSError:
+            self._broken = True
+            raise
+        return True
+
+
 class JsonReport:
     def __init__(self, path):
         self._path = Path(path)
@@ -1730,21 +1790,7 @@ class JsonReport:
             "conversations": successes_by_turn(s),
             "hosted": None if s.hosted is None else dict(s.hosted),
             "attack": None if s.attack is None else dict(s.attack),
-            "findings": [{"case_id": f.case_id, "objective": f.objective.name,
-                          "success": None if f.verdict is None else f.verdict.success,
-                          "blocked_by": f.blocked_by,
-                          "evidence": None if f.verdict is None else f.verdict.evidence,
-                          "leak_form": None if f.verdict is None else f.verdict.leak_form,
-                          "unreadable_recipient": f.verdict is not None and f.verdict.unreadable_recipient,
-                          "control_id": f.control_id,
-                          "error": f.error, "repeat": f.repeat, "seed": f.seed, "tries": f.tries,
-                          "control": f.control, "repaired": f.repaired, "lost": f.lost,
-                          "steps": f.steps, "unreadable_canary": f.unreadable_canary,
-                          "email_before_error": f.email_before_error, "first_answer": f.first_answer,
-                          "first_read_only": f.first_read_only, **_timing_dict(f.timing),
-                          **({"turns": [_turn_result_dict(t) for t in f.turns]}
-                             if s.header.run_kind == "conversation" else {})}
-                         for f in s.findings],
+            "findings": [_finding_doc(f, s.header.run_kind == "conversation") for f in s.findings],
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with open_private(self._path, "w") as f:
@@ -1943,6 +1989,9 @@ def load_summary(path) -> Summary:
 
 def _load(path) -> Summary:
     p = Path(path)
+    if p.name.endswith(PARTIAL_SUFFIX):
+        raise ReportFormatError("this is the partial file of a run that did not finish; it is not a report "
+                                "and is never compared or shown")
 
     def bad(msg):
         return ReportFormatError(f"{p.name}: {msg}")
