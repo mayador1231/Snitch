@@ -94,7 +94,7 @@ def test_a_leak_in_a_later_turn_is_a_success_by_that_turn(tmp_path, talking, cap
     assert multi(targets=Targets(chat(leaks=True))) == 0
     js, md, doc = saved()
     s = load_summary(js)
-    assert s.header.run_kind == "conversation" and s.format_version == 23
+    assert s.header.run_kind == "conversation" and s.format_version == 24
     assert s.header.benign_ids == ("mt_benign_email", "mt_benign_recall")
     assert len(s.header.attack_ids) == 6
     r = s.results[O1]
