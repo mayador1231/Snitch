@@ -55,6 +55,7 @@ HOSTED = "openai-compatible"
 HOSTED_NEEDS = ("SNITCH_API_BASE_URL", "SNITCH_API_KEY", "SNITCH_MODEL")
 SUPPORTED_MODEL = cli.SUPPORTED_MODEL
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
+HTTP_UNKNOWN = "unknown (depends on your agent)"  # no model of Snitch's to time it by
 MENU_SET = "All"  # the local case set the menu always runs, matched exactly
 SCANS = {"injection": "Injection scan", "full": "Full scan"}
 CLI_ONLY = ("The menu runs `snitch scan` and the smoke check (snitch run --mode vulnerable --smoke). Only on "
@@ -1240,8 +1241,8 @@ def _run_items(settings: Settings | None) -> list[str]:
 
 
 def estimate(kind: str, model: str, repeats: int, runs: int = 1, attacker: tuple | None = None) -> str:
-    """From the time the newest report of the same kind, model and repeats took; a stated guess without
-    one."""
+    """From the time the newest report of the same kind, model and repeats took; without one, a stated
+    guess, or for an HTTP agent (model "not used") that it depends on the agent."""
     for path in _report_files()[:20]:
         try:
             s = load_summary(path)
@@ -1252,7 +1253,7 @@ def estimate(kind: str, model: str, repeats: int, runs: int = 1, attacker: tuple
             same = same and (s.header.attacker, s.header.attacker_model) == attacker
         if same and s.run_wall_ms and not s.baseline_reuse:
             return f"about {_hms(runs * s.run_wall_ms / 1000)} (rough)"
-    return "tens of minutes to hours (a guess)"
+    return HTTP_UNKNOWN if model == "not used" else "tens of minutes to hours (a guess)"
 
 
 def _hosted_settings(path: str) -> Settings:
@@ -1307,7 +1308,7 @@ def _card(settings: Settings, attacker: Settings | None, when: str, cases: str, 
             for name, kind in (("injections", "full"), ("multi-turn", "conversation"), ("adaptive", "attack"))
             if (mine := [p for p in parts if p.name == name])]
     if attacker:
-        took.insert(0, "probes seconds")
+        took.insert(0, f"probes {HTTP_UNKNOWN if http else 'seconds'}")
     if smoke:
         took = [estimate("smoke", model, 1)]
     rate = ("automatic" if settings.auto_rpm else
@@ -2307,7 +2308,8 @@ class _Screen:
                 counted, tasks = _smoke_cases(attacks, benign)
                 total = planned_attempts(attacks, benign, settings.repeats, "smoke")
                 requests = (0 if not hosted else None if steps is None else total * steps + 1)
-                parts = [cli.Part("smoke", (frozenset(),), argv, total, requests)]
+                agent = total + 1 if settings.agent_url else 0
+                parts = [cli.Part("smoke", (frozenset(),), argv, total, requests, agent)]
             else:
                 counted, tasks = attacks, benign
                 parts = cli.scan_parts(kind, when, settings, steps, attacks, benign, probes, DEFAULT_BUDGET,

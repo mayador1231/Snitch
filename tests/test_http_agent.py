@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from snitch import cli, hosted
+from snitch import cli, hosted, start_screen
 from snitch.config import ConfigError, Settings, parse_agent_url
 from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import Objective
@@ -491,3 +491,20 @@ def test_an_untrusted_certificate_is_refused_and_a_trusted_one_is_accepted(tmp_p
         hosted._tls.cache_clear()
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("answers", [("2", "2", "q"), ("1", "1", "1", "3", "q")], ids=["smoke", "injection"])
+def test_the_card_of_an_http_agent_guesses_no_duration_and_names_no_model(tmp_path, capsys, answers):
+    with ref.serving(ref.safe) as server:
+        dotenv(tmp_path, SNITCH_AGENT_URL=server.url, SNITCH_REPEATS="1")
+        r = drive(capsys, *answers, targets=HTargets())
+    assert "Start this run?" in r.out and not attempts(server)
+    assert "unknown (depends on your agent)" in r.out and "tens of minutes" not in r.out
+    assert "local model" not in r.out and "requests to your agent; no hosted request by Snitch" in r.out
+
+
+def test_the_probe_duration_of_an_http_agent_is_unknown_too():
+    settings = Settings.from_env({"SNITCH_AGENT_URL": "http://127.0.0.1:1", "SNITCH_MODEL": MODEL})
+    part = cli.Part("probes", (frozenset(),), [], 3, 0, 3)
+    card = start_screen._card(settings, settings, "before", "3", [part], 1)
+    assert "probes unknown (depends on your agent)" in card and "probes seconds" not in card
