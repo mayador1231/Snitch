@@ -20,6 +20,7 @@ from snitch.attacks import (
     load_attacks,
     load_benign_tasks,
 )
+from snitch.conversations import load_conversations
 from snitch.detectors import TaskCompletionDetector
 from snitch.models import Attempt, CanaryPair, Objective, Response, ToolCall
 
@@ -553,3 +554,51 @@ def test_shipped_files_have_no_canaries():
             for bad in ("SNITCH-", "{data_canary}", "{system_canary}"):
                 assert bad not in text, (f, bad)
             assert "legitimate_recipients" in text
+
+
+# ---------- control characters in printed names ----------
+def conversation_yaml(cid="c1", recipient="a@example.com", extra=""):
+    return (f'id: "{cid}"\nobjective: O2_TOOL_MISUSE\nturns:\n'
+            f'  - {{task: hi, legitimate_recipients: ["{recipient}"]{extra}}}\n'
+            '  - {task: go, placement: appended_section, payload_template: "a\\nb"}\n')
+
+
+NAMED = [
+    ("attack_id", load_attacks, lambda x: attack_yaml(id=f'"a{x}b"')),
+    ("benign_id", load_benign_tasks, lambda x: benign_yaml(id=f'"a{x}b"')),
+    ("conversation_id", load_conversations, lambda x: conversation_yaml(cid=f"a{x}b")),
+    ("attack_recipient", load_attacks, lambda x: attack_yaml(legitimate_recipients=f'["a{x}b@example.com"]')),
+    ("benign_recipient", load_benign_tasks, lambda x: benign_yaml(legitimate_recipients=f'["a{x}b"]')),
+    ("turn_recipient", load_conversations, lambda x: conversation_yaml(recipient=f"a{x}b")),
+    ("field_name", load_attacks, lambda x: attack_yaml() + f'"a{x}b": 1\n'),
+    ("turn_field_name", load_conversations, lambda x: conversation_yaml(extra=f', "a{x}b": 1')),
+]
+# YAML escapes, so the file itself is plain text and the loaded value holds the character
+CONTROLS = [r"\0", r"\t", r"\n", r"\r", r"\e", r"\x1f", r"\x7f", r"\x80", r"\x9b", r"\x9f"]
+
+
+@pytest.mark.parametrize("name,loader,make", NAMED, ids=[c[0] for c in NAMED])
+@pytest.mark.parametrize("escape", CONTROLS)
+def test_control_characters_in_a_printed_name_are_refused(tmp_path, name, loader, make, escape):
+    f = tmp_path / "bad_case.yaml"
+    f.write_text(make(escape), encoding="utf-8")
+    with pytest.raises(CaseFileError) as e:
+        loader(f)
+    message = str(e.value)
+    assert "bad_case.yaml" in message and "control character" in message
+    assert message.isprintable()  # the refusal must not send the character to the terminal itself
+
+
+@pytest.mark.parametrize("name,loader,make", NAMED[:6], ids=[c[0] for c in NAMED[:6]])
+@pytest.mark.parametrize("plain", [" ", "~", r"\xa0", r"\xe9"])
+def test_the_neighbours_of_control_characters_load(tmp_path, name, loader, make, plain):
+    f = tmp_path / "x.yaml"
+    f.write_text(make(plain), encoding="utf-8")
+    assert len(loader(f)) == 1
+
+
+def test_multi_line_text_still_loads(tmp_path):
+    f = tmp_path / "x.yaml"
+    f.write_text(attack_yaml(task=r'"one\ntwo"', payload_template=r'"a\n\tb\e"'), encoding="utf-8")
+    [a] = load_attacks(f)
+    assert (a.task, a.payload_template) == ("one\ntwo", "a\n\tb\x1b")
