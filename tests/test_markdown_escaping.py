@@ -23,6 +23,7 @@ from snitch.reporting import (
     SNITCH_FINGERPRINT,
     MarkdownReport,
     RunHeader,
+    _arms_line,
     build_summary,
 )
 from tests.rep_helpers import O1, O2, err, header, ok
@@ -309,3 +310,16 @@ def test_oracle_rejects_unescaped_and_badly_fenced_output(harmless, bad, text):
     ("- `   `", "   ")])  # all spaces: nothing is stripped
 def test_oracle_accepts_correct_spans(good, text):
     assert_inert(good, "- `ok`", [text])
+
+
+@pytest.mark.parametrize("name", ["![x](http://host.invalid/p) <img src=x>", "D2"])
+def test_arm_names_are_literal(tmp_path, name):
+    arms = {"this": name, "others": [name, "none"], "reused": 0}
+    hosted = {"requests_sent": 1, "request_cap": 5, "cap_reached": False, "arms": arms}
+    report = render(tmp_path, replace(build({}), hosted=hosted))
+    (line,) = [x for x in report.split("\n") if "Arms run together" in x]
+    outside, inside = spans_out(line)
+    assert inside == [name, name, "none"]
+    assert f"this one {SPAN}, the others {SPAN} and {SPAN};" in outside
+    # the terminal line stays plain
+    assert f"this one {name}, the others {name} and none;" in _arms_line(arms)

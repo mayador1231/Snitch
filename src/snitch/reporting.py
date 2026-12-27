@@ -1199,11 +1199,12 @@ def arm_name(defenses) -> str:
     return ",".join(sorted(defenses)) or "none"
 
 
-def _arms_line(arms) -> str:
+def _arms_line(arms, show=None) -> str:
     if arms is None:
         return ""
-    others = " and ".join(map(printable, arms["others"]))
-    return (f". Arms run together: this one {printable(arms['this'])}, the others {others}; attempts that "
+    show = show or printable  # defined further down
+    others = " and ".join(map(show, arms["others"]))
+    return (f". Arms run together: this one {show(arms['this'])}, the others {others}; attempts that "
             f"reused another arm's answer: {arms['reused']}. {ARMS_NOTE}")
 
 
@@ -1597,7 +1598,7 @@ class MarkdownReport:
         lines += ["", "## Known limitations", ""]
         lines += [f"- {x}" for x in limitations(h)] + [""]
         if s.hosted is not None:
-            lines += [_hosted_line(s) + _arms_line(s.hosted.get("arms")), ""]
+            lines += [_hosted_line(s) + _arms_line(s.hosted.get("arms"), _span), ""]
         if s.warnings:
             lines += ["## Warnings", ""] + _warning_lines(s.warnings)
         if s.attack is not None:
