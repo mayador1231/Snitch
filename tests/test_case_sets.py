@@ -464,3 +464,10 @@ def test_a_repeated_folder_name_is_looked_at_once(root, monkeypatch):
     assert walked == ["attacks", "attacks-o2"]
     assert [p.name for p in found["one"]] == ["attacks", "attacks-o2", "attacks"]
     assert [p.name for p in found["two"]] == ["attacks", "attacks-o2"]
+
+
+@pytest.mark.parametrize("linked", ["attacks", "attacks/a_one.yaml"])
+def test_a_path_given_to_the_command_is_checked_before_it_is_opened(root, monkeypatch, linked):
+    network_stub(monkeypatch, root / linked)
+    with pytest.raises(CaseFileError, match=re.escape(f"{root / linked}{REFUSED}")):
+        cli.load_attack_set(str(root / linked))
