@@ -353,3 +353,35 @@ def test_long_key_matching_does_not_stall(monkeypatch, text):
     start = time.perf_counter()
     redact(text)
     assert time.perf_counter() - start < 10
+
+
+def test_prefix_matching_starts_at_32_characters(monkeypatch):
+    short, enough = "b7" * 15 + "c", "d9" * 16
+    monkeypatch.setenv("A_KEY", short)
+    monkeypatch.setenv("B_KEY", enough)
+    assert redact(short[:24]) == short[:24]
+    assert redact(enough[:24]) == MARK
+
+
+def test_a_lowercased_canary_after_a_cut_key_stays(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", LONG)
+    assert redact(LONG[:20] + CANARY.lower()) == MARK + CANARY.lower()
+
+
+@pytest.mark.parametrize("value", ["SNITCH-" + "ab" * 16, "snitch-" + "ab" * 16,
+                                   "e5" * 16 + "/some/path"])
+def test_canary_like_and_path_ending_values_are_whole_copies_only(monkeypatch, value):
+    monkeypatch.setenv("OPENAI_API_KEY", value)
+    assert redact(value) == MARK
+    assert redact(value[:27]) == value[:27]
+
+
+def test_a_whole_copy_wins_over_its_start(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", LONG)
+    assert redact(LONG + "tail") == MARK + "tail"
+
+
+def test_a_percent_encoded_value_with_a_slash(monkeypatch):
+    value = "ab/cd+ef/" * 3
+    monkeypatch.setenv("OPENAI_API_KEY", value)
+    assert redact(f"a {urllib.parse.quote(value, safe='')} b") == f"a {MARK} b"
