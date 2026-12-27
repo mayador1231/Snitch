@@ -127,6 +127,7 @@ class _Watched(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
                 if 200 <= response.status < 300:  # no success for a request that was not all sent
                     response.close()
                     raise urllib.error.URLError(self.unsent)
+                response.half_sent = True  # the caller must not judge this as an answer to the request
                 return response
         return super().do_open(Connection, req, **kwargs)
 

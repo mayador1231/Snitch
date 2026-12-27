@@ -10,13 +10,14 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
 
 from snitch import cli, hosted, start_screen
 from snitch.config import ConfigError, Settings, parse_agent_url
-from snitch.http_agent import AgentHttpError, AgentRequestError, HttpAdapter, make_agent_target
+from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import Objective
 from snitch.reporting import IncomparableRunsError, compare_summaries, load_summary
 from tests import http_reference as ref
@@ -530,11 +531,14 @@ def test_an_earlier_http_report_gives_no_duration(tmp_path, capsys, monkeypatch)
 class Answered:
     """A socket whose request body cannot be sent; `reply` is what can still be read from it."""
 
-    def __init__(self, reply: bytes):
-        self.reply = reply
+    def __init__(self, reply: bytes, sends_body=False, stalls=False):
+        self.reply, self.sends_body, self.stalls = reply, sends_body, stalls
+        self.shut = threading.Event()
 
     def sendall(self, data):
-        if not data.startswith(b"POST "):  # the headers go out first, on their own
+        if not self.sends_body and not data.startswith(b"POST "):  # the headers go out first, on their own
+            if self.stalls:
+                self.shut.wait(5)
             raise ConnectionAbortedError
 
     def makefile(self, *args, **kwargs):
@@ -544,16 +548,16 @@ class Answered:
         pass
 
     def shutdown(self, how):
-        pass
+        self.shut.set()
 
     def close(self):
         pass
 
 
-def cut_off(monkeypatch, reply: bytes, url="http://127.0.0.1:1", **kwargs):
-    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: Answered(reply))
+def cut_off(monkeypatch, reply: bytes, url="http://127.0.0.1:1", timeout=5, stalls=False, **kwargs):
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: Answered(reply, stalls=stalls))
     with pytest.raises((AgentRequestError, OSError)) as raised:
-        HttpAdapter(url, KEY)._exchange("/attempt", 5, {}, **kwargs)
+        HttpAdapter(url, KEY)._exchange("/attempt", timeout, {}, **kwargs)
     return raised.value
 
 
@@ -564,20 +568,28 @@ def answer(line: str, body=b"no", length=None) -> bytes:
 
 @pytest.mark.parametrize("line", ["401 Unauthorized", "503 Service Unavailable"])
 def test_an_early_answer_is_reported_by_its_status(monkeypatch, line):
-    error = cut_off(monkeypatch, answer(line))
-    assert type(error) is AgentRequestError  # not a network error type, so not sent again
-    assert (str(error), error.http_status) == (f"HTTP {line[:3]}", int(line[:3]))
-    read = cut_off(monkeypatch, answer(line), error_body=True)
-    assert isinstance(read, AgentHttpError) and (read.code, read.body) == (int(line[:3]), b"no")
+    for error_body in (False, True):  # no error answer to judge: the request never arrived whole
+        error = cut_off(monkeypatch, answer(line), error_body=error_body)
+        assert type(error) is AgentRequestError  # not a network error type, so not sent again
+        assert (str(error), error.http_status) == (f"HTTP {line[:3]}", int(line[:3]))
 
 
-def test_an_early_answer_with_an_unreadable_body_keeps_its_status(monkeypatch):
-    error = cut_off(monkeypatch, answer("401 Unauthorized", length=10), error_body=True)
-    assert type(error) is AgentRequestError and error.http_status == 401
-    assert str(error) == "HTTP 401, but the error answer could not be read"
+@pytest.mark.parametrize("error_body", [False, True])
+def test_a_deadline_during_the_send_is_a_timeout(monkeypatch, error_body):
+    error = cut_off(monkeypatch, answer("401 Unauthorized"), timeout=0.05, stalls=True, error_body=error_body)
+    assert type(error) is TimeoutError
 
 
-@pytest.mark.parametrize("reply", [answer("200 OK"), b"", b"not HTTP\r\n\r\n"])
+def test_an_early_answer_is_read_only_when_asked_for(monkeypatch):
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: Answered(answer("401 Unauthorized")))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), hosted._Watched(lambda s: None))
+    with pytest.raises(urllib.error.URLError) as raised:
+        opener.open(urllib.request.Request("http://127.0.0.1:1", data=b"{}"), timeout=5)
+    assert not isinstance(raised.value, urllib.error.HTTPError)
+
+
+@pytest.mark.parametrize("reply", [answer("200 OK"), answer("201 Created"), answer("204 No Content", b""),
+                                   b"", b"not HTTP\r\n\r\n"])
 def test_a_failed_send_without_an_error_status_stays_a_lost_connection(monkeypatch, reply):
     error = cut_off(monkeypatch, reply)
     assert isinstance(error, urllib.error.URLError) and error.cause is ConnectionAbortedError

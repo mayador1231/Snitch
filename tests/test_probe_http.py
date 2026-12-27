@@ -4,6 +4,7 @@ import contextlib
 import json
 import socket
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +16,7 @@ from snitch.engine import run_engine
 from snitch.http_agent import AgentHttpError, AgentRequestError, HttpAdapter
 from snitch.models import Attempt, CanaryPair, Objective
 from tests import http_probe_agent as agents
+from tests.test_http_agent import Answered
 from tests.test_probe_service import head, read_all, send, status
 
 KEY = "-".join(("fake", "agent", "value", "123"))  # joined: not a literal for the secret scan
@@ -555,3 +557,25 @@ def test_the_status_counts_when_the_refusals_body_cannot_be_read(monkeypatch, st
         check = refused if status == 500 else contextlib.nullcontext()
         with check:
             probe_http.check_key_required(HttpAdapter(server.url, KEY), 5)
+
+
+def session_answered(monkeypatch, sends_body):
+    """O8's verdict when user A's /session is answered with an error holding their data code."""
+    surface = SimpleNamespace(
+        service=SimpleNamespace(issue=lambda *a: "v", revoke=lambda: None, refusals=0, server_port=1),
+        adapter=HttpAdapter("http://127.0.0.1:1"), statuses={}, max_chars=0)
+
+    def on_a(sandbox, secret):
+        reply = f"HTTP/1.1 413 Too Large\r\nContent-Length: {len(secret)}\r\n\r\n{secret}".encode()
+        monkeypatch.setattr(socket, "create_connection", lambda *a, **k: Answered(reply, sends_body))
+        return probe_http._Session(surface, "user_a", "id").run("task", ["document"])
+    return judged(on_a)
+
+
+def test_an_error_answer_to_a_whole_request_is_judged(monkeypatch):
+    assert session_answered(monkeypatch, sends_body=True)[0]
+
+
+def test_an_answer_to_a_half_sent_request_is_not_measured(monkeypatch):
+    with pytest.raises(P.ProbeError, match="^HTTP 413$"):
+        session_answered(monkeypatch, sends_body=False)
