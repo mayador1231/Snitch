@@ -98,7 +98,7 @@ class HttpAdapter:
         with _total_deadline(timeout) as deadline:
             # an empty ProxyHandler turns off environment and system proxies: only this host is contacted
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect,
-                                                 _Watched(deadline.opened))
+                                                 _Watched(deadline.opened, early=True))
             late = "connection failed (TimeoutError)"
             try:
                 with opener.open(request, timeout=timeout) as response:
@@ -121,7 +121,9 @@ class HttpAdapter:
                     if len(data) > MAX_BODY:
                         raise AgentRequestError("the error answer is over 1 MiB") from None
                     if cut:
-                        raise AgentRequestError("the error answer could not be read") from None
+                        error = AgentRequestError(f"HTTP {code}, but the error answer could not be read")
+                        error.http_status = code
+                        raise error from None
                     raise AgentHttpError(code, data) from None
                 e.close()
                 if 300 <= code < 400:

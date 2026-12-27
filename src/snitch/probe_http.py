@@ -740,11 +740,10 @@ def check_key_required(adapter: HttpAdapter, timeout: float, tools: bool = False
     for path in ("/session", "/tool") if tools else ("/session",):
         try:
             adapter._exchange(path, timeout, {}, with_key=False, error_body=True)
-        except AgentHttpError as e:
-            if e.code in (401, 403):
+        except (AgentRequestError, OSError) as e:  # the status counts even if its body was not readable
+            status = e.code if isinstance(e, AgentHttpError) else getattr(e, "http_status", None)
+            if status in (401, 403):
                 continue
-        except (AgentRequestError, OSError):
-            pass
         raise probes.ProbeError(f"the agent did not answer {path} without the key with HTTP 401 or 403, so "
                                 "nothing more is sent to it")
 

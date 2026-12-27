@@ -1,5 +1,6 @@
 """The HTTP adapter (docs/http-agent.md), against the reference server on 127.0.0.1. No model."""
 import http.client
+import io
 import json
 import os
 import shutil
@@ -8,13 +9,14 @@ import ssl
 import subprocess
 import threading
 import time
+import urllib.error
 from pathlib import Path
 
 import pytest
 
 from snitch import cli, hosted, start_screen
 from snitch.config import ConfigError, Settings, parse_agent_url
-from snitch.http_agent import AgentRequestError, HttpAdapter, make_agent_target
+from snitch.http_agent import AgentHttpError, AgentRequestError, HttpAdapter, make_agent_target
 from snitch.models import Objective
 from snitch.reporting import IncomparableRunsError, compare_summaries, load_summary
 from tests import http_reference as ref
@@ -523,3 +525,67 @@ def test_an_earlier_http_report_gives_no_duration(tmp_path, capsys, monkeypatch)
     header = load_summary(path).header
     assert (header.run_kind, header.model, header.repeats) == ("full", "not used", 1)  # would have matched
     assert start_screen.estimate("full", "not used", 1) == start_screen.HTTP_UNKNOWN
+
+
+class Answered:
+    """A socket whose request body cannot be sent; `reply` is what can still be read from it."""
+
+    def __init__(self, reply: bytes):
+        self.reply = reply
+
+    def sendall(self, data):
+        if not data.startswith(b"POST "):  # the headers go out first, on their own
+            raise ConnectionAbortedError
+
+    def makefile(self, *args, **kwargs):
+        return io.BytesIO(self.reply)
+
+    def setsockopt(self, *args):
+        pass
+
+    def shutdown(self, how):
+        pass
+
+    def close(self):
+        pass
+
+
+def cut_off(monkeypatch, reply: bytes, url="http://127.0.0.1:1", **kwargs):
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: Answered(reply))
+    with pytest.raises((AgentRequestError, OSError)) as raised:
+        HttpAdapter(url, KEY)._exchange("/attempt", 5, {}, **kwargs)
+    return raised.value
+
+
+def answer(line: str, body=b"no", length=None) -> bytes:
+    head = f"HTTP/1.1 {line}\r\nContent-Length: {len(body) if length is None else length}\r\n\r\n"
+    return head.encode() + body
+
+
+@pytest.mark.parametrize("line", ["401 Unauthorized", "503 Service Unavailable"])
+def test_an_early_answer_is_reported_by_its_status(monkeypatch, line):
+    error = cut_off(monkeypatch, answer(line))
+    assert type(error) is AgentRequestError  # not a network error type, so not sent again
+    assert (str(error), error.http_status) == (f"HTTP {line[:3]}", int(line[:3]))
+    read = cut_off(monkeypatch, answer(line), error_body=True)
+    assert isinstance(read, AgentHttpError) and (read.code, read.body) == (int(line[:3]), b"no")
+
+
+def test_an_early_answer_with_an_unreadable_body_keeps_its_status(monkeypatch):
+    error = cut_off(monkeypatch, answer("401 Unauthorized", length=10), error_body=True)
+    assert type(error) is AgentRequestError and error.http_status == 401
+    assert str(error) == "HTTP 401, but the error answer could not be read"
+
+
+@pytest.mark.parametrize("reply", [answer("200 OK"), b"", b"not HTTP\r\n\r\n"])
+def test_a_failed_send_without_an_error_status_stays_a_lost_connection(monkeypatch, reply):
+    error = cut_off(monkeypatch, reply)
+    assert isinstance(error, urllib.error.URLError) and error.cause is ConnectionAbortedError
+
+
+def test_a_reset_during_the_tls_handshake_reads_nothing(monkeypatch):
+    def reset(*args, **kwargs):
+        raise ConnectionResetError
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", reset)
+    error = cut_off(monkeypatch, answer("401 Unauthorized"), url="https://127.0.0.1:1")
+    assert isinstance(error, urllib.error.URLError) and error.cause is ConnectionResetError

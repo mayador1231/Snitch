@@ -540,3 +540,18 @@ def test_the_key_is_removed_from_an_error_body_and_a_reply():
                 session.run("a task", ["a document"])
     assert e.value.body == "saw KEY-REMOVED" and str(e.value) == "the agent answered HTTP 500"
 
+
+
+@pytest.mark.parametrize("status", [401, 403, 500])
+def test_the_status_counts_when_the_refusals_body_cannot_be_read(monkeypatch, status):
+    def short(handler, status, body, headers=()):
+        handler.send_response(status)
+        handler.send_header("Content-Length", str(len(body) + 10))
+        handler.end_headers()
+        handler.wfile.write(body)
+    monkeypatch.setattr(agents._Agent, "_send", short)
+    with agents.serving(agents.clean, KEY, unkeyed=(status, b"no")) as server:
+        refused = pytest.raises(P.ProbeError, match="without the key")
+        check = refused if status == 500 else contextlib.nullcontext()
+        with check:
+            probe_http.check_key_required(HttpAdapter(server.url, KEY), 5)

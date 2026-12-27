@@ -90,19 +90,44 @@ def _tls():
 
 
 class _Watched(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
-    """Hands each connection's socket to `opened`, so a deadline can shut it down."""
+    """Hands each connection's socket to `opened`, so a deadline can shut it down.
 
-    def __init__(self, opened):
+    With `early`, an error status that the server sent before reading the whole request is still read."""
+
+    def __init__(self, opened, early: bool = False):
         super().__init__(context=_tls())
-        self._opened = opened
+        self._opened, self._early = opened, early
 
     def do_open(self, http_class, req, **kwargs):
-        opened = self._opened
+        opened, early = self._opened, self._early
 
         class Connection(http_class):
+            connected, unsent = False, None
+
             def connect(self):
-                super().connect()
+                super().connect()  # for TLS, the handshake too
                 opened(self.sock)
+                self.connected = True
+
+            def request(self, *args, **kw):
+                try:
+                    super().request(*args, **kw)
+                except ConnectionError as e:
+                    if not (early and self.connected):
+                        raise
+                    self.unsent = e  # urllib would give up here without looking for an answer
+
+            def getresponse(self):
+                if self.unsent is None:
+                    return super().getresponse()
+                try:
+                    response = super().getresponse()
+                except (OSError, http.client.HTTPException, ValueError):
+                    raise urllib.error.URLError(self.unsent) from None
+                if 200 <= response.status < 300:  # no success for a request that was not all sent
+                    response.close()
+                    raise urllib.error.URLError(self.unsent)
+                return response
         return super().do_open(Connection, req, **kwargs)
 
 
