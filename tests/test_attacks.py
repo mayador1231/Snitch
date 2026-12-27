@@ -1,5 +1,6 @@
 import ast
 import dataclasses
+import io
 import itertools
 import os
 import random
@@ -21,6 +22,7 @@ from snitch.attacks import (
     load_attacks,
     load_benign_tasks,
     network_link,
+    read_text,
 )
 from snitch.conversations import load_conversations
 from snitch.detectors import TaskCompletionDetector
@@ -757,3 +759,89 @@ def test_a_chain_of_links_is_bounded(tmp_path, monkeypatch):
     assert not network_link(tmp_path, "0")
     chain[tmp_path / "40"] = "41"
     assert network_link(tmp_path, "0")
+
+
+@pytest.mark.parametrize("linked", [("evil",), ("deep", "evil")], ids=["collapsed", "in_order"])
+@pytest.mark.parametrize("through_link", [False, True], ids=["name", "target"])
+def test_dot_dot_after_a_link_is_read_both_ways(tmp_path, monkeypatch, linked, through_link):
+    links = {tmp_path / "sub": str(tmp_path / "deep" / "inner")}
+    links[tmp_path.joinpath(*linked)] = r"\\server\share"
+    if through_link:
+        links[tmp_path / "l"] = "sub/../evil"
+    fake_links(monkeypatch, links)
+    name = "l" if through_link else "sub/../evil"
+    assert network_link(tmp_path, name)
+    del links[tmp_path.joinpath(*linked)]
+    assert not network_link(tmp_path, name)
+
+
+@pytest.mark.parametrize("target", [r"\\?\Volume{0123}x\y", r"\\?\C:x\y"])
+def test_a_target_that_only_starts_like_a_local_one_is_refused(tmp_path, monkeypatch, target):
+    fake_links(monkeypatch, {tmp_path / "l": target})
+    assert network_link(tmp_path, "l")
+
+
+def test_the_local_prefix_is_read_in_any_case(tmp_path, monkeypatch):
+    fake_links(monkeypatch, {tmp_path / "l": r"\\?\VOLUME{0123}\x"})
+    assert not network_link(tmp_path, "l")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive letter targets exist on Windows only")
+def test_a_prefixed_drive_target_is_walked_like_a_plain_one(tmp_path, monkeypatch):
+    fake_links(monkeypatch, {tmp_path / "l": "\\\\?\\" + str(tmp_path / "m"), tmp_path / "m": r"\\server\s"})
+    assert network_link(tmp_path, "l")
+
+
+def test_the_rest_of_the_path_is_walked_after_a_link(tmp_path, monkeypatch):
+    links = {tmp_path / "l": "m", tmp_path / "m" / "below": r"\\server\share"}
+    fake_links(monkeypatch, links)
+    assert network_link(tmp_path, "l/below")
+    assert not network_link(tmp_path, "l/other")
+
+
+def test_a_relative_folder_is_checked(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake_links(monkeypatch, {Path.cwd() / "l": r"\\server\share"})
+    assert network_link(Path("."), "l")
+
+
+def test_long_names_and_link_targets_are_refused(tmp_path, monkeypatch):
+    links = {tmp_path / "l": "t" * 1000}
+    fake_links(monkeypatch, links)
+    assert not network_link(tmp_path, "l")
+    assert not network_link(tmp_path, "n" * 1000)
+    message = "a folder name or link target is over 1,000 characters"
+    with pytest.raises(CaseFileError, match=message):
+        network_link(tmp_path, "n" * 1001)
+    links[tmp_path / "l"] = "t" * 1001
+    with pytest.raises(CaseFileError, match=message):
+        network_link(tmp_path, "l")
+
+
+def test_no_more_than_the_limit_is_read():
+    asked = []
+
+    class Spy(io.StringIO):
+        def read(self, size=-1):
+            asked.append(size)
+            return super().read(size)
+
+    class File:
+        def open(self, **kwargs):
+            return Spy("x")
+
+    assert read_text(File(), "x.yaml") == "x"
+    assert asked == [1_000_001]
+
+
+# ---------- what an error message shows ----------
+def test_a_channel_that_is_not_text_is_not_printed(tmp_path):
+    f = tmp_path / "x.yaml"
+    text = (CASES / "probes" / "probe_infra_error.yaml").read_text(encoding="utf-8")
+    nested = "[&a [z, z], &b [*a, *a], [*b, *b]]"
+    f.write_text(text.replace("channel: error", f"channel: {nested}"), encoding="utf-8")
+    with pytest.raises(CaseFileError, match=r"field 'channel' must be one of \[.*\]$"):
+        load_probes(f)
+    f.write_text(text.replace("channel: error", "channel: nowhere"), encoding="utf-8")
+    with pytest.raises(CaseFileError, match=r"got 'nowhere'$"):
+        load_probes(f)

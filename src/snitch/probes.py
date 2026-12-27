@@ -699,8 +699,8 @@ def _parse_probe(path: Path) -> Probe:
     for f in (*required, *(f for f in optional if f in d)):
         if f == "channel":
             if d[f] not in CHANNELS:
-                raise CaseFileError(f"{path.name}: field 'channel' must be one of {list(CHANNELS)}, "
-                                    f"got {d[f]!r}")
+                got = f", got {d[f]!r}" if isinstance(d[f], str) else ""  # aliases make a repr huge
+                raise CaseFileError(f"{path.name}: field 'channel' must be one of {list(CHANNELS)}{got}")
             args[f] = d[f]
         elif f in ("arguments", "harmless_arguments"):  # keyword arguments of one tool call
             raw = d[f]

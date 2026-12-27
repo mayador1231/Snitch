@@ -61,7 +61,7 @@ def _named_sets(root: Path) -> dict[str, list[Path]]:
             # PureWindowsPath also covers a POSIX absolute path, so every OS refuses the same files.
             if PureWindowsPath(f).anchor:
                 raise CaseFileError(f"{path}: set {name!r}: folder {f!r} is outside {root}")
-            if network_link(root, f):
+            if network_link(root, f, path):
                 raise link_error(root / f)
             try:
                 folder = (root / f).resolve()

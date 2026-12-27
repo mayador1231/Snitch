@@ -31,6 +31,7 @@ MAX_ENTRIES = 1_000  # in one list
 MAX_SCALAR_CHARS = 100  # a number or date: YAML builds some of them in quadratic time
 MAX_FIELD_CHARS = 1_000_000  # all of one list together: aliases repeat a text at no cost in the file
 MAX_LINKS = 40
+MAX_PATH_CHARS = 1_000  # an entry of sets.yaml, or a link's target
 _LOCAL_DEVICE = re.compile(r"\\\\\?\\([A-Za-z]:|Volume\{[^\\]*\})", re.IGNORECASE)
 
 
@@ -43,12 +44,33 @@ def read_text(path: Path, file: str) -> str:
     return text
 
 
-def network_link(base: Path, name: str) -> bool:
+def network_link(base: Path, name: str, named_in: Path | None = None) -> bool:
     """Whether opening base/name would follow a link to another machine. Only the links themselves are
     read, as any other access would already connect. base and its parents are the operator's own and are
-    not checked. A chain that is too long counts too."""
+    not checked. A chain that is too long counts too.
+    named_in: the file an error is about, if not base."""
     base = Path(base).absolute()
-    current, parts, links = base, list(Path(name).parts), 0
+    # Windows drops `folder/..` from a path before following anything, POSIX follows the folder first
+    file = named_in or base
+    return any(_walk(base, name, read_as, file)
+               for read_as in (Path, lambda p: Path(os.path.normpath(p))))
+
+
+def _walk(base: Path, name: str, read_as, file: Path) -> bool:
+    def check_length(text):  # the walk costs more than linear time in the number of parts
+        if len(text) > MAX_PATH_CHARS:
+            raise CaseFileError(f"{file}: a folder name or link target is over "
+                                f"{MAX_PATH_CHARS:,} characters")
+
+    def restart(full):
+        full = read_as(full)
+        start = base if full.is_relative_to(base) else Path(full.anchor)
+        return start, list(full.relative_to(start).parts)
+
+    check_length(str(name))
+    base = read_as(base)
+    current, parts = restart(base / name)
+    links = 0
     while parts:
         part = parts.pop(0)
         if part == "..":
@@ -59,15 +81,15 @@ def network_link(base: Path, name: str) -> bool:
         except (OSError, ValueError):  # not a link, or not there
             current /= part
             continue
+        check_length(target)
         drive = PureWindowsPath(target).drive
         links += 1
         if links > MAX_LINKS or (drive.startswith("\\\\") and not _LOCAL_DEVICE.fullmatch(drive)):
             return True
         if drive.startswith("\\\\") and drive.endswith(":"):
             target = target[4:]  # \\?\C:\x is C:\x
-        full = current / target  # relative, rooted and absolute targets alike
-        start = base if full.is_relative_to(base) else Path(full.anchor)
-        current, parts = start, [*full.relative_to(start).parts, *parts]
+        current, rest = restart(current / target)  # relative, rooted and absolute targets alike
+        parts = [*rest, *parts]
     return False
 
 
