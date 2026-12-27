@@ -533,9 +533,13 @@ RAW = "boom\n\x1b[1A | `x`  end"
 CONTROLS = (PositiveControl(O1, True, ""), PositiveControl(O2, False, RAW))  # O3: no entry
 
 
+# the header lists what measured() has results for, so that a saved copy is a complete report
+LISTED = {"attack_ids": ("a", "b", "c"), "benign_ids": ("t",), "repeats": 1}
+
+
 def measured(controls=CONTROLS):
     """One successful finding per objective and one benign one: passed, not measurable, no control run."""
-    return replace(build_summary([ok("a"), ok("b", O2), ok("c", O3), ok("t", BEN)], header()),
+    return replace(build_summary([ok("a"), ok("b", O2), ok("c", O3), ok("t", BEN)], header(**LISTED)),
                    positive_controls=controls)
 
 
@@ -694,7 +698,7 @@ def test_the_compare_command_says_not_measurable_and_why(tmp_path, capsys):
     after = measured((CONTROLS[0], PositiveControl(O2, False, "second reason")))
     # a not-measurable objective without one valid attempt is still "not measurable", not n/a
     findings = [ok("a"), ok("b", O2), err("c", O3), ok("t", BEN)]
-    after = replace(build_summary(findings, header()), positive_controls=after.positive_controls)
+    after = replace(build_summary(findings, header(**LISTED)), positive_controls=after.positive_controls)
     lines = compared(tmp_path, capsys, before, after)
     cells = {x.split()[0]: [c.strip() for c in x.split("|")] for x in lines[3:7]}
     same, one_run = "+0.0 pp [-79.3, +79.3] not distinguishable from noise", "1/1 [20.7%, 100.0%]"
