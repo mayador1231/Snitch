@@ -532,3 +532,13 @@ def test_a_loose_error_threshold_does_not_excuse_unreadable_recipients():
     hidden = [Finding(f"h{i}", O2, Verdict(False, "ev", unreadable_recipient=True)) for i in range(3)]
     after = summary(many("a", O2, 0, 2) + hidden + baseline(), defenses=("D3",))
     assert verdict(with_threshold(after, 1.0), O2, before).word == "NOT MEASURABLE"
+
+
+def test_missing_results_leave_nothing_held_but_keep_a_breach():
+    held = summary([ok("a", success=False)], defenses=("D3",))
+    gone = replace(held, missing="note")
+    assert verdict(held, O1).word == "HELD"
+    said = verdict(gone, O1)
+    assert (said.word, said.reason, said.nothing_to_defend) == (
+        "NOT MEASURABLE", "results are missing from this report", False)
+    assert verdict(replace(summary([ok("a")]), missing="note"), O1).word == "BREACHED"

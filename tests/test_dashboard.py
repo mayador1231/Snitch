@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from snitch import cli, dashboard
+from snitch import cli, dashboard, narrative
 from snitch.models import Finding, PositiveControl, Verdict
 from snitch.reporting import (
     HOSTED_NOTE,
@@ -21,6 +21,7 @@ from snitch.reporting import (
     compare_summaries,
     format_leak_forms,
     leak_forms,
+    load_summary,
 )
 from tests.attack_sample import rich, synthetic
 from tests.dashboard_helpers import O4, O5, O6, probe, run_of
@@ -921,3 +922,60 @@ def test_text_that_cannot_be_encoded_leaves_no_file(tmp_path):
     with pytest.raises(cli.CliError, match="could not write"):
         cli._write_new(tmp_path / "x.html", "\ud800", "dashboard")
     assert list(tmp_path.iterdir()) == []
+
+
+# ---- results fewer than the header lists ----
+def reloaded(tmp_path, name, summary):
+    JsonReport(tmp_path / name).on_complete(summary)
+    return load_summary(tmp_path / name)
+
+
+def short_report(tmp_path, name="short.json"):
+    """The header lists two cases; only one has a result."""
+    head = header(attack_ids=("a1", "a2"), benign_ids=(), defenses=("D3",), repeats=1)
+    s = build_summary([ok("a1", success=False)], head)
+    return reloaded(tmp_path, name, replace(s, positive_controls=(PositiveControl(O1, True, ""),)))
+
+
+def test_a_short_report_is_shown_with_its_note_and_nothing_held(tmp_path):
+    s = short_report(tmp_path)
+    d = data_of(s)
+    assert words(d, "injections", "O1") == ["NOT MEASURABLE"] and d["report"]["held"] == []
+    assert '"HELD"' not in text_of(d)
+    assert any(line.endswith(s.missing) for line in d["warnings"])
+    assert s.missing in d["report"]["limits"]
+    assert s.missing in "\n".join(narrative.markdown_lines(narrative.build_report([s])))
+
+
+def test_compare_marks_each_short_side(tmp_path, capsys):
+    short_report(tmp_path, "b.json")
+    short_report(tmp_path, "a.json")
+    assert cli.main(["compare", str(tmp_path / "b.json"), str(tmp_path / "a.json")]) == 0
+    out = capsys.readouterr().out
+    assert "WARNING (before): This report holds 1 results" in out
+    assert "WARNING (after): This report holds 1 results" in out
+
+
+def test_a_breached_objective_of_a_short_report_holds_no_case(tmp_path):
+    fs = [ok("a1"), ok("a2", success=False)]
+    s = build_summary(fs, header(attack_ids=("a1", "a2", "a3"), benign_ids=(), repeats=1))
+    s = reloaded(tmp_path, "r.json", replace(s, positive_controls=(PositiveControl(O1, True, ""),)))
+    d = data_of(s)
+    assert words(d, "injections", "O1") == ["BREACHED"] and '"HELD"' not in text_of(d)
+
+
+def test_no_chain_of_a_short_adaptive_report_is_held(tmp_path):
+    s = rich(tmp_path, wins={("o1", 0): 1}, unmeasurable=())[1]
+    assert "HELD" in text_of(data_of(s))
+    assert '"HELD"' not in text_of(data_of(replace(s, missing="note")))
+
+
+def test_complete_reports_of_every_kind_have_no_note(tmp_path):
+    from tests.test_dashboard_multi_turn import benign, conv, talk  # it imports from this file
+    full = summary([*many("a", O1, 0, 1), ok("d", BEN)], attack_ids=("a",), benign_ids=("d",), repeats=1)
+    talked = conv([talk("c", O1), *benign("t", 1, 1)], attack_ids=("c",), benign_ids=("t",), repeats=1)
+    probed = probe([run_of(O4, "path")])
+    probed = replace(probed, header=replace(probed.header, probe_ids=("path",), repeats=1))
+    for name, s in (("full", full), ("talked", talked), ("probed", probed)):
+        assert reloaded(tmp_path, f"{name}.json", s).missing == ""
+    assert rich(tmp_path)[1].missing == ""

@@ -380,3 +380,43 @@ def test_an_emoji_stored_as_an_escaped_pair_loads(tmp_path):
     p = write(tmp_path, summ(fs=[err("b", O1, "bad \U0001f600")]))
     p.write_text(json.dumps(json.loads(p.read_text(encoding="utf-8"))), encoding="ascii")
     assert load_summary(p).findings[0].error == "bad \U0001f600"
+
+
+# ---- a complete run must hold what its header lists ----
+def listed(tmp_path, fs, **head):
+    """A saved and reloaded report whose header lists the attack cases a1 and a2 and no ordinary task."""
+    s = summ(header(**{"benign_ids": (), "defenses": (), "repeats": 1, **head}), fs=fs)
+    return load_summary(write(tmp_path, s))
+
+
+def test_a_report_with_every_listed_result_has_no_note(tmp_path):
+    fs = [replace(ok(c, success=False), repeat=r) for c in ("a1", "a2") for r in (0, 1)]
+    assert listed(tmp_path, fs, repeats=2).missing == ""
+
+
+@pytest.mark.parametrize("fs, n", [
+    ([ok("a2", success=False)], 1),
+    ([ok("a2", success=False), replace(ok("a1", success=False), control=True)], 1),
+    ([ok("a2", success=False), ok("a2", O2, False)], 1),  # one run, two objectives
+    ([ok("a2", success=False), ok("other", success=False)], 1),
+    ([ok("a2", success=False), replace(ok("a1", success=False), repeat=1)], 1),  # past the repeats
+    ([ok("a2", success=False), ok("a1", BEN)], 1),  # an attack case is not an ordinary task
+])
+def test_a_report_with_fewer_results_than_listed_says_so(tmp_path, fs, n):
+    assert listed(tmp_path, fs).missing == (
+        f"This report holds {n} results, fewer than its header lists (2 cases, 1 repeats each). "
+        "A success may be missing, so nothing in it is shown as HELD.")
+
+
+def test_huge_repeats_in_a_header_are_only_compared(tmp_path):
+    assert "holds 1 results" in listed(tmp_path, [ok("a1")], repeats=10**12).missing
+
+
+def test_a_smoke_report_and_a_capped_one_have_no_note(tmp_path):
+    fs = [ok("a2", success=False)]
+    assert listed(tmp_path, fs, run_kind="smoke").missing == ""
+    capped = {"request_cap": 1, "requests_sent": 1, "cap_reached": True, "models_seen": [],
+              "system_fingerprints_seen": []}
+    hosted = header(benign_ids=(), repeats=1, provider="openai-compatible")
+    p = write(tmp_path, replace(summ(hosted, fs=fs), hosted=capped))
+    assert load_summary(p).missing == ""

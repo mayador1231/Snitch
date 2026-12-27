@@ -300,3 +300,7 @@ def test_reusing_leaves_the_source_file_untouched(tmp_path):
     before = src.read_bytes()
     assert go("new", "--reuse-baseline", str(src))[0] == 0
     assert src.read_bytes() == before
+
+
+def test_a_source_with_missing_results_is_not_reused():
+    assert reuse_problems(replace(usable(), missing="note"), header()) == ["it is missing results"]

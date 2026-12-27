@@ -1361,7 +1361,8 @@ def _compare(args) -> int:
             why = NO_CONTROL if r.control == NO_CONTROL else f"{NOT_MEASURABLE}: {printable(reason)}"
             print(f"{r.objective.value} {side}: {why}")
     for label, warnings in (("before", comparison.before_warnings), ("after", comparison.after_warnings)):
-        for w in warnings:
+        short = (before if label == "before" else after).missing
+        for w in filter(None, (short, *warnings)):
             print(f"WARNING ({label}): {printable(w)}")
     return 0
 

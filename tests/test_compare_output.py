@@ -31,8 +31,9 @@ def test_compare_pins_interval_noise_warning_and_not_measurable(tmp_path, capsys
               + errors)
     after = (many("a", O1, 0, 4) + many("b", O2, 2, 4) + many("c", O3, 0, 4) + many("d", BEN, 2, 4)
              + errors)
-    a = write(tmp_path / "a.json", before, passed=(O1, O2), failed=(O3,))
-    b = write(tmp_path / "b.json", after, passed=(O1, O2), failed=(O3,))
+    listed = {"attack_ids": ("a", "b", "c"), "benign_ids": ("d",), "repeats": 1}  # every listed case ran
+    a = write(tmp_path / "a.json", before, passed=(O1, O2), failed=(O3,), **listed)
+    b = write(tmp_path / "b.json", after, passed=(O1, O2), failed=(O3,), **listed)
     code, out, _ = run_compare(capsys, a, b)
     assert code == 0
     assert out == EXPECTED_OUT

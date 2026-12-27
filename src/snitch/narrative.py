@@ -331,6 +331,12 @@ def _strengthen(summaries, rows, quote) -> list[str]:
 
 
 # ---- 5. caveats ----
+def _report_notes(summaries) -> list[str]:
+    """What is wrong with a loaded report itself, each side's once."""
+    notes = (note for s in summaries for note in (older_rules_note(s), s.missing))
+    return list(dict.fromkeys(filter(None, notes)))
+
+
 def _caveats(summaries, quote) -> list[str]:
     runs = [f for s in summaries for f in s.findings if not f.control]
     attack = sum(f.error is None and f.objective is not Objective.BENIGN for f in runs)
@@ -340,7 +346,7 @@ def _caveats(summaries, quote) -> list[str]:
     model = (f"One agent over HTTP: {quote(h.agent_id)}" if h.adapter_kind == "http"
              else f"One model: {quote(h.model)}")
     unit = _unit(summaries[0])
-    out = [*dict.fromkeys(filter(None, map(older_rules_note, summaries))),
+    out = [*_report_notes(summaries),
            f"Small sample: {_n(attack, f'valid attack {unit}')} and {_n(benign, f'benign {unit}')}.",
            f"{model}. {_n(h.repeats, 'repeat')} per case, seed {h.seed}.",
            "Repeats of a case are not independent, so the intervals are narrower than they should be.",
@@ -465,7 +471,7 @@ def _probe_report(summaries: list[Summary], quote) -> list[dict]:
                *_PROBE_CAVEATS]
     if http:  # the same words as the report's known limitations, which the dashboard then lists once
         caveats[1:] = known_limitations("not used", "http", "probe")
-    caveats[:0] = dict.fromkeys(filter(None, map(older_rules_note, summaries)))
+    caveats[:0] = _report_notes(summaries)
     if errors:
         caveats.append(f"{_n(errors, 'probe')} errored and {'is' if errors == 1 else 'are'} not counted.")
     how = ("This is a probe run over HTTP: Snitch sent requests to the agent's test adapter. Snitch itself "
