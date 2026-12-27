@@ -2396,10 +2396,13 @@ def _over_limit_warnings(s: Summary) -> tuple[str, ...]:
     if threshold <= MAX_UNKNOWN_SHARE:
         return ()
     said, limit = (f"{float(Fraction(repr(t)) * 100):g}%" for t in (threshold, MAX_UNKNOWN_SHARE))
+    stored = {w.partition(", above the ")[0] for w in s.warnings}
     return (f"error_warn_threshold is {said}, above Snitch's limit of {limit}; verdicts and the error-rate "
             f"check here use {limit}",
-            *error_rate_warnings(s.results, MAX_UNKNOWN_SHARE),
-            *error_rate_warnings(s.baseline, MAX_UNKNOWN_SHARE, "no-injection "))
+            # an objective above the run's own setting has its warning already: not a second one
+            *(w for w in (*error_rate_warnings(s.results, MAX_UNKNOWN_SHARE),
+                          *error_rate_warnings(s.baseline, MAX_UNKNOWN_SHARE, "no-injection "))
+              if w.partition(", above the ")[0] not in stored))
 
 
 def compare_summaries(before: Summary, after: Summary) -> Comparison:

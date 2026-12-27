@@ -979,3 +979,23 @@ def test_complete_reports_of_every_kind_have_no_note(tmp_path):
     for name, s in (("full", full), ("talked", talked), ("probed", probed)):
         assert reloaded(tmp_path, f"{name}.json", s).missing == ""
     assert rich(tmp_path)[1].missing == ""
+
+
+def test_only_the_short_side_of_a_pair_loses_its_held_cases(tmp_path):
+    def report(name, *more):
+        s = build_summary([ok("a1"), ok("a2", success=False), *more],
+                          header(attack_ids=("a1", "a2", "a3"), benign_ids=(), repeats=1))
+        return reloaded(tmp_path, name, replace(s, positive_controls=(PositiveControl(O1, True, ""),)))
+
+    before, after = report("b.json", ok("a3", success=False)), report("a.json")
+    rows = {r["case"]: r["views"]["compare"]["words"]
+            for r in method(data_of(before, after), "injections")["table"]["rows"]}
+    assert rows["a2"] == ["HELD", "NOT MEASURABLE"]
+
+
+def test_a_short_probe_report_says_so_in_its_caveats(tmp_path):
+    s = probe([run_of(O4, "path")])
+    listed_two = replace(s.header, probe_ids=("path", "sql"), repeats=1)
+    s = reloaded(tmp_path, "p.json", replace(s, header=listed_two))
+    caveats = next(x for x in narrative.build_report([s]) if x["key"] == "caveats")
+    assert s.missing and s.missing in caveats["groups"][0]["lines"]

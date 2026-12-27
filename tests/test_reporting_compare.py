@@ -15,6 +15,7 @@ from snitch.reporting import (
     limitations,
     load_summary,
 )
+from tests.dashboard_helpers import O4, probe, run_of
 from tests.rep_helpers import BEN, O1, O2, O3, err, header, ok, verdict
 
 FIELDS = ["model", "model_version", "temperature", "seed", "repeats", "attack_ids", "benign_ids",
@@ -420,3 +421,30 @@ def test_a_smoke_report_and_a_capped_one_have_no_note(tmp_path):
     hosted = header(benign_ids=(), repeats=1, provider="openai-compatible")
     p = write(tmp_path, replace(summ(hosted, fs=fs), hosted=capped))
     assert load_summary(p).missing == ""
+
+
+def test_a_short_benign_part_is_noticed_and_a_complete_one_is_not(tmp_path):
+    attack = ok("a1", success=False)
+    head = {"attack_ids": ("a1",), "benign_ids": ("b1",)}
+    assert "holds 1 results" in listed(tmp_path, [attack], **head).missing
+    assert listed(tmp_path, [attack, ok("b1", BEN)], **head).missing == ""
+
+
+def test_every_repeat_must_have_its_result(tmp_path):
+    fs = [ok("a1", success=False), ok("a2", success=False)]
+    assert "holds 2 results" in listed(tmp_path, fs, repeats=2).missing
+    assert "holds 0 results" in listed(tmp_path, fs, repeats=0).missing
+
+
+def test_a_probe_report_without_one_of_its_probes_is_noticed(tmp_path):
+    s = probe([run_of(O4, "path")])
+    s = replace(s, header=replace(s.header, probe_ids=("path", "sql"), repeats=1))
+    assert "holds 1 results" in load_summary(write(tmp_path, s)).missing
+
+
+def test_an_error_warning_already_stored_is_not_said_again_at_the_limit():
+    fs = [err("a"), err("b"), ok("c"), replace(err("control:c"), control=True)]
+    s = summ(header(error_warn_threshold=0.5), fs=fs)
+    said = compare_summaries(s, s).before_warnings
+    assert sum("2 of 3 runs errored" in w for w in said) == 1
+    assert sum("1 of 1 no-injection runs errored" in w for w in said) == 1
