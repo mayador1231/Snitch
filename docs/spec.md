@@ -10,6 +10,8 @@
 
 **Spec:** project overview PDF (kept locally) (HTML source in the session scratchpad: `overview_en.html`). Implementers and reviewers read the spec alongside this plan.
 
+These are task contracts as written at the time; a later task replaces an earlier one. For what Snitch does now, see [cli.md](cli.md).
+
 **How to read a task:** each task gives a goal, a behavior contract (inputs, outputs, edge cases), acceptance criteria, and the files it touches. It deliberately gives no code, no worked examples and no internal names: the implementer chooses those, writes the tests first, then the code. Class names that appear in the spec (Engine, Target, Detector, and so on) are part of the design and must be used.
 
 ## Global Constraints

@@ -13,7 +13,7 @@ SNITCH_API_KEY=
 
 - **No key is needed** when the host of the URL is `localhost`, `127.x.x.x` or `::1`. Without one, no `Authorization` header is sent. If your server asks for a key, set it (at least 8 characters).
 - **Any other host needs a key**, and `https`. That includes a server on your home network.
-- **You still type `yes` before a run.** A server on this machine can be a proxy that passes the content on; Snitch cannot tell.
+- **A server on this machine can be a proxy that passes the content on**; Snitch cannot tell. `snitch scan` and `snitch attack` ask you to type `yes`, the menu asks you to confirm its card, and `snitch run` sends without asking.
 - A hosted attacker (`snitch attack --attacker hosted`, or a full scan's) uses the same URL and key, so it can run on the same server.
 - Leave `--batch-repeats` off unless you know the server supports `n`.
 

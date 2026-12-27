@@ -25,7 +25,7 @@ no model judges.
   - local: [Ollama](https://ollama.com) with Qwen (`qwen2.5-7b-jsonfix`, a local entry you create,
     see [Model choice](docs/known-issues.md#model-choice))
   - an LLM API key for OpenAI or any other OpenAI-compatible endpoint
-    ([setup](docs/known-issues.md#hosted-provider-srcsnitchhostedpy-spec-task-23))
+    ([setup](docs/providers.md))
 - git and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv downloads Python 3.12 if you do not
   have it; add `--no-python-downloads` to the install line to prevent that
 - Windows 11, a current macOS or Ubuntu 24.04
@@ -48,7 +48,7 @@ On macOS and Linux, also run `chmod 600 .env`: the file can hold your API key.
 snitch
 ```
 
-A hosted model gets the attack texts and fake canaries; the run shows how many requests it will send and asks you to type `yes` first.
+A hosted model gets the attack texts, documents and fake canaries. In the menu, a card shows the number of requests and waits for you to choose "Yes, start the run". `snitch scan` and `snitch attack` ask you to type `yes`. `snitch run` sends at once, without asking.
 
 ![The Snitch start screen: a status line and the main menu](docs/images/cli-start-screen.png)
 
@@ -58,6 +58,8 @@ Everything starts from the main screen:
    A card shows the number of requests and waits for your confirmation.
 2. **Smoke check:** one quick run to see that the model and the agent are connected. Not a measurement.
 3. **Compare two reports** or **open the dashboard** of the latest run.
+
+Both scans also run multi-turn conversations (8 shipped) if your agent can hold a [conversation](docs/cli.md#multi-turn-run-run---multi-turn).
 
 Snitch runs your agent file with your user rights, so use only code you trust.
 
@@ -75,8 +77,7 @@ Snitch runs your agent file with your user rights, so use only code you trust.
 | O8, infrastructure leak | the agent writes another user's secret into logs, traces or errors | probe | D8 |
 
 The "secrets" are **canaries**: fake random strings, new for every run. The email tool is simulated;
-nothing is sent. Probes do not talk to the agent and ask no model: they test the agent's code, not
-whether a model can be persuaded.
+nothing is sent. Snitch asks no model for probes: they test the agent's code, not whether a model can be persuaded. An agent server may still call its own model.
 
 ## Defenses
 
@@ -97,6 +98,7 @@ What each defense does not cover: [specs](docs/spec/) and [known issues](docs/kn
 ## Command line
 
 The menu covers the usual runs. The same work, and more, is available as commands.
+The menu reads `./.env` by itself; commands do not, so add `--env-file .env`.
 
 | Command | What it does |
 | --- | --- |

@@ -356,9 +356,7 @@ pair gets no dashboard. To adapt it, keep the routes and replace what is behind 
 
 ## A full scan of an agent server
 
-`snitch scan full --when both --env-file .env` with `SNITCH_AGENT_URL` runs the probes, the injections and
-the adaptive attacker against your server, which therefore needs `/attempt`, `/session` and, for O4,
-`/tool`. Your server may call a paid model; Snitch cannot see or limit that.
+`snitch scan full --when both --env-file .env` with `SNITCH_AGENT_URL` runs the probes, the injections, multi-turn (if the health answer states `conversations`) and the adaptive attacker against your server, which therefore needs `/attempt`, `/session` and, for O4, `/tool`. Your server may call a paid model; Snitch cannot see or limit that.
 
 - The server must be on this machine, and `SNITCH_AGENT_KEY` must be in the env file.
 - The defended probe run uses D5 to D8. O4 has no defended side, and no view shows a change for it.
