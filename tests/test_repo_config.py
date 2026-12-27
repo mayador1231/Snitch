@@ -1620,7 +1620,7 @@ DOCS = {
         "real attack wording", "email tool never sends",
         "to report a vulnerability, use github's \"report a vulnerability\" button",
         "security tab of this repository", "private vulnerability reporting is enabled",
-        "no attack success rates are published",
+        "rates from one run of one demo agent with one model. they are not a benchmark",
         "do not put vulnerability details in a public place",
         "never include real secrets or other people's data"]),
 }

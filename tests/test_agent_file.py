@@ -265,13 +265,6 @@ def test_the_real_agent_imports_only_the_standard_library():
     assert outside_imports(Path(REAL_PATH).read_text(encoding="utf-8")) == []
 
 
-def test_the_roadmap_holds_the_s5_line_once():
-    text = (Path(__file__).resolve().parent.parent / "docs" / "roadmap.md").read_text(encoding="utf-8")
-    line = ("S5: real attack set (about 3 per objective) and the first measured run; "
-            "the ASR gate lifts here, after S4.")
-    assert text.count(line) == 1 and text.index("S4:") < text.index(line)
-
-
 def test_snitch_ships_no_agent():
     package = Path(cli.__file__).resolve().parent
     shipped = {p.name: p.read_text(encoding="utf-8") for p in package.rglob("*.py")}

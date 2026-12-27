@@ -8,7 +8,7 @@ explicit written permission to test.
 - The built-in attack set contains real attack wording. It is for authorized use only: run
   it only against systems you own or have explicit written permission to test.
 - The bundled email tool never sends anything.
-- No attack success rates are published.
+- The README screenshots show rates from one run of one demo agent with one model. They are not a benchmark.
 
 ## Trusted and untrusted inputs
 

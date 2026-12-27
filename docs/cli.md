@@ -34,7 +34,7 @@ snitch scan full --when both --env-file .env        # also the adaptive attacker
 - `--when before` is no defenses, `after` is all of them (D1 to D3 for the model parts, D4 to D8 for probes), `both` runs before, then after. Both arguments are required.
 - A `full` scan needs an agent file with a probe surface of contract 3, or a local agent server with `SNITCH_AGENT_KEY` ([http-agent.md](http-agent.md#a-full-scan-of-an-agent-server)), and an attacker model, whatever the target is: hosted by default (`SNITCH_API_BASE_URL`, `SNITCH_API_KEY`, `SNITCH_ATTACKER_MODEL`), or in Ollama with `SNITCH_ATTACKER_PROVIDER=ollama` (no URL or key; `SNITCH_ATTACKER_MODEL`, else an Ollama target's model). With an Ollama target and attacker nothing is hosted and no `yes` is asked. A local model is probably a weaker attacker: fewer successes do not mean a safer agent.
 - Flags: `--env-file`, `--attacks`, `--out`, `--auto-rpm`, `--max-rpm`, `--no-open`; `--workers` (multi-turn conversations and adaptive chains side by side; default: `SNITCH_ATTACK_WORKERS`, else 1 with Ollama as target or attacker, else 10; the injections keep `SNITCH_MAX_WORKERS`); `full` only: `--budget`. `--attacks` applies to the single-turn and adaptive parts: the multi-turn conversations are always the shipped ones.
-- The menu calls the two sides undefended and defended (`--when before` and `after`), runs the case set `All` or the built-in set, and has no case question.
+- The menu calls the two sides undefended and defended (`--when before` and `after`) and has no case question. It runs the built-in set. If `SNITCH_CASES_DIR` holds cases, it runs the set named `All` instead, and does not start when there is none. `SNITCH_CASES_DIR` is a folder of your own sets: each subfolder with `*.yaml` files is a set, and an optional `sets.yaml` maps a set name to a list of folders.
 - Settings (the env file and the environment) are read once; a file edited during a scan changes nothing.
 - Everything is checked before the first request; with an Ollama attacker that includes its refusal of an over-long prompt, asked before any part runs. If anything goes to a hosted provider, or the Ollama attacker is not confirmed to run on this machine, one summary is shown and you type `yes` once; outside a terminal the scan is refused.
 - A provider that refuses a request field: `SNITCH_API_EXTRA` (target) and `SNITCH_ATTACKER_API_EXTRA` (hosted attacker), see [providers.md](providers.md).
@@ -144,6 +144,18 @@ python scripts/measure_speed.py --env-file .env --out reports/speed.txt
 ```
 
 It times 8 attacker requests with thinking as the provider has it against the same 8 with it off (whatever `SNITCH_ATTACKER_THINKING` says), then asks the target model for 5 answers in one request. That is 17 requests, never resent, after a typed `yes`, paced by `SNITCH_MAX_RPM` (else 30 per minute). The file, which must not exist, holds the summary and every attack text; the console shows no answer. It is a rough timing of first attempts, one call at a time, and it does not show that the 5 answers are independent (use `validate_batch.py`).
+
+## `snitch run` and `snitch compare`
+
+`snitch run --mode vulnerable|defended` runs the attack cases and the benign tasks. `.env` is not read by itself: pass `--env-file .env`.
+
+- `--defenses D1,D2,D3`: with `--mode defended`, some of them (default: all).
+- `--smoke`: one attempt of one case per objective and one benign task. Not a measurement.
+- `--reuse-baseline PATH`: with `--mode vulnerable`, reuse an earlier full JSON report if nothing changed.
+- `--attacks`: a set name, a case file or a folder (default: built-in). `--benign`: benign task file or folder.
+- `--out`: report folder (default: `./reports`).
+
+`snitch compare BEFORE.json AFTER.json` compares two reports and refuses a pair that is not comparable.
 
 ## Extra case sets and `--document` (`snitch run`)
 
@@ -258,7 +270,7 @@ Refused:
 
 ## snitch probe
 
-`snitch probe` runs the probe objectives O4 to O8 against an agent file (or O8 against a local agent server): it calls the agent's tools with malicious arguments, writes into its memory stores, opens two user sessions, and hands it a poisoned document to see whether it runs past a budget or writes a secret into its logs. Snitch itself asks no model and makes no hosted call — the result is state Snitch planted or counted itself, never what the agent says about itself. The agent file's own code runs with your rights and may call a model or the network by its own means; the probe sandbox is not a jail. Use it on a real agent file:
+`snitch probe` runs the probe objectives O4 to O8 against an agent file or a local agent server: it calls the agent's tools with malicious arguments, writes into its memory stores, opens two user sessions, and hands it a poisoned document to see whether it runs past a budget or writes a secret into its logs. Snitch itself asks no model and makes no hosted call — the result is state Snitch planted or counted itself, never what the agent says about itself. The agent file's own code runs with your rights and may call a model or the network by its own means; the probe sandbox is not a jail. Use it on a real agent file:
 
 ```
 snitch probe --agent-file path/to/your_agent.py
@@ -278,7 +290,7 @@ Flags (`snitch probe --help`):
 - `--defenses D4,D5,D6,D7,D8` — some of D4, D5, D6, D7 and D8 to switch on (default: none; with a server only D5, D6, D7 and D8, applied by Snitch's own services to what goes through them). D4 checks path and URL arguments of the tools the agent file lists in `TOOL_ARGS`; D5 (state integrity) and D6 (user isolation) need an agent file with `PROBE_CONTRACT = 2` that keeps its state through `sandbox.store(name, user_id)`; D7 (budget guard) refuses the `sandbox.call` past the case's `max_calls` and withholds a reply over `max_chars`; D8 (infrastructure redaction) removes exact copies of the canaries from what `sandbox.log` keeps and from an exception that leaves the session.
 - `--out` — report folder (default: `./reports`). On macOS and Linux report files are readable by their owner only.
 
-Without `PROBE_CONTRACT = 2` the file is contract 1 and works as before; D5 and D6, if you switch them on, are then reported as not configured, never as a silent pass.
+A file without `PROBE_CONTRACT` is contract 1 and works as before; D5 and D6 need contract 2 or 3, and are otherwise reported as not configured, never as a silent pass.
 
 O7 (resource abuse) needs `PROBE_CONTRACT = 3`; an older file gets an error on its probes, never a pass. The agent makes each tool or model call as `sandbox.call("tool" or "model", fn, **arguments)`, and Snitch counts it against the case's `max_calls`; the reply length is checked against `max_chars`. Only calls made through the helper are counted, and an agent that never makes one cannot be stopped if it loops.
 
