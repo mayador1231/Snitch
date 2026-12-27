@@ -471,3 +471,9 @@ def test_a_path_given_to_the_command_is_checked_before_it_is_opened(root, monkey
     network_stub(monkeypatch, root / linked)
     with pytest.raises(CaseFileError, match=re.escape(f"{root / linked}{REFUSED}")):
         cli.load_attack_set(str(root / linked))
+
+
+def test_a_repeated_folder_name_gives_the_resolved_folder_again(root):
+    sets_yaml(root, "one: [attacks/encoding/.., attacks/encoding/..]\n")
+    attacks = (root / "attacks").resolve()
+    assert case_sets.local_sets(str(root))["one"] == [attacks, attacks]

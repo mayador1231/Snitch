@@ -448,3 +448,17 @@ def test_an_error_warning_already_stored_is_not_said_again_at_the_limit():
     said = compare_summaries(s, s).before_warnings
     assert sum("2 of 3 runs errored" in w for w in said) == 1
     assert sum("1 of 1 no-injection runs errored" in w for w in said) == 1
+
+
+def test_an_attack_and_a_task_sharing_an_id_are_counted_apart(tmp_path):
+    fs = [ok("x", success=False), ok("x", BEN)]
+    assert listed(tmp_path, fs, attack_ids=("x",), benign_ids=("x",)).missing == ""
+
+
+def test_a_report_with_a_negative_repeat_does_not_load(tmp_path):
+    p = write(tmp_path, summ(header(attack_ids=("a1",), benign_ids=(), repeats=1), fs=[ok("a1")]))
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["findings"][0]["repeat"] = -1
+    p.write_text(json.dumps(d), encoding="utf-8")
+    with pytest.raises(ReportFormatError, match="repeat must not be negative"):
+        load_summary(p)

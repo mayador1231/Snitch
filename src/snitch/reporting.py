@@ -903,7 +903,7 @@ def _missing_note(s: Summary) -> str:
         return ""
     attacked, benign = {*h.attack_ids, *h.probe_ids}, set(h.benign_ids)
     held = {(f.objective is Objective.BENIGN, f.case_id, f.repeat) for f in s.findings
-            if not f.control and 0 <= f.repeat < h.repeats
+            if not f.control and f.repeat < h.repeats
             and f.case_id in (benign if f.objective is Objective.BENIGN else attacked)}
     cases = len(attacked) + len(benign)
     # repeats comes from the file and may be huge: only multiplied and compared
