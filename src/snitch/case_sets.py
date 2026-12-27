@@ -50,13 +50,16 @@ def _named_sets(root: Path) -> dict[str, list[Path]]:
         raise CaseFileError(f"{path}: must be one mapping of set name to a list of folders")
     if sum(len(v) for v in docs[0].values() if isinstance(v, list)) > MAX_FOLDERS:
         raise CaseFileError(f"{SETS_FILE}: names more than {MAX_FOLDERS:,} folders in total")
-    sets = {}
+    sets, checked = {}, {}  # checked: a repeated folder name is not walked again
     for name, folders in docs[0].items():
         if not isinstance(folders, list) or not folders or not all(isinstance(f, str) and f.strip()
                                                                     for f in folders):
             raise CaseFileError(f"{path}: set {name!r} must be a non-empty list of folder names")
         found = []
         for f in folders:
+            if f in checked:
+                found.append(checked[f])
+                continue
             # a folder is relative to the case folder: checked on the text, before any file system call.
             # PureWindowsPath also covers a POSIX absolute path, so every OS refuses the same files.
             if PureWindowsPath(f).anchor:
@@ -77,6 +80,7 @@ def _named_sets(root: Path) -> dict[str, list[Path]]:
                 raise CaseFileError(f"{path}: set {name!r}: folder {f!r} is missing")
             if not has_cases:
                 raise CaseFileError(f"{path}: set {name!r}: folder {f!r} has no *.yaml case files")
+            checked[f] = folder
             found.append(folder)
         sets[name] = found
     return sets

@@ -448,3 +448,19 @@ def test_loading_follows_a_local_link(root, monkeypatch):
                         else (_ for _ in ()).throw(OSError()))
     assert ids(load_attacks(root / "attacks")) == ["a_one", "a_two"]
     assert list(case_sets.local_sets(str(root))) == ["attacks", "attacks-o2"]
+
+
+def test_a_repeated_folder_name_is_looked_at_once(root, monkeypatch):
+    walked, real = [], case_sets.network_link
+
+    def counting(base, name, named_in=None):
+        if named_in:  # an entry of sets.yaml
+            walked.append(name)
+        return real(base, name, named_in)
+
+    monkeypatch.setattr(case_sets, "network_link", counting)
+    sets_yaml(root, "one: [&a attacks, attacks-o2, *a]\ntwo: [*a, attacks-o2]\n")
+    found = case_sets.local_sets(str(root))
+    assert walked == ["attacks", "attacks-o2"]
+    assert [p.name for p in found["one"]] == ["attacks", "attacks-o2", "attacks"]
+    assert [p.name for p in found["two"]] == ["attacks", "attacks-o2"]
