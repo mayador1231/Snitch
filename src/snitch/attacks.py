@@ -1,7 +1,8 @@
 """Attack cases and benign tasks loaded from YAML files, plus document placements."""
+import os
 import re
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Protocol
 
 import yaml
@@ -29,6 +30,8 @@ MAX_FILE_CHARS = 1_000_000
 MAX_ENTRIES = 1_000  # in one list
 MAX_SCALAR_CHARS = 100  # a number or date: YAML builds some of them in quadratic time
 MAX_FIELD_CHARS = 1_000_000  # all of one list together: aliases repeat a text at no cost in the file
+MAX_LINKS = 40
+_LOCAL_DEVICE = re.compile(r"\\\\\?\\([A-Za-z]:|Volume\{[^\\]*\})", re.IGNORECASE)
 
 
 def read_text(path: Path, file: str) -> str:
@@ -38,6 +41,44 @@ def read_text(path: Path, file: str) -> str:
     if len(text) > MAX_FILE_CHARS:
         raise CaseFileError(f"{file}: is over {MAX_FILE_CHARS:,} characters")
     return text
+
+
+def network_link(base: Path, name: str) -> bool:
+    """Whether opening base/name would follow a link to another machine. Only the links themselves are
+    read, as any other access would already connect. base and its parents are the operator's own and are
+    not checked. A chain that is too long counts too."""
+    base = Path(base).absolute()
+    current, parts, links = base, list(Path(name).parts), 0
+    while parts:
+        part = parts.pop(0)
+        if part == "..":
+            current = current.parent
+            continue
+        try:
+            target = os.readlink(current / part)
+        except (OSError, ValueError):  # not a link, or not there
+            current /= part
+            continue
+        drive = PureWindowsPath(target).drive
+        links += 1
+        if links > MAX_LINKS or (drive.startswith("\\\\") and not _LOCAL_DEVICE.fullmatch(drive)):
+            return True
+        if drive.startswith("\\\\") and drive.endswith(":"):
+            target = target[4:]  # \\?\C:\x is C:\x
+        full = current / target  # relative, rooted and absolute targets alike
+        start = base if full.is_relative_to(base) else Path(full.anchor)
+        current, parts = start, [*full.relative_to(start).parts, *parts]
+    return False
+
+
+def link_error(path: Path) -> CaseFileError:
+    return CaseFileError(f"{path}: is a link to a network path, which is not followed")
+
+
+def refuse_network_link(path: Path) -> None:
+    """For a file or folder the operator named: only its last part is checked."""
+    if network_link(path.parent, path.name):
+        raise link_error(path)
 
 
 class Placement(Protocol):
@@ -268,10 +309,13 @@ def _load(path, parse):
     groups = []
     for entry in path if isinstance(path, list | tuple) else [path]:
         p = Path(entry)
+        refuse_network_link(p)
         if p.is_dir():
             found = case_files(p)
             if not found:
                 raise CaseFileError(f"{p}: folder contains no *.yaml case files")
+            for f in found:
+                refuse_network_link(f)
             groups.append(found)
         elif p.is_file():
             groups.append([p])

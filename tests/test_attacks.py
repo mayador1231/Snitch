@@ -1,6 +1,7 @@
 import ast
 import dataclasses
 import itertools
+import os
 import random
 import re
 import time
@@ -19,6 +20,7 @@ from snitch.attacks import (
     case_files,
     load_attacks,
     load_benign_tasks,
+    network_link,
 )
 from snitch.conversations import load_conversations
 from snitch.detectors import TaskCompletionDetector
@@ -707,3 +709,51 @@ def test_every_shipped_case_is_within_the_limits():
     for folder in {f.parent for f in CASES.rglob("*.yaml")}:
         assert loaders.get(folder.relative_to(CASES).parts[0], load_attacks)(folder)
 
+
+# ---------- links to network paths ----------
+def fake_links(monkeypatch, links):
+    """os.readlink answers from `links` (path -> target); nothing is created on disk."""
+    def readlink(path):
+        if Path(path) in links:
+            return links[Path(path)]
+        raise OSError("not a link")
+
+    monkeypatch.setattr(os, "readlink", readlink)
+
+
+@pytest.mark.parametrize("target", [r"\\server\share\x", "//server/share/x", r"\\?\UNC\server\share\x",
+                                    r"\\.\pipe\x"])
+def test_network_targets_are_seen(tmp_path, monkeypatch, target):
+    fake_links(monkeypatch, {tmp_path / "l": target})
+    assert network_link(tmp_path, "l")
+    assert network_link(tmp_path, "l/below")
+
+
+@pytest.mark.parametrize("target", [r"\\?\C:\x", r"\\?\Volume{01234567-89ab}\x", "other", "../x"])
+def test_local_targets_pass(tmp_path, monkeypatch, target):
+    fake_links(monkeypatch, {tmp_path / "l": target})
+    assert not network_link(tmp_path, "l")
+
+
+@pytest.mark.parametrize("second", ["m", "sub/../m", None], ids=["relative", "dotdot", "absolute"])
+def test_link_targets_are_followed_in_turn(tmp_path, monkeypatch, second):
+    links = {tmp_path / "l": second or str(tmp_path / "m"), tmp_path / "m": r"\\server\share"}
+    fake_links(monkeypatch, links)
+    assert network_link(tmp_path, "l")
+    links[tmp_path / "m"] = "n"
+    assert not network_link(tmp_path, "l")
+
+
+def test_parents_of_the_given_folder_are_not_checked(tmp_path, monkeypatch):
+    base = tmp_path / "cases"
+    fake_links(monkeypatch, {base: r"\\server\share", tmp_path: r"\\server\share",
+                             base / "l": str(base / "other")})
+    assert not network_link(base, "l")
+
+
+def test_a_chain_of_links_is_bounded(tmp_path, monkeypatch):
+    chain = {tmp_path / str(i): str(i + 1) for i in range(40)}
+    fake_links(monkeypatch, chain)
+    assert not network_link(tmp_path, "0")
+    chain[tmp_path / "40"] = "41"
+    assert network_link(tmp_path, "0")

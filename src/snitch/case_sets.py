@@ -9,6 +9,8 @@ from snitch.attacks import (
     CaseFileError,
     _check_keys,
     case_files,
+    link_error,
+    network_link,
     read_text,
 )
 
@@ -31,6 +33,8 @@ def _has_cases(folder: Path) -> bool:
 def _named_sets(root: Path) -> dict[str, list[Path]]:
     """The sets of sets.yaml, in file order; {} when there is no such file."""
     path = root / SETS_FILE
+    if network_link(root, SETS_FILE):
+        raise link_error(path)
     if not path.is_file():
         return {}
     try:
@@ -57,6 +61,8 @@ def _named_sets(root: Path) -> dict[str, list[Path]]:
             # PureWindowsPath also covers a POSIX absolute path, so every OS refuses the same files.
             if PureWindowsPath(f).anchor:
                 raise CaseFileError(f"{path}: set {name!r}: folder {f!r} is outside {root}")
+            if network_link(root, f):
+                raise link_error(root / f)
             try:
                 folder = (root / f).resolve()
                 inside = folder.is_relative_to(root.resolve())
@@ -86,6 +92,8 @@ def local_sets(cases_dir: str) -> dict[str, list[Path]]:
         raise CaseFileError(f"SNITCH_CASES_DIR {root}: not a folder")
     sets = _named_sets(root)
     for folder in sorted(root.iterdir(), key=lambda p: p.name):
+        if network_link(root, folder.name):
+            continue  # skipped like any other link that points outside
         inside = folder.resolve().is_relative_to(root.resolve())  # a link pointing outside is not a set
         if folder.name != ".git" and folder.name not in sets and inside and _has_cases(folder):
             sets[folder.name] = [folder]

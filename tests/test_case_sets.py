@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from snitch import case_sets, cli, start_screen
-from snitch.attacks import CaseFileError
+from snitch.attacks import CaseFileError, load_attacks
 from snitch.config import ConfigError, Settings
 from snitch.engine import _control_cases
 from snitch.models import Objective
@@ -393,3 +393,58 @@ def test_sets_yaml_size_limit(root):
     with pytest.raises(CaseFileError, match=r"sets\.yaml: is over 1,000,000 characters"):
         case_sets.local_sets(str(root))
 
+
+def network_stub(monkeypatch, link):
+    """`link` reads as a link to another machine; following it in any way fails the test."""
+    def readlink(path):
+        if Path(path) == link:
+            return r"\\127.0.0.1\share\x"
+        raise OSError("not a link")
+
+    monkeypatch.setattr(os, "readlink", readlink)
+
+    def guard(owner, name):
+        real = getattr(owner, name)
+
+        def guarded(path, *args, **kwargs):
+            if not isinstance(path, int) and Path(path).is_relative_to(link):
+                pytest.fail(f"{name} followed the link")
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(owner, name, guarded)
+
+    for name in ("stat", "resolve", "open"):
+        guard(Path, name)
+    guard(os, "scandir")
+
+
+REFUSED = ": is a link to a network path, which is not followed"
+
+
+@pytest.mark.parametrize("linked, text", [("sets.yaml", "one: [attacks]\n"),
+                                          ("attacks-o2", "one: [attacks-o2]\n")])
+def test_a_network_link_named_by_sets_yaml_is_refused(root, monkeypatch, linked, text):
+    sets_yaml(root, text)
+    network_stub(monkeypatch, root / linked)
+    with pytest.raises(CaseFileError, match=re.escape(f"{root / linked}{REFUSED}")):
+        case_sets.local_sets(str(root))
+
+
+def test_a_network_subfolder_is_not_a_set(root, monkeypatch):
+    network_stub(monkeypatch, root / "attacks-o2")
+    assert list(case_sets.local_sets(str(root))) == ["attacks"]
+
+
+@pytest.mark.parametrize("given, linked", [("attacks", "attacks"), ("attacks", "attacks/a_two.yaml"),
+                                           ("attacks/a_one.yaml", "attacks/a_one.yaml")])
+def test_loading_refuses_a_network_link(root, monkeypatch, given, linked):
+    network_stub(monkeypatch, root / linked)
+    with pytest.raises(CaseFileError, match=re.escape(f"{root / linked}{REFUSED}")):
+        load_attacks(root / given)
+
+
+def test_loading_follows_a_local_link(root, monkeypatch):
+    monkeypatch.setattr(os, "readlink", lambda p: "attacks-o2" if Path(p) == root / "attacks"
+                        else (_ for _ in ()).throw(OSError()))
+    assert ids(load_attacks(root / "attacks")) == ["a_one", "a_two"]
+    assert list(case_sets.local_sets(str(root))) == ["attacks", "attacks-o2"]
