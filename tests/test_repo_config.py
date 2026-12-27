@@ -838,6 +838,8 @@ SMOKE_STEPS = [
     {"shell": "bash", "run": "snitch compare smoke/*.json"},
     {"shell": "bash", "run": "snitch view smoke/*.json --no-open --out smoke/view.html"},
 ]
+# uv comes from its own hash-locked file.
+INSTALL_UV = "python -m pip install --require-hashes --only-binary :all: -r requirements-uv.txt"
 # The whole workflow, so no trigger, permission, secret, step, `if:`, `continue-on-error`,
 # env or shell setting can be added unnoticed. YAML 1.1 reads the key `on` as boolean True.
 PINNED_WORKFLOW = {
@@ -875,7 +877,7 @@ PINNED_WORKFLOW = {
         "steps": [
             {"uses": CHECKOUT, "with": {"persist-credentials": False}},
             {"uses": SETUP_PYTHON, "with": {"python-version": "3.12"}},
-            {"run": "python -m pip install uv==0.14.0"},
+            {"run": INSTALL_UV},
             {"run": "uv tool install --editable . --python 3.12"},
             {"run": 'test -n "$(ls "$(uv python dir)")"'},
             {"run": '"$(uv tool dir --bin)/snitch" probe --agent-file tests/probe_v3_vulnerable_agent.py'
@@ -931,7 +933,7 @@ PINNED_MACOS = {
             *SMOKE_STEPS,
             # The install check: the install job's commands, so macOS needs one runner.
             {"shell": "bash", "env": {"UV_PYTHON_PREFERENCE": "only-managed"},
-             "run": "python -m pip install uv==0.14.0\n"
+             "run": INSTALL_UV + "\n"
                     "uv tool install --editable . --python 3.12\n"
                     'test -n "$(ls "$(uv python dir)")"\n'
                     '"$(uv tool dir --bin)/snitch" probe --agent-file tests/probe_v3_vulnerable_agent.py'
@@ -1089,10 +1091,10 @@ def test_ci_runs_the_readme_install_line():
 
 def unlocked_installs(text):
     """Every `pip install` line of a workflow that could fetch something the lock does not pin.
-    uv has its own pinned line: the README's install is what those jobs test."""
+    """
     return [line for line in re.findall(r"pip install .*$", text, re.M)
-            if line != "pip install uv==0.14.0"
-            and not re.fullmatch(r"pip install --require-hashes --only-binary :all: -r requirements-ci\.txt"
+            if not re.fullmatch(r"pip install --require-hashes --only-binary :all:"
+                                 r" -r requirements-(ci|uv)\.txt"
                                  r"|pip install --no-build-isolation --no-deps -e \.", line)]
 
 
@@ -1102,10 +1104,11 @@ def test_workflows_install_only_from_the_hash_locked_file(text):
     assert unlocked_installs(text()) == []
     assert unlocked_installs(text().replace("--require-hashes ", "")) != []
     assert unlocked_installs(text() + '      - run: python -m pip install -e ".[dev]"\n') != []
+    assert unlocked_installs(text() + "      - run: python -m pip install uv==0.14.0\n") != []
 
 
-def lock_problems(lock, pyproject):
-    """What pyproject.toml asks for that the lock does not pin, with a hash, at an allowed version."""
+def locked(lock):
+    """The packages a lock file pins with a version and a hash, as {name: version}."""
     entries = re.sub(r"\\\n", " ", lock).splitlines()
     pinned = {}
     for entry in entries:
@@ -1115,6 +1118,12 @@ def lock_problems(lock, pyproject):
         pin = re.match(r"([\w.-]+)==([\d.]+)\s*(?:;|$)", requirement)
         if pin and hashes and all(re.fullmatch(r"[0-9a-f]{64}\s*", h) for h in hashes):
             pinned[pin[1].lower()] = pin[2]
+    return pinned
+
+
+def lock_problems(lock, pyproject):
+    """What pyproject.toml asks for that the lock does not pin, with a hash, at an allowed version."""
+    pinned = locked(lock)
     project = pyproject["project"]
     wanted = [*pyproject["build-system"]["requires"], *project["dependencies"],
               *project["optional-dependencies"]["dev"]]
@@ -1154,6 +1163,25 @@ def test_a_dependency_without_a_hash_is_detected():
     text = re.sub(r"(?m)^(pytest-xdist==\S+).*\n(?:    --hash.*\n)+", r"\1\n", lock_text())
     assert text != lock_text()
     assert lock_problems(text, pyproject()) == ["pytest-xdist"]
+
+
+def uv_lock_text():
+    return (ROOT / "requirements-uv.txt").read_text(encoding="utf-8")
+
+
+def test_uv_is_locked_with_hashes():
+    assert locked(uv_lock_text()) == {"uv": "0.14.0"}
+
+
+@pytest.mark.parametrize("pattern, new", [
+    (r"(?m) \\\n(    --hash.*\n)+", "\n"),  # no hashes
+    (r"--hash=sha256:[0-9a-f]{64}", "--hash=sha256:0"),  # a cut-off hash
+    (r"(?m)^uv==0\.14\.0", "uv>=0.14.0"),  # not an exact version
+])
+def test_an_unlocked_uv_is_detected(pattern, new):
+    text = re.sub(pattern, new, uv_lock_text())
+    assert text != uv_lock_text()
+    assert locked(text) == {}
 
 
 E2E = "test_e2e.py"
@@ -1411,7 +1439,8 @@ def test_override_check_depends_on_where_the_file_is(tmp_path, root, path, expec
     ("needs: [test, install]", "needs: [test]"),
     (" || needs.install.result != 'success'", ""),
     ("os: [windows-latest, ubuntu-24.04]", "os: [windows-latest]"),
-    ("- run: python -m pip install uv==0.14.0", "- run: python -m pip install uv"),
+    ("-r requirements-uv.txt", "uv"),
+    (" --require-hashes --only-binary :all: -r requirements-uv.txt", " -r requirements-uv.txt"),
     ("    env:\n      UV_PYTHON_PREFERENCE: only-managed\n", ""),
     ("- run: uv tool install --editable . --python 3.12\n",
      "- run: uv tool install --editable . --python 3.12 --no-python-downloads\n"),

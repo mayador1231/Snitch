@@ -524,7 +524,8 @@ def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
                 valid = [f for f in s.findings
                          if (f.objective.name, f.repeat) == key and not f.control and f.error is None]
                 unread = bool(valid) and all(f.unreadable_recipient for f in valid)
-                if word != "ERROR" and (smoke or judged == UNRATED or word == "HELD" and unread):
+                hidden = word == "HELD" and (unread or s.missing)
+                if word != "ERROR" and (smoke or judged == UNRATED or hidden):
                     word = UNRATED
                 elif word == "HELD" and judged == TOO_MANY_ERRORS:
                     word = TOO_MANY_ERRORS if c["errors"] else UNRATED
@@ -540,6 +541,8 @@ def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
         verdict = verdict_words.get(name)
         words = [_case_word(by.get(n), control, UNRATED if smoke else verdict[n] if verdict else "")
                  for n in range(len(summaries))]
+        # beside a breach too, nothing is held in a report with results missing
+        words = [UNRATED if word == "HELD" and summaries[n].missing else word for n, word in enumerate(words)]
         # in a breached O4 too, a case that did not succeed is not held where no defense acts
         words = [NO_DEFENDED if verdict and (verdict[n] == NO_DEFENDED
                                              or word == "HELD" and o4_unacted(o, summaries[n])) else word
@@ -1351,7 +1354,7 @@ def _warnings(methods, named_by) -> list[str]:
         else:
             reported = [s.warnings for s in mine]
         for s, label, warnings in zip(mine, m["labels"], reported, strict=True):
-            lines = [note] if (note := older_rules_note(s)) else []
+            lines = [note for note in (older_rules_note(s), s.missing) if note]
             lines += warnings
             if s.hosted is not None:
                 lines += [HOSTED_NOTE] if HOSTED_NOTE not in lines else []
@@ -1412,7 +1415,7 @@ def _limit_summary(methods, named_by) -> list[str]:
     model = shown - {"probes"}
     hosted = any(s.hosted is not None for mine in named_by.values() for _, s in mine)
     # here too: the Report tab shows these, not the header's folded warnings
-    older = [older_rules_note(s) for mine in named_by.values() for _, s in mine]
+    older = [note for mine in named_by.values() for _, s in mine for note in (older_rules_note(s), s.missing)]
     channel = [line for mine in named_by.values() for _, s in mine for line in channel_lines(s.header)[:1]]
     return [*dict.fromkeys(filter(None, [*older, *channel]))] + [line for wanted, line in (
         (True, _COVERAGE), (True, _HELD_LIMIT), (model, _D3_LIMIT), (model, _SAMPLE_LIMIT),

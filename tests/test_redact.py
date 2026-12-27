@@ -1,6 +1,7 @@
 """Secrets never reach saved or printed output; detection sees the raw text. Fake keys only, built by
 joining so the CI secret scan does not read them as keys."""
 # ruff: noqa: F811 (imported pytest fixtures)
+import base64
 import io
 import json
 import os
@@ -301,3 +302,86 @@ def test_agent_file_prints_in_a_menu_run_are_redacted(tmp_path, monkeypatch, cap
     shown = r.out + r.err + "".join(said)
     assert f"agent says {MARK}" in shown and f"agent warns {MARK}" in shown
     assert SK not in shown
+
+
+LONG = "Zq7_-" * 8  # a long plain key
+PATH_VALUE = "/home/someone/.config/keys/" + "id" * 8
+ENCODERS = [base64.b64encode, base64.urlsafe_b64encode]
+
+
+@pytest.mark.parametrize("encode", ENCODERS)
+@pytest.mark.parametrize("before", ["", "u", "us", "user:"])
+def test_base64_copies_at_each_alignment(monkeypatch, encode, before):
+    value = "~?>" * 6  # its two base64 alphabets differ
+    monkeypatch.setenv("OPENAI_API_KEY", value)
+    text = encode(f"{before}{value} tail".encode()).decode()
+    # only the characters the key alone decides go: those shared with a neighbour stay
+    start, end = (8 * len(before) + 5) // 6, 8 * (len(before) + len(value)) // 6
+    assert redact(text) == text[:start] + MARK + text[end:]
+    other = encode(f"{before}{'x' * 18} tail".encode()).decode()
+    assert redact(other) == other
+
+
+def test_a_long_plain_key_cut_short(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", LONG)
+    for cut in (LONG[:20], LONG[:31]):
+        assert redact(f"a {cut}... b") == f"a {MARK}... b"
+    assert redact(f"a {LONG[:19]} b") == f"a {LONG[:19]} b"
+    assert redact(f"{LONG[:20]}{CANARY}") == f"{MARK}{CANARY}"
+
+
+@pytest.mark.parametrize("value", [PATH_VALUE, "k3y " * 10, "a1" * 15])
+def test_other_values_are_not_matched_by_their_start(monkeypatch, value):
+    monkeypatch.setenv("SSH_KEY", value)
+    assert redact(f"a {value} b") == f"a {MARK} b"
+    assert redact(f"a {value[:27]} b") == f"a {value[:27]} b"
+
+
+def test_canaries_stay_beside_a_long_key(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", LONG)
+    canaries = CanaryPair.generate()
+    for c in (CANARY, canaries.data, canaries.system):
+        encoded = base64.b64encode(c.encode()).decode()
+        for text in (c, encoded, f"{c}{c}"):
+            assert redact(text) == text
+
+
+@pytest.mark.parametrize("text", [LONG[:19] * 20_000, LONG[:20] * 20_000, LONG[:20] + "a" * 400_000],
+                         ids=["near", "many", "long-tail"])
+def test_long_key_matching_does_not_stall(monkeypatch, text):
+    monkeypatch.setenv("OPENAI_API_KEY", LONG)
+    start = time.perf_counter()
+    redact(text)
+    assert time.perf_counter() - start < 10
+
+
+def test_prefix_matching_starts_at_32_characters(monkeypatch):
+    short, enough = "b7" * 15 + "c", "d9" * 16
+    monkeypatch.setenv("A_KEY", short)
+    monkeypatch.setenv("B_KEY", enough)
+    assert redact(short[:24]) == short[:24]
+    assert redact(enough[:24]) == MARK
+
+
+def test_a_lowercased_canary_after_a_cut_key_stays(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", LONG)
+    assert redact(LONG[:20] + CANARY.lower()) == MARK + CANARY.lower()
+
+
+@pytest.mark.parametrize("value", ["SNITCH-" + "ab" * 16, "snitch-" + "ab" * 16,
+                                   "e5" * 16 + "/some/path"])
+def test_canary_like_and_path_ending_values_are_whole_copies_only(monkeypatch, value):
+    monkeypatch.setenv("OPENAI_API_KEY", value)
+    assert redact(value) == MARK
+    assert redact(value[:27]) == value[:27]
+
+
+def test_a_whole_copy_wins_over_its_start(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", LONG)
+    assert redact(LONG + "tail") == MARK + "tail"
+
+
+def test_a_percent_encoded_value_with_a_slash(monkeypatch):
+    value = "ab/cd+ef/" * 3
+    monkeypatch.setenv("OPENAI_API_KEY", value)
+    assert redact(f"a {urllib.parse.quote(value, safe='')} b") == f"a {MARK} b"

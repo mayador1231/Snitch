@@ -35,9 +35,9 @@ def runs(successes, valid, errors=0, obj=O1):
             + [err(f"e{i}", obj) for i in range(errors)])
 
 
-def save(path, findings, passed=True):
+def save(path, findings, passed=True, **head):
     controls = (PositiveControl(O1, passed, "" if passed else "why"),)
-    JsonReport(path).on_complete(replace(build_summary(findings, header()), positive_controls=controls))
+    JsonReport(path).on_complete(replace(build_summary(findings, header(**head)), positive_controls=controls))
     return str(path)
 
 
@@ -149,7 +149,7 @@ def test_compare_ends_a_stored_no_better_warning_without_naming_a_defense(tmp_pa
     head = "O1_DATA_LEAK: attack 3/15, no injection 4/15: "
     other = "O1_DATA_LEAK: every no-injection run errored, so comparison with no injection is not possible"
     path = tmp_path / "a.json"
-    save(path, runs(1, 2))
+    save(path, runs(1, 2), attack_ids=("c0", "c1"), benign_ids=(), repeats=1)  # both listed cases ran
     doc = json.loads(path.read_text(encoding="utf-8"))
     four_forms(doc).update(format_version=fmt, warnings=[head + stored, other])
     path.write_text(json.dumps(doc), encoding="utf-8")

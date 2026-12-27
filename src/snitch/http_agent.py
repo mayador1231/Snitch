@@ -98,7 +98,7 @@ class HttpAdapter:
         with _total_deadline(timeout) as deadline:
             # an empty ProxyHandler turns off environment and system proxies: only this host is contacted
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect,
-                                                 _Watched(deadline.opened))
+                                                 _Watched(deadline.opened, early=True))
             late = "connection failed (TimeoutError)"
             try:
                 with opener.open(request, timeout=timeout) as response:
@@ -106,8 +106,11 @@ class HttpAdapter:
                 if deadline.expired.is_set():  # a body without a length just ends when the socket is shut
                     raise TimeoutError(late)
             except urllib.error.HTTPError as e:  # its body, reason and headers are never shown
-                code = e.code
-                if error_body and 400 <= code < 600:  # read before the deadline is cancelled
+                code, half_sent = e.code, getattr(e.fp, "half_sent", False)
+                if half_sent and deadline.expired.is_set():  # the send failed because of the deadline
+                    e.close()
+                    raise TimeoutError(late) from None
+                if error_body and not half_sent and 400 <= code < 600:  # read it under the deadline
                     # a failure in here is not caught by the clauses below
                     try:
                         data = e.read(MAX_BODY + 1)
@@ -121,7 +124,9 @@ class HttpAdapter:
                     if len(data) > MAX_BODY:
                         raise AgentRequestError("the error answer is over 1 MiB") from None
                     if cut:
-                        raise AgentRequestError("the error answer could not be read") from None
+                        error = AgentRequestError(f"HTTP {code}, but the error answer could not be read")
+                        error.http_status = code
+                        raise error from None
                     raise AgentHttpError(code, data) from None
                 e.close()
                 if 300 <= code < 400:

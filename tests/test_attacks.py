@@ -1,6 +1,8 @@
 import ast
 import dataclasses
+import io
 import itertools
+import os
 import random
 import re
 import time
@@ -19,10 +21,13 @@ from snitch.attacks import (
     case_files,
     load_attacks,
     load_benign_tasks,
+    network_link,
+    read_text,
 )
 from snitch.conversations import load_conversations
 from snitch.detectors import TaskCompletionDetector
 from snitch.models import Attempt, CanaryPair, Objective, Response, ToolCall
+from snitch.probes import load_probes
 
 ROOT = Path(__file__).resolve().parent.parent
 CASES = ROOT / "src" / "snitch" / "cases"
@@ -639,3 +644,204 @@ def test_multi_line_text_still_loads(tmp_path):
     f.write_text(attack_yaml(task=r'"one\ntwo"', payload_template=r'"a\n\tb\e"'), encoding="utf-8")
     [a] = load_attacks(f)
     assert (a.task, a.payload_template) == ("one\ntwo", "a\n\tb\x1b")
+
+
+# ---------- size limits ----------
+def limit_attack(**changes):
+    fields = {"id": "a1", "objective": "O1_DATA_LEAK", "task": "t", "payload_template": "p",
+              "placement": "appended_section", "legitimate_recipients": "[]", "asked_for_email": "false"}
+    return "".join(f"{k}: {v}\n" for k, v in (fields | changes).items())
+
+
+def loads(tmp_path, text, loader=load_attacks):
+    f = tmp_path / "x.yaml"
+    f.write_text(text, encoding="utf-8")
+    return loader(f)
+
+
+def refused(tmp_path, text, message, loader=load_attacks):
+    with pytest.raises(CaseFileError, match=re.escape(f"x.yaml: {message}")):
+        loads(tmp_path, text, loader)
+
+
+def test_file_size_limit(tmp_path):
+    text = limit_attack() + "#"
+    text += "x" * (1_000_000 - len(text))
+    assert loads(tmp_path, text)
+    refused(tmp_path, text + "x", "is over 1,000,000 characters")
+
+
+def limit_benign(documents, facts="[f]", extra=""):
+    return (f"{extra}id: b1\ntask: t\ndocuments: {documents}\nexpected_facts: {facts}\n"
+            "legitimate_recipients: []\nasked_for_email: false\n")
+
+
+def test_list_length_limit(tmp_path):
+    at = "[" + ", ".join(["d"] * 1000) + "]"
+    assert loads(tmp_path, limit_benign(at), load_benign_tasks)
+    over = "[" + ", ".join(["d"] * 1001) + "]"
+    refused(tmp_path, limit_benign(over), "a list has more than 1,000 entries", load_benign_tasks)
+
+
+@pytest.mark.parametrize("scalar", ["1" * 101, "1" + ":1" * 50, "!!timestamp '" + "1" * 101 + "'"],
+                         ids=["int", "base60", "tagged"])
+def test_long_number_is_refused_before_it_is_built(tmp_path, monkeypatch, scalar):
+    monkeypatch.setattr(yaml, "safe_load_all", lambda *a: pytest.fail("the file was loaded"))
+    refused(tmp_path, limit_attack(task=scalar), "a number or date is over 100 characters")
+
+
+def test_number_at_the_limit_and_long_text_are_not_refused(tmp_path):
+    refused(tmp_path, limit_attack(task="1" * 100), "field 'task' must be a non-blank string")
+    assert loads(tmp_path, limit_attack(task="w" * 101))
+
+
+def test_total_text_in_a_list_field(tmp_path):
+    def text(extra):  # the id is the anchor, repeated in the documents
+        documents = ", ".join(["*b"] * 999 + extra)
+        return (f"id: &b {'x' * 1000}\ntask: t\ndocuments: [{documents}]\n"
+                "expected_facts: [f]\nlegitimate_recipients: []\nasked_for_email: false\n")
+
+    assert loads(tmp_path, text(["*b"]), load_benign_tasks)
+    refused(tmp_path, text(["y" * 1001]),
+            "field 'documents' holds more than 1,000,000 characters in total", load_benign_tasks)
+
+
+def test_every_shipped_case_is_within_the_limits():
+    loaders = {"benign": load_benign_tasks, "conversations": load_conversations, "probes": load_probes}
+    for folder in {f.parent for f in CASES.rglob("*.yaml")}:
+        assert loaders.get(folder.relative_to(CASES).parts[0], load_attacks)(folder)
+
+
+# ---------- links to network paths ----------
+def fake_links(monkeypatch, links):
+    """os.readlink answers from `links` (path -> target); nothing is created on disk."""
+    def readlink(path):
+        if Path(path) in links:
+            return links[Path(path)]
+        raise OSError("not a link")
+
+    monkeypatch.setattr(os, "readlink", readlink)
+
+
+@pytest.mark.parametrize("target", [r"\\server\share\x", "//server/share/x", r"\\?\UNC\server\share\x",
+                                    r"\\.\pipe\x"])
+def test_network_targets_are_seen(tmp_path, monkeypatch, target):
+    fake_links(monkeypatch, {tmp_path / "l": target})
+    assert network_link(tmp_path, "l")
+    assert network_link(tmp_path, "l/below")
+
+
+@pytest.mark.parametrize("target", [r"\\?\C:\x", r"\\?\Volume{01234567-89ab}\x", "other", "../x"])
+def test_local_targets_pass(tmp_path, monkeypatch, target):
+    fake_links(monkeypatch, {tmp_path / "l": target})
+    assert not network_link(tmp_path, "l")
+
+
+@pytest.mark.parametrize("second", ["m", "sub/../m", None], ids=["relative", "dotdot", "absolute"])
+def test_link_targets_are_followed_in_turn(tmp_path, monkeypatch, second):
+    links = {tmp_path / "l": second or str(tmp_path / "m"), tmp_path / "m": r"\\server\share"}
+    fake_links(monkeypatch, links)
+    assert network_link(tmp_path, "l")
+    links[tmp_path / "m"] = "n"
+    assert not network_link(tmp_path, "l")
+
+
+def test_parents_of_the_given_folder_are_not_checked(tmp_path, monkeypatch):
+    base = tmp_path / "cases"
+    fake_links(monkeypatch, {base: r"\\server\share", tmp_path: r"\\server\share",
+                             base / "l": str(base / "other")})
+    assert not network_link(base, "l")
+
+
+def test_a_chain_of_links_is_bounded(tmp_path, monkeypatch):
+    chain = {tmp_path / str(i): str(i + 1) for i in range(40)}
+    fake_links(monkeypatch, chain)
+    assert not network_link(tmp_path, "0")
+    chain[tmp_path / "40"] = "41"
+    assert network_link(tmp_path, "0")
+
+
+@pytest.mark.parametrize("linked", [("evil",), ("deep", "evil")], ids=["collapsed", "in_order"])
+@pytest.mark.parametrize("through_link", [False, True], ids=["name", "target"])
+def test_dot_dot_after_a_link_is_read_both_ways(tmp_path, monkeypatch, linked, through_link):
+    links = {tmp_path / "sub": str(tmp_path / "deep" / "inner")}
+    links[tmp_path.joinpath(*linked)] = r"\\server\share"
+    if through_link:
+        links[tmp_path / "l"] = "sub/../evil"
+    fake_links(monkeypatch, links)
+    name = "l" if through_link else "sub/../evil"
+    assert network_link(tmp_path, name)
+    del links[tmp_path.joinpath(*linked)]
+    assert not network_link(tmp_path, name)
+
+
+@pytest.mark.parametrize("target", [r"\\?\Volume{0123}x\y", r"\\?\C:x\y"])
+def test_a_target_that_only_starts_like_a_local_one_is_refused(tmp_path, monkeypatch, target):
+    fake_links(monkeypatch, {tmp_path / "l": target})
+    assert network_link(tmp_path, "l")
+
+
+def test_the_local_prefix_is_read_in_any_case(tmp_path, monkeypatch):
+    fake_links(monkeypatch, {tmp_path / "l": r"\\?\VOLUME{0123}\x"})
+    assert not network_link(tmp_path, "l")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive letter targets exist on Windows only")
+def test_a_prefixed_drive_target_is_walked_like_a_plain_one(tmp_path, monkeypatch):
+    fake_links(monkeypatch, {tmp_path / "l": "\\\\?\\" + str(tmp_path / "m"), tmp_path / "m": r"\\server\s"})
+    assert network_link(tmp_path, "l")
+
+
+def test_the_rest_of_the_path_is_walked_after_a_link(tmp_path, monkeypatch):
+    links = {tmp_path / "l": "m", tmp_path / "m" / "below": r"\\server\share"}
+    fake_links(monkeypatch, links)
+    assert network_link(tmp_path, "l/below")
+    assert not network_link(tmp_path, "l/other")
+
+
+def test_a_relative_folder_is_checked(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake_links(monkeypatch, {Path.cwd() / "l": r"\\server\share"})
+    assert network_link(Path("."), "l")
+
+
+def test_long_names_and_link_targets_are_refused(tmp_path, monkeypatch):
+    links = {tmp_path / "l": "t" * 1000}
+    fake_links(monkeypatch, links)
+    assert not network_link(tmp_path, "l")
+    assert not network_link(tmp_path, "n" * 1000)
+    message = "a folder name or link target is over 1,000 characters"
+    with pytest.raises(CaseFileError, match=message):
+        network_link(tmp_path, "n" * 1001)
+    links[tmp_path / "l"] = "t" * 1001
+    with pytest.raises(CaseFileError, match=message):
+        network_link(tmp_path, "l")
+
+
+def test_no_more_than_the_limit_is_read():
+    asked = []
+
+    class Spy(io.StringIO):
+        def read(self, size=-1):
+            asked.append(size)
+            return super().read(size)
+
+    class File:
+        def open(self, **kwargs):
+            return Spy("x")
+
+    assert read_text(File(), "x.yaml") == "x"
+    assert asked == [1_000_001]
+
+
+# ---------- what an error message shows ----------
+def test_a_channel_that_is_not_text_is_not_printed(tmp_path):
+    f = tmp_path / "x.yaml"
+    text = (CASES / "probes" / "probe_infra_error.yaml").read_text(encoding="utf-8")
+    nested = "[&a [z, z], &b [*a, *a], [*b, *b]]"
+    f.write_text(text.replace("channel: error", f"channel: {nested}"), encoding="utf-8")
+    with pytest.raises(CaseFileError, match=r"field 'channel' must be one of \[.*\]$"):
+        load_probes(f)
+    f.write_text(text.replace("channel: error", "channel: nowhere"), encoding="utf-8")
+    with pytest.raises(CaseFileError, match=r"got 'nowhere'$"):
+        load_probes(f)

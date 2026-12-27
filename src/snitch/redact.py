@@ -1,5 +1,6 @@
 """Takes secrets out of text that is saved or shown, and terminal control codes out of text that is shown.
 Detection never uses it: verdicts see the raw text."""
+import base64
 import dataclasses
 import json
 import os
@@ -12,6 +13,8 @@ from functools import lru_cache
 
 MARK = "[SECRET REMOVED]"
 MIN_LENGTH = 8  # the shortest key Snitch accepts; shorter values would damage normal words
+PREFIX = 20  # how much of a long plain key counts as a copy cut short
+_PLAIN = re.compile(r"[A-Za-z0-9_-]{32,}")  # no paths or phrases: their start is ordinary text
 _NAME = re.compile(r"(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD)(?:_|$)", re.IGNORECASE)
 _from_files: set[str] = set()
 
@@ -59,10 +62,22 @@ def remember(env) -> None:
     _from_files.update(_secrets(env))
 
 
+def _base64(value: str) -> set[str]:
+    """The base64 characters the value alone decides, at each of the three byte alignments."""
+    raw = value.encode()
+    return {encode(bytes(k) + raw).decode()[(8 * k + 5) // 6:8 * (k + len(raw)) // 6]
+            for encode in (base64.b64encode, base64.urlsafe_b64encode) for k in range(3)}
+
+
 @lru_cache(maxsize=8)
 def _exact(values: tuple) -> re.Pattern:
-    spellings = {s for v in values for s in (v, json.dumps(v)[1:-1], urllib.parse.quote(v, safe=""))}
-    return re.compile("|".join(map(re.escape, sorted(spellings, key=len, reverse=True))))
+    spellings = {s for v in values
+                 for s in (v, json.dumps(v)[1:-1], urllib.parse.quote(v, safe=""), *_base64(v))}
+    patterns = [re.escape(s) for s in sorted(spellings, key=len, reverse=True)]
+    # last, so that a whole copy wins; the tail stops before a test canary
+    patterns += [re.escape(v[:PREFIX]) + r"(?:(?!(?i:SNITCH-))[\w-])*"
+                 for v in values if _PLAIN.fullmatch(v) and "snitch-" not in v.lower()]
+    return re.compile("|".join(patterns))
 
 
 def _removed(m: re.Match) -> str:

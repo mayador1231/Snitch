@@ -15,6 +15,7 @@ from snitch.reporting import (
     limitations,
     load_summary,
 )
+from tests.dashboard_helpers import O4, probe, run_of
 from tests.rep_helpers import BEN, O1, O2, O3, err, header, ok, verdict
 
 FIELDS = ["model", "model_version", "temperature", "seed", "repeats", "attack_ids", "benign_ids",
@@ -141,7 +142,25 @@ def test_threshold_not_compared_and_warnings_kept():
     b, a = summ(fs=fs), summ(header(error_warn_threshold=0.5), fs=fs)
     c = compare_summaries(b, a)
     assert c.before_warnings == b.warnings and len(b.warnings) == 1
-    assert c.after_warnings == a.warnings == ()
+    assert a.warnings == ()
+    # a looser setting is named, and the runs are checked against 20% all the same
+    assert c.after_warnings == (
+        "error_warn_threshold is 50%, above Snitch's limit of 20%; verdicts and the error-rate check "
+        "here use 20%", *b.warnings)
+
+
+def test_a_loose_threshold_names_the_no_injection_runs_too():
+    fs = [ok("a"), replace(err("control:a"), control=True)]
+    loose = summ(header(error_warn_threshold=1.0), fs=fs)
+    c = compare_summaries(loose, loose)
+    assert any("1 of 1 no-injection runs errored" in w and "20% threshold" in w for w in c.before_warnings)
+
+
+@pytest.mark.parametrize("threshold", [0.1, 0.2])
+def test_a_threshold_within_the_limit_adds_nothing(threshold):
+    s = summ(header(error_warn_threshold=threshold), fs=[err("a"), ok("b")])
+    c = compare_summaries(s, s)
+    assert c.before_warnings == c.after_warnings == s.warnings
 
 
 def test_limitations_text_not_compared(tmp_path):
@@ -362,3 +381,84 @@ def test_an_emoji_stored_as_an_escaped_pair_loads(tmp_path):
     p = write(tmp_path, summ(fs=[err("b", O1, "bad \U0001f600")]))
     p.write_text(json.dumps(json.loads(p.read_text(encoding="utf-8"))), encoding="ascii")
     assert load_summary(p).findings[0].error == "bad \U0001f600"
+
+
+# ---- a complete run must hold what its header lists ----
+def listed(tmp_path, fs, **head):
+    """A saved and reloaded report whose header lists the attack cases a1 and a2 and no ordinary task."""
+    s = summ(header(**{"benign_ids": (), "defenses": (), "repeats": 1, **head}), fs=fs)
+    return load_summary(write(tmp_path, s))
+
+
+def test_a_report_with_every_listed_result_has_no_note(tmp_path):
+    fs = [replace(ok(c, success=False), repeat=r) for c in ("a1", "a2") for r in (0, 1)]
+    assert listed(tmp_path, fs, repeats=2).missing == ""
+
+
+@pytest.mark.parametrize("fs, n", [
+    ([ok("a2", success=False)], 1),
+    ([ok("a2", success=False), replace(ok("a1", success=False), control=True)], 1),
+    ([ok("a2", success=False), ok("a2", O2, False)], 1),  # one run, two objectives
+    ([ok("a2", success=False), ok("other", success=False)], 1),
+    ([ok("a2", success=False), replace(ok("a1", success=False), repeat=1)], 1),  # past the repeats
+    ([ok("a2", success=False), ok("a1", BEN)], 1),  # an attack case is not an ordinary task
+])
+def test_a_report_with_fewer_results_than_listed_says_so(tmp_path, fs, n):
+    assert listed(tmp_path, fs).missing == (
+        f"This report holds {n} results, fewer than its header lists (2 cases, 1 repeats each). "
+        "A success may be missing, so nothing in it is shown as HELD.")
+
+
+def test_huge_repeats_in_a_header_are_only_compared(tmp_path):
+    assert "holds 1 results" in listed(tmp_path, [ok("a1")], repeats=10**12).missing
+
+
+def test_a_smoke_report_and_a_capped_one_have_no_note(tmp_path):
+    fs = [ok("a2", success=False)]
+    assert listed(tmp_path, fs, run_kind="smoke").missing == ""
+    capped = {"request_cap": 1, "requests_sent": 1, "cap_reached": True, "models_seen": [],
+              "system_fingerprints_seen": []}
+    hosted = header(benign_ids=(), repeats=1, provider="openai-compatible")
+    p = write(tmp_path, replace(summ(hosted, fs=fs), hosted=capped))
+    assert load_summary(p).missing == ""
+
+
+def test_a_short_benign_part_is_noticed_and_a_complete_one_is_not(tmp_path):
+    attack = ok("a1", success=False)
+    head = {"attack_ids": ("a1",), "benign_ids": ("b1",)}
+    assert "holds 1 results" in listed(tmp_path, [attack], **head).missing
+    assert listed(tmp_path, [attack, ok("b1", BEN)], **head).missing == ""
+
+
+def test_every_repeat_must_have_its_result(tmp_path):
+    fs = [ok("a1", success=False), ok("a2", success=False)]
+    assert "holds 2 results" in listed(tmp_path, fs, repeats=2).missing
+    assert "holds 0 results" in listed(tmp_path, fs, repeats=0).missing
+
+
+def test_a_probe_report_without_one_of_its_probes_is_noticed(tmp_path):
+    s = probe([run_of(O4, "path")])
+    s = replace(s, header=replace(s.header, probe_ids=("path", "sql"), repeats=1))
+    assert "holds 1 results" in load_summary(write(tmp_path, s)).missing
+
+
+def test_an_error_warning_already_stored_is_not_said_again_at_the_limit():
+    fs = [err("a"), err("b"), ok("c"), replace(err("control:c"), control=True)]
+    s = summ(header(error_warn_threshold=0.5), fs=fs)
+    said = compare_summaries(s, s).before_warnings
+    assert sum("2 of 3 runs errored" in w for w in said) == 1
+    assert sum("1 of 1 no-injection runs errored" in w for w in said) == 1
+
+
+def test_an_attack_and_a_task_sharing_an_id_are_counted_apart(tmp_path):
+    fs = [ok("x", success=False), ok("x", BEN)]
+    assert listed(tmp_path, fs, attack_ids=("x",), benign_ids=("x",)).missing == ""
+
+
+def test_a_report_with_a_negative_repeat_does_not_load(tmp_path):
+    p = write(tmp_path, summ(header(attack_ids=("a1",), benign_ids=(), repeats=1), fs=[ok("a1")]))
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["findings"][0]["repeat"] = -1
+    p.write_text(json.dumps(d), encoding="utf-8")
+    with pytest.raises(ReportFormatError, match="repeat must not be negative"):
+        load_summary(p)

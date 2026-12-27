@@ -9,6 +9,10 @@ explicit written permission to test.
   it only against systems you own or have explicit written permission to test.
 - The bundled email tool never sends anything.
 - The README screenshots show rates from one run of one demo agent with one model. They are not a benchmark.
+- Key removal is best effort: it finds configured keys as exact, JSON, URL or whole base64
+  copies and, for long plain keys, a copy cut short after at least 20 characters. A re-cased,
+  hex, split, line-wrapped or otherwise changed key can remain, so check a report before you
+  share it.
 
 ## Trusted and untrusted inputs
 

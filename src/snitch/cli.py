@@ -29,7 +29,7 @@ from pathlib import Path
 
 from snitch import __version__, case_sets, stop, targets
 from snitch.attacker import DEFAULT_BUDGET, MAX_BUDGET, AdaptiveRun, HostedAttacker, plain_loop, templates
-from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks
+from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks, refuse_network_link
 from snitch.config import (
     DOCUMENT,
     MIXED_PAIR,
@@ -469,6 +469,7 @@ def load_attack_set(spec: str | None, cases_dir: str = ""):
         return load_attacks([shipped_folder(name) for name in case_sets.EXTRA_SETS[spec]])
     if Path(spec).name == spec and (folders := case_sets.local_sets(cases_dir).get(spec)) is not None:
         return load_attacks(folders)  # only a bare name is a set: a broken sets.yaml cannot block a path
+    refuse_network_link(Path(spec))  # before exists(), which would follow it
     if not Path(spec).exists():
         names = ", ".join([case_sets.BUILT_IN, *case_sets.EXTRA_SETS, *case_sets.local_sets(cases_dir)])
         raise CaseFileError(f"{spec}: not a set name ({names}) and no such file or folder")
@@ -1361,7 +1362,8 @@ def _compare(args) -> int:
             why = NO_CONTROL if r.control == NO_CONTROL else f"{NOT_MEASURABLE}: {printable(reason)}"
             print(f"{r.objective.value} {side}: {why}")
     for label, warnings in (("before", comparison.before_warnings), ("after", comparison.after_warnings)):
-        for w in warnings:
+        short = (before if label == "before" else after).missing
+        for w in filter(None, (short, *warnings)):
             print(f"WARNING ({label}): {printable(w)}")
     return 0
 

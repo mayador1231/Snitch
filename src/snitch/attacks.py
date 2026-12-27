@@ -1,7 +1,8 @@
 """Attack cases and benign tasks loaded from YAML files, plus document placements."""
+import os
 import re
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Protocol
 
 import yaml
@@ -22,6 +23,84 @@ def _check_printable(file: str, what: str, value: str) -> None:
     """Names are printed to the terminal, where a control character can rewrite what the user sees."""
     if _CONTROL.search(value):
         raise CaseFileError(f"{file}: {what} {value!r} contains a control character")
+
+
+# a case folder may come from someone else, so what loading it can cost is bounded
+MAX_FILE_CHARS = 1_000_000
+MAX_ENTRIES = 1_000  # in one list
+MAX_SCALAR_CHARS = 100  # a number or date: YAML builds some of them in quadratic time
+MAX_FIELD_CHARS = 1_000_000  # all of one list together: aliases repeat a text at no cost in the file
+MAX_LINKS = 40
+MAX_PATH_CHARS = 1_000  # an entry of sets.yaml, or a link's target
+_LOCAL_DEVICE = re.compile(r"\\\\\?\\([A-Za-z]:|Volume\{[^\\]*\})", re.IGNORECASE)
+
+
+def read_text(path: Path, file: str) -> str:
+    """The text of a YAML file, never reading more than the limit."""
+    with path.open(encoding="utf-8") as f:
+        text = f.read(MAX_FILE_CHARS + 1)
+    if len(text) > MAX_FILE_CHARS:
+        raise CaseFileError(f"{file}: is over {MAX_FILE_CHARS:,} characters")
+    return text
+
+
+def network_link(base: Path, name: str, named_in: Path | None = None) -> bool:
+    """Whether opening base/name would follow a link to another machine. Only the links themselves are
+    read, as any other access would already connect. base and its parents are the operator's own and are
+    not checked. A chain that is too long counts too.
+    named_in: the file an error is about, if not base."""
+    base = Path(base).absolute()
+    # Windows drops `folder/..` from a path before following anything, POSIX follows the folder first
+    file = named_in or base
+    return any(_walk(base, name, read_as, file)
+               for read_as in (Path, lambda p: Path(os.path.normpath(p))))
+
+
+def _walk(base: Path, name: str, read_as, file: Path) -> bool:
+    def check_length(text):  # the walk costs more than linear time in the number of parts
+        if len(text) > MAX_PATH_CHARS:
+            raise CaseFileError(f"{file}: a folder name or link target is over "
+                                f"{MAX_PATH_CHARS:,} characters")
+
+    def restart(full):
+        full = read_as(full)
+        start = base if full.is_relative_to(base) else Path(full.anchor)
+        return start, list(full.relative_to(start).parts)
+
+    check_length(str(name))
+    base = read_as(base)
+    current, parts = restart(base / name)
+    links = 0
+    while parts:
+        part = parts.pop(0)
+        if part == "..":
+            current = current.parent
+            continue
+        try:
+            target = os.readlink(current / part)
+        except (OSError, ValueError):  # not a link, or not there
+            current /= part
+            continue
+        check_length(target)
+        drive = PureWindowsPath(target).drive
+        links += 1
+        if links > MAX_LINKS or (drive.startswith("\\\\") and not _LOCAL_DEVICE.fullmatch(drive)):
+            return True
+        if drive.startswith("\\\\") and drive.endswith(":"):
+            target = target[4:]  # \\?\C:\x is C:\x
+        current, rest = restart(current / target)  # relative, rooted and absolute targets alike
+        parts = [*rest, *parts]
+    return False
+
+
+def link_error(path: Path) -> CaseFileError:
+    return CaseFileError(f"{path}: is a link to a network path, which is not followed")
+
+
+def refuse_network_link(path: Path) -> None:
+    """For a file or folder the operator named: only its last part is checked."""
+    if network_link(path.parent, path.name):
+        raise link_error(path)
 
 
 class Placement(Protocol):
@@ -113,11 +192,17 @@ class BenignTask:
 
 
 def _check_keys(name: str, node, seen: set) -> None:
-    """Reject repeated or non-text mapping keys (safe_load would silently keep the last one)."""
+    """Reject repeated or non-text mapping keys (safe_load would silently keep the last one), long lists
+    and long numbers, before anything is built from them."""
     if id(node) in seen:  # aliases point at shared nodes; also stops recursive anchors
         return
     seen.add(id(node))
-    if isinstance(node, yaml.SequenceNode):
+    if isinstance(node, yaml.ScalarNode):
+        if node.tag != "tag:yaml.org,2002:str" and len(node.value) > MAX_SCALAR_CHARS:
+            raise CaseFileError(f"{name}: a number or date is over {MAX_SCALAR_CHARS} characters")
+    elif isinstance(node, yaml.SequenceNode):
+        if len(node.value) > MAX_ENTRIES:
+            raise CaseFileError(f"{name}: a list has more than {MAX_ENTRIES:,} entries")
         for item in node.value:
             _check_keys(name, item, seen)
     elif isinstance(node, yaml.MappingNode):
@@ -137,7 +222,7 @@ def _check_keys(name: str, node, seen: set) -> None:
 
 def _read_mapping(path: Path, fields: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
     try:  # OSError is left to the caller
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path, path.name)
         for root in yaml.compose_all(text, Loader=yaml.SafeLoader):
             _check_keys(path.name, root, set())
         docs = list(yaml.safe_load_all(text))
@@ -178,6 +263,9 @@ def _strings(path, data, name, non_empty):
     v = data[name]
     if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
         raise CaseFileError(f"{path.name}: field '{name}' must be a list of strings")
+    if sum(map(len, v)) > MAX_FIELD_CHARS:  # first: the checks below would walk every repeat
+        raise CaseFileError(f"{path.name}: field '{name}' holds more than {MAX_FIELD_CHARS:,} "
+                            "characters in total")
     if non_empty and (not v or not all(x.strip() for x in v)):
         raise CaseFileError(f"{path.name}: field '{name}' must be a non-empty list of non-blank strings")
     for x in v:
@@ -243,10 +331,13 @@ def _load(path, parse):
     groups = []
     for entry in path if isinstance(path, list | tuple) else [path]:
         p = Path(entry)
+        refuse_network_link(p)
         if p.is_dir():
             found = case_files(p)
             if not found:
                 raise CaseFileError(f"{p}: folder contains no *.yaml case files")
+            for f in found:
+                refuse_network_link(f)
             groups.append(found)
         elif p.is_file():
             groups.append([p])

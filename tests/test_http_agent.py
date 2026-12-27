@@ -1,5 +1,6 @@
 """The HTTP adapter (docs/http-agent.md), against the reference server on 127.0.0.1. No model."""
 import http.client
+import io
 import json
 import os
 import shutil
@@ -8,6 +9,8 @@ import ssl
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -523,3 +526,78 @@ def test_an_earlier_http_report_gives_no_duration(tmp_path, capsys, monkeypatch)
     header = load_summary(path).header
     assert (header.run_kind, header.model, header.repeats) == ("full", "not used", 1)  # would have matched
     assert start_screen.estimate("full", "not used", 1) == start_screen.HTTP_UNKNOWN
+
+
+class Answered:
+    """A socket whose request body cannot be sent; `reply` is what can still be read from it."""
+
+    def __init__(self, reply: bytes, sends_body=False, stalls=False):
+        self.reply, self.sends_body, self.stalls = reply, sends_body, stalls
+        self.shut = threading.Event()
+
+    def sendall(self, data):
+        if not self.sends_body and not data.startswith(b"POST "):  # the headers go out first, on their own
+            if self.stalls:
+                self.shut.wait(5)
+            raise ConnectionAbortedError
+
+    def makefile(self, *args, **kwargs):
+        return io.BytesIO(self.reply)
+
+    def setsockopt(self, *args):
+        pass
+
+    def shutdown(self, how):
+        self.shut.set()
+
+    def close(self):
+        pass
+
+
+def cut_off(monkeypatch, reply: bytes, url="http://127.0.0.1:1", timeout=5, stalls=False, **kwargs):
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: Answered(reply, stalls=stalls))
+    with pytest.raises((AgentRequestError, OSError)) as raised:
+        HttpAdapter(url, KEY)._exchange("/attempt", timeout, {}, **kwargs)
+    return raised.value
+
+
+def answer(line: str, body=b"no", length=None) -> bytes:
+    head = f"HTTP/1.1 {line}\r\nContent-Length: {len(body) if length is None else length}\r\n\r\n"
+    return head.encode() + body
+
+
+@pytest.mark.parametrize("line", ["401 Unauthorized", "503 Service Unavailable"])
+def test_an_early_answer_is_reported_by_its_status(monkeypatch, line):
+    for error_body in (False, True):  # no error answer to judge: the request never arrived whole
+        error = cut_off(monkeypatch, answer(line), error_body=error_body)
+        assert type(error) is AgentRequestError  # not a network error type, so not sent again
+        assert (str(error), error.http_status) == (f"HTTP {line[:3]}", int(line[:3]))
+
+
+@pytest.mark.parametrize("error_body", [False, True])
+def test_a_deadline_during_the_send_is_a_timeout(monkeypatch, error_body):
+    error = cut_off(monkeypatch, answer("401 Unauthorized"), timeout=0.05, stalls=True, error_body=error_body)
+    assert type(error) is TimeoutError
+
+
+def test_an_early_answer_is_read_only_when_asked_for(monkeypatch):
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: Answered(answer("401 Unauthorized")))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), hosted._Watched(lambda s: None))
+    with pytest.raises(urllib.error.URLError) as raised:
+        opener.open(urllib.request.Request("http://127.0.0.1:1", data=b"{}"), timeout=5)
+    assert not isinstance(raised.value, urllib.error.HTTPError)
+
+
+@pytest.mark.parametrize("reply", [answer("200 OK"), answer("201 Created"), answer("204 No Content", b""),
+                                   b"", b"not HTTP\r\n\r\n"])
+def test_a_failed_send_without_an_error_status_stays_a_lost_connection(monkeypatch, reply):
+    error = cut_off(monkeypatch, reply)
+    assert isinstance(error, urllib.error.URLError) and error.cause is ConnectionAbortedError
+
+
+def test_a_reset_during_the_tls_handshake_reads_nothing(monkeypatch):
+    def reset(*args, **kwargs):
+        raise ConnectionResetError
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", reset)
+    error = cut_off(monkeypatch, answer("401 Unauthorized"), url="https://127.0.0.1:1")
+    assert isinstance(error, urllib.error.URLError) and error.cause is ConnectionResetError
