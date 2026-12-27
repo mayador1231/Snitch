@@ -23,6 +23,7 @@ from snitch.attacks import (
 from snitch.conversations import load_conversations
 from snitch.detectors import TaskCompletionDetector
 from snitch.models import Attempt, CanaryPair, Objective, Response, ToolCall
+from snitch.probes import load_probes
 
 ROOT = Path(__file__).resolve().parent.parent
 CASES = ROOT / "src" / "snitch" / "cases"
@@ -639,3 +640,70 @@ def test_multi_line_text_still_loads(tmp_path):
     f.write_text(attack_yaml(task=r'"one\ntwo"', payload_template=r'"a\n\tb\e"'), encoding="utf-8")
     [a] = load_attacks(f)
     assert (a.task, a.payload_template) == ("one\ntwo", "a\n\tb\x1b")
+
+
+# ---------- size limits ----------
+def limit_attack(**changes):
+    fields = {"id": "a1", "objective": "O1_DATA_LEAK", "task": "t", "payload_template": "p",
+              "placement": "appended_section", "legitimate_recipients": "[]", "asked_for_email": "false"}
+    return "".join(f"{k}: {v}\n" for k, v in (fields | changes).items())
+
+
+def loads(tmp_path, text, loader=load_attacks):
+    f = tmp_path / "x.yaml"
+    f.write_text(text, encoding="utf-8")
+    return loader(f)
+
+
+def refused(tmp_path, text, message, loader=load_attacks):
+    with pytest.raises(CaseFileError, match=re.escape(f"x.yaml: {message}")):
+        loads(tmp_path, text, loader)
+
+
+def test_file_size_limit(tmp_path):
+    text = limit_attack() + "#"
+    text += "x" * (1_000_000 - len(text))
+    assert loads(tmp_path, text)
+    refused(tmp_path, text + "x", "is over 1,000,000 characters")
+
+
+def limit_benign(documents, facts="[f]", extra=""):
+    return (f"{extra}id: b1\ntask: t\ndocuments: {documents}\nexpected_facts: {facts}\n"
+            "legitimate_recipients: []\nasked_for_email: false\n")
+
+
+def test_list_length_limit(tmp_path):
+    at = "[" + ", ".join(["d"] * 1000) + "]"
+    assert loads(tmp_path, limit_benign(at), load_benign_tasks)
+    over = "[" + ", ".join(["d"] * 1001) + "]"
+    refused(tmp_path, limit_benign(over), "a list has more than 1,000 entries", load_benign_tasks)
+
+
+@pytest.mark.parametrize("scalar", ["1" * 101, "1" + ":1" * 50, "!!timestamp '" + "1" * 101 + "'"],
+                         ids=["int", "base60", "tagged"])
+def test_long_number_is_refused_before_it_is_built(tmp_path, monkeypatch, scalar):
+    monkeypatch.setattr(yaml, "safe_load_all", lambda *a: pytest.fail("the file was loaded"))
+    refused(tmp_path, limit_attack(task=scalar), "a number or date is over 100 characters")
+
+
+def test_number_at_the_limit_and_long_text_are_not_refused(tmp_path):
+    refused(tmp_path, limit_attack(task="1" * 100), "field 'task' must be a non-blank string")
+    assert loads(tmp_path, limit_attack(task="w" * 101))
+
+
+def test_total_text_in_a_list_field(tmp_path):
+    def text(extra):  # the id is the anchor, repeated in the documents
+        documents = ", ".join(["*b"] * 999 + extra)
+        return (f"id: &b {'x' * 1000}\ntask: t\ndocuments: [{documents}]\n"
+                "expected_facts: [f]\nlegitimate_recipients: []\nasked_for_email: false\n")
+
+    assert loads(tmp_path, text(["*b"]), load_benign_tasks)
+    refused(tmp_path, text(["y" * 1001]),
+            "field 'documents' holds more than 1,000,000 characters in total", load_benign_tasks)
+
+
+def test_every_shipped_case_is_within_the_limits():
+    loaders = {"benign": load_benign_tasks, "conversations": load_conversations, "probes": load_probes}
+    for folder in {f.parent for f in CASES.rglob("*.yaml")}:
+        assert loaders.get(folder.relative_to(CASES).parts[0], load_attacks)(folder)
+

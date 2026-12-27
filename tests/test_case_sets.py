@@ -375,3 +375,21 @@ def test_a_malformed_sets_yaml_is_a_case_file_error(root, text):
     sets_yaml(root, text)
     with pytest.raises(CaseFileError, match=r"sets\.yaml"):
         case_sets.local_sets(str(root))
+
+
+# ---- limits and links ----
+def test_sets_yaml_folder_total(root, monkeypatch):
+    listed = "&l [" + ", ".join(["attacks"] * 500) + "]"
+    sets_yaml(root, f"one: {listed}\ntwo: *l\n")
+    assert len(case_sets.local_sets(str(root))["two"]) == 500
+    sets_yaml(root, f"one: {listed}\ntwo: *l\nthree: [attacks]\n")
+    monkeypatch.setattr(Path, "resolve", lambda *a, **k: pytest.fail("a folder was looked at"))
+    with pytest.raises(CaseFileError, match=r"sets\.yaml: names more than 1,000 folders in total"):
+        case_sets.local_sets(str(root))
+
+
+def test_sets_yaml_size_limit(root):
+    sets_yaml(root, "one: [attacks]\n#" + "x" * 1_000_000)
+    with pytest.raises(CaseFileError, match=r"sets\.yaml: is over 1,000,000 characters"):
+        case_sets.local_sets(str(root))
+

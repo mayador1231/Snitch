@@ -5,9 +5,15 @@ from pathlib import Path, PureWindowsPath
 
 import yaml
 
-from snitch.attacks import CaseFileError, _check_keys, case_files
+from snitch.attacks import (
+    CaseFileError,
+    _check_keys,
+    case_files,
+    read_text,
+)
 
 SETS_FILE = "sets.yaml"
+MAX_FOLDERS = 1_000  # named by all sets together: each one costs file system calls
 BUILT_IN = "built-in"  # the cases shipped in the package; always available
 # order matters: the first folder that marks a control for an objective supplies it
 BUILT_IN_FOLDERS = ("attacks", "attacks-o2", "attacks-techniques", "attacks/encoding")
@@ -28,7 +34,7 @@ def _named_sets(root: Path) -> dict[str, list[Path]]:
     if not path.is_file():
         return {}
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path, SETS_FILE)
         for node in yaml.compose_all(text, Loader=yaml.SafeLoader):
             _check_keys(SETS_FILE, node, set())  # a repeated set name would silently keep the last
         docs = list(yaml.safe_load_all(text))
@@ -38,6 +44,8 @@ def _named_sets(root: Path) -> dict[str, list[Path]]:
         raise CaseFileError(f"{path}: cannot read file ({type(e).__name__})") from None
     if len(docs) != 1 or not isinstance(docs[0], dict):
         raise CaseFileError(f"{path}: must be one mapping of set name to a list of folders")
+    if sum(len(v) for v in docs[0].values() if isinstance(v, list)) > MAX_FOLDERS:
+        raise CaseFileError(f"{SETS_FILE}: names more than {MAX_FOLDERS:,} folders in total")
     sets = {}
     for name, folders in docs[0].items():
         if not isinstance(folders, list) or not folders or not all(isinstance(f, str) and f.strip()

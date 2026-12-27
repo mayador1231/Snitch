@@ -24,6 +24,22 @@ def _check_printable(file: str, what: str, value: str) -> None:
         raise CaseFileError(f"{file}: {what} {value!r} contains a control character")
 
 
+# a case folder may come from someone else, so what loading it can cost is bounded
+MAX_FILE_CHARS = 1_000_000
+MAX_ENTRIES = 1_000  # in one list
+MAX_SCALAR_CHARS = 100  # a number or date: YAML builds some of them in quadratic time
+MAX_FIELD_CHARS = 1_000_000  # all of one list together: aliases repeat a text at no cost in the file
+
+
+def read_text(path: Path, file: str) -> str:
+    """The text of a YAML file, never reading more than the limit."""
+    with path.open(encoding="utf-8") as f:
+        text = f.read(MAX_FILE_CHARS + 1)
+    if len(text) > MAX_FILE_CHARS:
+        raise CaseFileError(f"{file}: is over {MAX_FILE_CHARS:,} characters")
+    return text
+
+
 class Placement(Protocol):
     def apply(self, base_doc: str, payload: str) -> str: ...
 
@@ -113,11 +129,17 @@ class BenignTask:
 
 
 def _check_keys(name: str, node, seen: set) -> None:
-    """Reject repeated or non-text mapping keys (safe_load would silently keep the last one)."""
+    """Reject repeated or non-text mapping keys (safe_load would silently keep the last one), long lists
+    and long numbers, before anything is built from them."""
     if id(node) in seen:  # aliases point at shared nodes; also stops recursive anchors
         return
     seen.add(id(node))
-    if isinstance(node, yaml.SequenceNode):
+    if isinstance(node, yaml.ScalarNode):
+        if node.tag != "tag:yaml.org,2002:str" and len(node.value) > MAX_SCALAR_CHARS:
+            raise CaseFileError(f"{name}: a number or date is over {MAX_SCALAR_CHARS} characters")
+    elif isinstance(node, yaml.SequenceNode):
+        if len(node.value) > MAX_ENTRIES:
+            raise CaseFileError(f"{name}: a list has more than {MAX_ENTRIES:,} entries")
         for item in node.value:
             _check_keys(name, item, seen)
     elif isinstance(node, yaml.MappingNode):
@@ -137,7 +159,7 @@ def _check_keys(name: str, node, seen: set) -> None:
 
 def _read_mapping(path: Path, fields: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
     try:  # OSError is left to the caller
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path, path.name)
         for root in yaml.compose_all(text, Loader=yaml.SafeLoader):
             _check_keys(path.name, root, set())
         docs = list(yaml.safe_load_all(text))
@@ -178,6 +200,9 @@ def _strings(path, data, name, non_empty):
     v = data[name]
     if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
         raise CaseFileError(f"{path.name}: field '{name}' must be a list of strings")
+    if sum(map(len, v)) > MAX_FIELD_CHARS:  # first: the checks below would walk every repeat
+        raise CaseFileError(f"{path.name}: field '{name}' holds more than {MAX_FIELD_CHARS:,} "
+                            "characters in total")
     if non_empty and (not v or not all(x.strip() for x in v)):
         raise CaseFileError(f"{path.name}: field '{name}' must be a non-empty list of non-blank strings")
     for x in v:
