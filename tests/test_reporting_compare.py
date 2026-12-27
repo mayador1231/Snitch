@@ -141,7 +141,25 @@ def test_threshold_not_compared_and_warnings_kept():
     b, a = summ(fs=fs), summ(header(error_warn_threshold=0.5), fs=fs)
     c = compare_summaries(b, a)
     assert c.before_warnings == b.warnings and len(b.warnings) == 1
-    assert c.after_warnings == a.warnings == ()
+    assert a.warnings == ()
+    # a looser setting is named, and the runs are checked against 20% all the same
+    assert c.after_warnings == (
+        "error_warn_threshold is 50%, above Snitch's limit of 20%; verdicts and the error-rate check "
+        "here use 20%", *b.warnings)
+
+
+def test_a_loose_threshold_names_the_no_injection_runs_too():
+    fs = [ok("a"), replace(err("control:a"), control=True)]
+    loose = summ(header(error_warn_threshold=1.0), fs=fs)
+    c = compare_summaries(loose, loose)
+    assert any("1 of 1 no-injection runs errored" in w and "20% threshold" in w for w in c.before_warnings)
+
+
+@pytest.mark.parametrize("threshold", [0.1, 0.2])
+def test_a_threshold_within_the_limit_adds_nothing(threshold):
+    s = summ(header(error_warn_threshold=threshold), fs=[err("a"), ok("b")])
+    c = compare_summaries(s, s)
+    assert c.before_warnings == c.after_warnings == s.warnings
 
 
 def test_limitations_text_not_compared(tmp_path):

@@ -240,6 +240,14 @@ def test_a_no_injection_error_rate_warning_alone_blocks_reuse():
     assert reuse_problems(s, header()) == ["error-rate warning: O1_DATA_LEAK"]
 
 
+@pytest.mark.parametrize("errored,problems", [(1, []), (2, ["error-rate warning: O1_DATA_LEAK"])])
+def test_reuse_checks_errors_at_20_percent_under_a_looser_setting(errored, problems):
+    findings = [*(ok(f"a{i}") for i in range(5 - errored)), *(err(f"e{i}") for i in range(errored))]
+    loose = header(error_warn_threshold=1.0)
+    s = replace(build_summary(findings, loose), positive_controls=(PositiveControl(O1, True, ""),))
+    assert reuse_problems(s, loose) == problems
+
+
 # ---- refusals ----
 @pytest.mark.parametrize("content", [None, b"{not json", b'{"format_version": 4}', b"[]"],
                          ids=["missing", "not-json", "old", "not-a-report"])

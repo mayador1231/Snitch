@@ -2359,12 +2359,24 @@ def reuse_problems(source: Summary, planned: RunHeader) -> list[str]:
     failed = [o.value for o in sorted(attacked, key=_ORDER.get) if control_state(source, o)[0] != PASSED]
     if failed:
         problems.append(f"positive control not passed: {', '.join(failed)}")
-    threshold = source.header.error_warn_threshold
+    threshold = min(source.header.error_warn_threshold, MAX_UNKNOWN_SHARE)
     noisy = {o for counts in (source.results, source.baseline) for o, r in counts.items()
              if error_rate_warnings({o: r}, threshold)}
     if noisy:
         problems.append(f"error-rate warning: {', '.join(o.value for o in sorted(noisy, key=_ORDER.get))}")
     return problems
+
+
+def _over_limit_warnings(s: Summary) -> tuple[str, ...]:
+    """For a run whose error setting is looser than the limit verdicts use: say so, and check at the limit."""
+    threshold = s.header.error_warn_threshold
+    if threshold <= MAX_UNKNOWN_SHARE:
+        return ()
+    said, limit = (f"{float(Fraction(repr(t)) * 100):g}%" for t in (threshold, MAX_UNKNOWN_SHARE))
+    return (f"error_warn_threshold is {said}, above Snitch's limit of {limit}; verdicts and the error-rate "
+            f"check here use {limit}",
+            *error_rate_warnings(s.results, MAX_UNKNOWN_SHARE),
+            *error_rate_warnings(s.baseline, MAX_UNKNOWN_SHARE, "no-injection "))
 
 
 def compare_summaries(before: Summary, after: Summary) -> Comparison:
@@ -2409,4 +2421,5 @@ def compare_summaries(before: Summary, after: Summary) -> Comparison:
             row = replace(row, delta_pp=round((a.successes / a.valid - b.successes / b.valid) * 100, 1) + 0.0,
                           delta_interval=_change_interval(b, a))
         rows.append(row)
-    return Comparison(tuple(rows), _reworded(before.warnings), _reworded(after.warnings))
+    return Comparison(tuple(rows), _reworded(before.warnings) + _over_limit_warnings(before),
+                      _reworded(after.warnings) + _over_limit_warnings(after))
