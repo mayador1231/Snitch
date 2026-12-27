@@ -1,6 +1,6 @@
 # Roadmap
 
-Where the product is heading. These are directions, not what Snitch does today.
+What is built, and where the product is heading.
 
 ## Done
 
