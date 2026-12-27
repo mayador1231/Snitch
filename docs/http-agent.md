@@ -34,7 +34,10 @@ file you pass with `--env-file`. It is read from that file only, never from a re
 variable, and sent as `Authorization: Bearer <key>`. Snitch never writes or prints it, and replaces
 it with `KEY-REMOVED` in anything the agent sends back (an exact match only, not an encoded or
 re-cased copy). Reports and printed text are also cleaned of configured keys and
-common key formats, exact copies only. To a remote host it is sent over `https` only.
+common key formats. Key removal is best effort: it finds exact, JSON, URL and base64 copies and, for
+long plain keys, a copy cut short after at least 20 characters. A re-cased, hex, split or otherwise
+changed key can remain, so check a report before you share it. To a remote host it is sent over
+`https` only.
 
 ## Health request
 
