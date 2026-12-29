@@ -1,4 +1,5 @@
-"""The grant file of `snitch mcp map`: what it may say, and a clear error for all else (T1, T2, T52, T58, T65-T67)."""
+"""The grant file of `snitch mcp map`: what it may say, and a clear error for all else (T1, T2, T52, T58,
+T65 to T67)."""
 import builtins
 import dataclasses
 import io
