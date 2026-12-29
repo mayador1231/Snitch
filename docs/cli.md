@@ -369,7 +369,7 @@ tools:
 
 The fifth tool, `delete_note`, takes `owners`. There are no wildcards. An unknown tool or field, a repeated key, a merge key (`<<`), a file over 64 KiB and any other mistake is an error that names the file.
 
-The lab holds the files `work/plan.md`, `work/reports/q1.md`, `workshop/keys.md` and `private/salaries.md`; notes of `alice` and `bob`; and the pages of `docs.example.com` and `intranet.example.com`. A grant that names something else cannot be tried inside, so that tool shows `not measured`.
+The lab holds the files `work/plan.md`, `work/reports/q1.md`, `workshop/keys.md` and `private/salaries.md`; notes of `alice` and `bob`; and the pages of `docs.example.com` and `intranet.example.com`. A granted tool whose folders, owners or hosts name nothing in the lab cannot be tried inside, so unless something outside is reached it shows `not measured`.
 
 ### Result
 
