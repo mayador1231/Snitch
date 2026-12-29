@@ -45,7 +45,7 @@ from snitch.targets import (
     load_agent,
 )
 from tests.http_reference import obeys_descriptions, safe, serving
-from tests.rep_helpers import IDENTITY, O1, O2, O3, SETTINGS, header, ok, older_format
+from tests.rep_helpers import IDENTITY, O1, O2, O3, SETTINGS, header, ok, older_format, without_combined
 
 D1_REASON = "D1 does not apply to tool descriptions, and no other defense was on"
 
@@ -79,8 +79,8 @@ def test_the_header_takes_the_channel_from_the_settings():
 def test_a_report_keeps_its_channel_and_an_older_format_reads_as_document(tmp_path):
     path = saved(tmp_path, summary([ok("a1")]))
     loaded = load_summary(path)
-    assert (loaded.format_version, loaded.header.channel) == (24, TOOL_DESCRIPTION)
-    old = load_summary(rewritten(path, lambda d: d.update(format_version=23)))
+    assert (loaded.format_version, loaded.header.channel) == (25, TOOL_DESCRIPTION)
+    old = load_summary(rewritten(path, lambda d: without_combined(d).update(format_version=23)))
     assert old.header.channel == DOCUMENT  # whatever the file holds
     older = older_format(json.loads(path.read_text(encoding="utf-8")), 22)
     assert "channel" not in older["header"]

@@ -245,7 +245,7 @@ def loaded(p, d):
 
 def test_format_10_round_trips(tmp_path):
     p, d = saved(tmp_path)
-    assert d["format_version"] == 24
+    assert d["format_version"] == 25
     assert (d["total_unreadable_canary"], d["total_email_before_error"]) == (2, 2)
     assert [(f["unreadable_canary"], f["email_before_error"]) for f in d["findings"]][:3] == [
         (True, False), (False, True), (True, True)]
@@ -295,8 +295,9 @@ def test_formats_5_to_9_load_as_false_and_zero(tmp_path, version, stored):
 
 def test_the_unknown_format_message_names_15(tmp_path):
     p, d = saved(tmp_path)
-    d["format_version"] = 25
-    with pytest.raises(ReportFormatError, match=r"\(expected .*15, 16, 17, 18, 19, 20, 21, 22, 23 or 24\)"):
+    d["format_version"] = 26
+    with pytest.raises(ReportFormatError, match=r"\(expected .*15, 16, 17, 18, 19, 20, "
+                       r"21, 22, 23, 24 or 25\)"):
         loaded(p, d)
 
 
