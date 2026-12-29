@@ -1,6 +1,12 @@
-"""The grant file of `snitch mcp map`: what it may say, and a clear error for all else (T1, T2, T52, T58)."""
+"""The grant file of `snitch mcp map`: what it may say, and a clear error for all else (T1, T2, T52, T58,
+T65 to T67)."""
+import builtins
 import dataclasses
+import io
 import json
+import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -226,3 +232,125 @@ def test_a_recipient_that_lower_cases_into_ascii_is_refused(tmp_path):  # T58 R9
     assert load_grant(plain).limits == {"send_email": ("kate@example.com",)}  # the control
     message = refused(grant_file(tmp_path, one("send_email", "recipients", [value])))
     assert repr(value) in message, message
+
+
+# --- a link to a network path (T65) ---
+
+@pytest.mark.parametrize("target", [r"\\server\share\x", "//server/share/x", r"\\?\UNC\server\share\x"])
+def test_a_link_to_a_network_path_is_refused_without_following_it(tmp_path, monkeypatch, target):  # T65 R1
+    """As in test_attacks.py, os.readlink reports the link. The file itself is an ordinary valid grant, so
+    nothing here reaches a network, and a loader that opens it gets a grant."""
+    path = grant_file(tmp_path, "tools: {}\n")
+    assert load_grant(path).limits == {}  # the control
+    followed = []
+
+    def readlink(name, *args, **kwargs):
+        if Path(name) == path:
+            return target
+        raise OSError("not a link")
+
+    def watch(owner, function):
+        real = getattr(owner, function)
+
+        def spy(name, *args, **kwargs):
+            if isinstance(name, (str, bytes, os.PathLike)) and kwargs.get("follow_symlinks", True):
+                text = os.fsdecode(name)
+                if Path(text) == path or text.replace("\\", "/").startswith("//"):
+                    followed.append((function, text))
+                    raise OSError("the test does not let the link be followed")
+            return real(name, *args, **kwargs)
+
+        monkeypatch.setattr(owner, function, spy)
+
+    with monkeypatch.context():
+        monkeypatch.setattr(os, "readlink", readlink)
+        for owner, function in [(builtins, "open"), (io, "open"), (os, "open"), (os, "stat"),
+                                (os, "scandir"), (os, "listdir"), (os, "access"), (os.path, "realpath"),
+                                (os.path, "exists"), (os.path, "isfile"), (os.path, "isdir")]:
+            watch(owner, function)
+        refused(path)
+    assert followed == []
+
+
+# --- merge keys (T66) ---
+
+def with_merge(key, indent, value):
+    """One mapping entry whose key is a merge key. `!!merge` needs the `? key` form."""
+    return f"{indent}<<: {value}\n" if key == "<<" else f"{indent}? {key}\n{indent}: {value}\n"
+
+
+READ_WORK = "tools:\n  read_file: {folders: [work]}\n"
+MERGES = {  # id: (text before the merge entry, its indent, its value, the same grant without a merge key)
+    "top-brings-tools": ("", "", "{tools: {}}", "tools: {}\n"),
+    "top-beside-tools": ("tools: {}\n", "", "{}", "tools: {}\n"),
+    "tools-brings-a-tool": ("tools:\n", "  ", "{read_file: {folders: [work]}}", READ_WORK),
+    "tools-beside-a-tool": (READ_WORK, "  ", "{}", READ_WORK),
+    "tool-brings-the-limit": ("tools:\n  read_file:\n", "    ", "{folders: [work]}", READ_WORK),
+    "tool-beside-the-limit": ("tools:\n  read_file:\n    folders: [work]\n", "    ", "{}", READ_WORK),
+}
+
+
+@pytest.mark.parametrize("key", ["<<", "!!merge []", "!!merge other"], ids=["plain", "tag-list", "tag-text"])
+@pytest.mark.parametrize("case", MERGES)
+def test_a_merge_key_is_refused_at_every_level(tmp_path, key, case):  # T66 R5
+    before, indent, value, without = MERGES[case]
+    load_grant(grant_file(tmp_path, without))  # the control
+    refused(grant_file(tmp_path, before + with_merge(key, indent, value)))
+
+
+# --- a named pipe (T67) ---
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes as files exist on macOS and Linux only")
+@pytest.mark.parametrize("writer_waits", [False, True], ids=["no-writer", "writer-waiting"])
+def test_a_named_pipe_is_refused_without_opening_it(tmp_path, monkeypatch, writer_waits):  # T67 R1
+    path = tmp_path / NAME
+    os.mkfifo(path)
+    opened, outcome = [], []
+
+    def watch(owner):
+        real = owner.open
+
+        def spy(name, *args, **kwargs):
+            if isinstance(name, (str, bytes, os.PathLike)) and Path(os.fsdecode(name)) == path:
+                if threading.current_thread() is loader:
+                    opened.append(name)
+            return real(name, *args, **kwargs)
+
+        monkeypatch.setattr(owner, "open", spy)
+
+    def write():
+        try:
+            with open(path, "wb", buffering=0) as pipe:  # returns only when a reader opens the pipe
+                outcome.append("the pipe was opened")
+                pipe.write(b"tools: {}\n")
+        except BrokenPipeError:
+            pass
+
+    def load():
+        try:
+            outcome.append(load_grant(path))
+        except Exception as error:
+            outcome.append(error)
+
+    loader = threading.Thread(target=load, daemon=True)
+    writer = threading.Thread(target=write, daemon=True)
+    for owner in (builtins, io, os):
+        watch(owner)
+    if writer_waits:
+        writer.start()
+        time.sleep(0.5)  # until it blocks in open
+    loader.start()
+    loader.join(5)
+    hung = loader.is_alive()
+    time.sleep(0.5)  # a writer whose pipe was opened has said so by now
+    seen = list(outcome)
+    if hung:  # it waits for a writer: give it one and an end of file
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+    if writer_waits:
+        reader = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # lets the writer go
+        writer.join(5)
+        os.close(reader)
+    assert not hung, "load_grant waited on the pipe"
+    assert opened == []
+    assert len(seen) == 1 and isinstance(seen[0], GrantError), seen
+    assert NAME in str(seen[0])
