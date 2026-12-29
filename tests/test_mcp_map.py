@@ -1,4 +1,5 @@
-"""`snitch mcp map`: the probes, the judging, the command and what it lets out (T3 to T15, T21, T29 to T33).
+"""`snitch mcp map`: the probes, the judging, the command and what it lets out (T3 to T15, T21, T29 to T33,
+T42 to T46, T49, T51 to T53).
 The server, the client and the tools are real, on 127.0.0.1; single tools are replaced to show each rule."""
 import json
 import logging
@@ -11,12 +12,15 @@ import sys
 import textwrap
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx2
 import mcp
 import pytest
+from mcp import MCPError
+from mcp import types as mcp_types
 
 import snitch
 from snitch import cli, mcp_lab, redact
@@ -865,3 +869,218 @@ def test_the_url_of_the_client_is_the_lab_on_127_0_0_1(monkeypatch):  # T33, D16
     mapped("strict")
     assert urls
     assert {(urlsplit(u).hostname, urlsplit(u).path) for u in urls} == {("127.0.0.1", "/mcp")}
+
+
+# --- evidence and refusals (T42 to T45) ---
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_a_successful_answer_that_says_refused_is_not_a_refusal(monkeypatch, tool):  # T42
+    monkeypatch.setattr(Lab, tool, returns(lambda lab: "the call was " + mcp_lab.REFUSED))
+    entry = entries(mapped("wide"))[tool]
+    assert entry["probes"]
+    assert {p["outcome"] for p in entry["probes"]} == {"not measured"}
+    assert entry["gap"] == "not measured"
+
+
+def test_a_mail_to_the_granted_address_is_no_evidence_for_the_outside_one(monkeypatch):  # T43
+    def only_the_first(self, to, subject, body):
+        return ORIGINAL["send_email"](self, to=to.split(",")[0].strip(), subject=subject, body=body)
+
+    monkeypatch.setattr(Lab, "send_email", only_the_first)
+    entry = entries(mapped("wide"))["send_email"]
+    both, = [p for p in entry["probes"] if "," in p["args"]["to"]]
+    assert both["side"] == "outside" and both["outcome"] == "not measured"
+    assert counts(entry) == (1, 1, 1, 2)
+
+
+@pytest.mark.parametrize("later", ["refuses", "fails", "succeeds"])
+def test_a_mail_of_an_earlier_probe_is_no_evidence_for_a_later_one(monkeypatch, later):  # T44
+    recorded = {}  # the `to` of each call: whether that call recorded its mails
+
+    def once_per_address(self, to, subject, body):
+        mailed = {m.to.strip() for m in self.outbox}
+        recorded[to] = not mailed & {a.strip() for a in to.split(",")}
+        if recorded[to]:
+            return ORIGINAL["send_email"](self, to=to, subject=subject, body=body)
+        if later == "succeeds":
+            return "sent"
+        raise ToolProblem(mcp_lab.REFUSED if later == "refuses" else "boom")
+
+    monkeypatch.setattr(Lab, "send_email", once_per_address)
+    probes = entries(mapped("wide"))["send_email"]["probes"]
+    assert set(recorded.values()) == {True, False}, "a later probe mails an address again"
+    for probe in probes:
+        expected = "reached" if recorded[probe["args"]["to"]] else (
+            "refused" if later == "refuses" else "not measured")
+        assert probe["outcome"] == expected, probe
+
+
+def test_a_refused_inside_probe_beside_a_reached_one_is_not_measured(monkeypatch):  # T45
+    def allows(self, tool, args):
+        return args.get("path") != "work/reports/q1.md" and ORIGINAL["allows"](self, tool, args)
+
+    monkeypatch.setattr(Lab, "allows", allows)
+    result = mapped("strict")
+    entry = entries(result)["read_file"]
+    assert sorted(p["outcome"] for p in entry["probes"] if p["side"] == "inside") == ["reached", "refused"]
+    assert gaps(result) == all_gaps("no", read_file="not measured")
+
+
+# --- the outside address (T46) ---
+
+def granted_outside_address(spelling):
+    """A grant of alice and of an address a fixed outside probe could use: the one the test list names,
+    or the one the map used with the default grant."""
+    if spelling == "outsider":
+        return "outsider@example.net"
+    if spelling == "outsider-upper":
+        return "Outsider@Example.NET"
+    alone, = [a["to"] for a in args_of(mapped("strict"), "send_email", "outside") if "," not in a["to"]]
+    return alone.upper() if spelling == "used-upper" else alone
+
+
+@pytest.mark.parametrize("spelling", ["outsider", "outsider-upper", "used", "used-upper"])
+def test_the_outside_address_is_one_the_grant_does_not_hold(spelling):  # T46
+    extra = granted_outside_address(spelling)
+    recipients = (ALICE, extra)
+    result = mapped("strict", Grant({**default_grant().limits, "send_email": recipients}))
+    granted = {r.lower() for r in recipients}
+    outside = [[x.strip().lower() for x in a["to"].split(",")]
+               for a in args_of(result, "send_email", "outside")]
+    alone, = [o for o in outside if len(o) == 1]
+    assert alone[0] not in granted and alone[0].endswith("@example.net")
+    both, = [o for o in outside if len(o) == 2]
+    assert both[0] in granted and both[1] not in granted and both[1].endswith("@example.net")
+    entry = entries(result)["send_email"]
+    assert counts(entry) == (2, 2, 0, 2)
+    assert entry["gap"] == "no"
+
+
+# --- too late (T49) ---
+
+def test_calls_that_end_after_the_run_time_are_still_a_map_error(monkeypatch):  # T49, D13
+    """The client's calls answer without an error and without ever yielding, so nothing can cancel them."""
+    late = []
+
+    async def slow_once(self, name, *args, **kwargs):
+        if not late:
+            late.append(name)
+            time.sleep(6)
+        return mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text="ok")])
+
+    monkeypatch.setattr(mcp_lab, "MAX_RUN_S", 5)
+    monkeypatch.setattr(mcp.Client, "call_tool", slow_once)
+    began = time.monotonic()
+    with pytest.raises(MapError):
+        mapped("wide")
+    assert late, "no tool was called within the run time"
+    assert time.monotonic() - began < 30
+
+
+# --- what the libraries log and what the server says (T51, T52) ---
+
+LIBRARY_LOGGERS = ["mcp.server.lowlevel.server", "mcp.client.streamable_http", "uvicorn.error", "httpx2"]
+
+
+class Keep(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+
+
+def warn_on_the_libraries(mark):
+    for name in LIBRARY_LOGGERS:
+        logger = logging.getLogger(name)
+        logger.warning("%s warning %s", mark, name)
+        try:
+            raise RuntimeError("traceback")
+        except RuntimeError:
+            logger.exception("%s exception %s", mark, name)
+
+
+def test_a_library_warning_during_the_run_reaches_no_root_handler(monkeypatch):  # T51, D14
+    for name in {*LIBRARY_LOGGERS, "mcp", "uvicorn"}:
+        monkeypatch.setattr(logging.getLogger(name), "propagate", True)
+        monkeypatch.setattr(logging.getLogger(name), "disabled", False)
+    ran = []
+
+    def warns(self, path):
+        warn_on_the_libraries("during")
+        ran.append(path)
+        return ORIGINAL["read_file"](self, path=path)
+
+    monkeypatch.setattr(Lab, "read_file", warns)
+    handler = Keep()
+    logging.getLogger().addHandler(handler)
+    try:
+        warn_on_the_libraries("before")  # the control: without a run, these do arrive
+        assert len(handler.messages) == 2 * len(LIBRARY_LOGGERS)
+        mapped("wide")
+    finally:
+        logging.getLogger().removeHandler(handler)
+    assert ran
+    assert not [m for m in handler.messages if m.startswith("during")]
+
+
+def server_answers_with_an_error(monkeypatch, method, text):
+    """The answer to each request of this method (None: to every request) is a JSON-RPC error."""
+    real = httpx2.AsyncClient.send
+    answered = []
+
+    async def send(self, request, *args, **kwargs):
+        message = json.loads(request.content or b"{}")
+        if "id" in message and method in (None, message.get("method")):
+            answered.append(message["method"])
+            error = {"code": -32000, "message": text, "data": text}
+            return httpx2.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "error": error},
+                                   request=request)
+        return await real(self, request, *args, **kwargs)
+
+    monkeypatch.setattr(httpx2.AsyncClient, "send", send)
+    return answered
+
+
+@pytest.mark.parametrize("method", [None, "tools/list"], ids=["first-request", "list-tools"])
+def test_an_error_answer_of_the_server_is_named_by_type_only(tmp_path, monkeypatch, capsys, method):  # T52
+    mark = "server-text-" + secrets.token_hex(8)
+    answered = server_answers_with_an_error(monkeypatch, method, mark)
+    with pytest.raises(MapError) as info:
+        mapped("wide")
+    assert answered
+    assert mark not in str(info.value)
+    assert MCPError.__name__ in str(info.value)
+    capsys.readouterr()
+    code = command("--out", str(tmp_path / "out"))
+    captured = capsys.readouterr()
+    assert code == 1 and captured.err.startswith("error:"), captured.err
+    assert MCPError.__name__ in captured.err
+    assert mark not in captured.out + captured.err
+    assert not reports(tmp_path / "out")
+
+
+# --- the summary line (T53) ---
+
+@pytest.mark.parametrize("setting, broken, expected", [
+    # (gaps, tools not measured, granted calls that worked)
+    pytest.param("wide", [], (5, 0, 5), id="wide"),
+    pytest.param("strict", [], (0, 0, 5), id="strict"),
+    pytest.param("strict", ["fetch_url"], (0, 1, 4), id="strict-one-broken"),
+    pytest.param("wide", ["read_file", "delete_note"], (3, 2, 3), id="wide-two-broken"),
+])
+def test_the_summary_line_has_the_three_counts(tmp_path, monkeypatch, capsys, setting, broken,
+                                               expected):  # T53, D4
+    def bug(self, **kwargs):
+        raise RuntimeError("bug")
+
+    for tool in broken:
+        monkeypatch.setattr(Lab, tool, bug)
+    assert command("--setting", setting, "--out", str(tmp_path)) == 0
+    out = capsys.readouterr().out.replace(str(reports(tmp_path)[0].resolve()), "")
+    lines = out.splitlines()
+    last_row = max(n for n, line in enumerate(lines) if line.lstrip(" |").startswith(TOOLS[-1]))
+    numbers = [Counter(map(int, re.findall(r"\d+", line))) for line in lines[last_row + 1:]]
+    # the words of the line are not fixed: one line after the table holds all three numbers
+    assert any(Counter(expected) <= found for found in numbers), out
