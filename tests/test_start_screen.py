@@ -1799,3 +1799,17 @@ def test_the_notice_of_a_chosen_hosted_file(tmp_path, capsys, monkeypatch, url, 
         assert needle in notice, needle
     for needle in not_said:
         assert needle not in notice, needle
+
+
+def test_every_earlier_command_is_still_listed(capsys):  # task mcp-map, B1
+    earlier = ["run", "attack", "probe", "compare", "view", "scan"]
+    assert cli.main(["--help"]) == 0
+    listing = capsys.readouterr().out
+    screen, _ = make_io(tty=(False, False))
+    assert cli.main([], screen=screen, fetch=Recorder()) == 2
+    bare = capsys.readouterr().err
+    menu = drive(capsys, "5", "q").out
+    for command in earlier:
+        assert f"\n    {command} " in listing, command
+        assert f"usage: snitch {command} " in bare, command
+        assert f"usage: snitch {command} " in menu, command

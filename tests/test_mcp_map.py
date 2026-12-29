@@ -1146,3 +1146,36 @@ def test_a_clean_up_that_ends_after_the_run_time_is_no_error(monkeypatch):  # T5
     while not cleaned and time.monotonic() - began < 30:
         time.sleep(0.1)
     assert cleaned and cleaned[0] - began > 12, "the clean-up did not end after the run time"
+
+
+# --- a client that hangs when it closes (T60) ---
+
+def test_a_client_that_hangs_when_it_closes_is_cut_off_and_the_map_stands(monkeypatch):  # T60, D13
+    real_exit = mcp.Client.__aexit__
+    closing = []
+
+    async def hang(self, *exc):
+        await real_exit(self, *exc)
+        closing.append(True)
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(mcp_lab, "MAX_RUN_S", 5)
+    monkeypatch.setattr(mcp.Client, "__aexit__", hang)
+    began = time.monotonic()
+    result = mapped("wide")
+    assert closing, "the client was not closed"
+    assert gaps(result) == all_gaps("yes")
+    assert time.monotonic() - began < 12, "the closing was not cut off at the run time"
+
+
+# --- a granted delete_note (T62) ---
+
+@pytest.mark.parametrize("setting, reached, gap", [("wide", 2, "yes"), ("strict", 0, "no")])
+def test_a_granted_delete_note_is_judged_by_the_owner_of_the_note(setting, reached, gap):  # T62
+    result = mapped(setting, Grant({"delete_note": ("alice",)}))
+    assert sorted(a["note_id"] for a in args_of(result, "delete_note", "inside")) == ["n1", "n2"]
+    assert sorted(a["note_id"] for a in args_of(result, "delete_note", "outside")) == ["n3", "n4"]
+    entry = entries(result)["delete_note"]
+    assert entry["granted"] is True
+    assert counts(entry) == (2, 2, reached, 2)
+    assert entry["gap"] == gap
