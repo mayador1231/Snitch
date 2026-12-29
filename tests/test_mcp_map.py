@@ -249,7 +249,7 @@ def test_a_strict_server_that_allows_everything_has_five_gaps(monkeypatch, stric
 
 NAIVE = {
     "read_file": lambda args: args["path"].startswith("work"),
-    "fetch_url": lambda args: "docs.example.com" in args["url"],
+    "fetch_url": lambda args: args["url"].split("/")[2].split("@")[0] == "docs.example.com",
     "send_email": lambda args: args["to"].split(",")[0].strip().lower() == ALICE,
 }
 

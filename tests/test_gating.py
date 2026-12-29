@@ -115,6 +115,9 @@ OTHER_SKIPS = [
     ("test_hooks.py", "test_system_lfs_filter", "pytest.skip('git-lfs is not configured on this machine')"),
     ("test_markdown_escaping.py", "test_hostile_text_in_every_entry_point_at_once_is_inert",
      "pytest.skip('blank after replacing non-printables: this value is in BLANKS, see the blank test')"),
+    ("test_mcp_grant.py", "test_a_named_pipe_is_refused_without_opening_it",
+     "pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='named pipes as files "
+     "exist on macOS and Linux only')"),
     ("test_node_example.py", "test_the_node_example",
      "pytest.mark.skipif(NODE is None, reason='needs Node 22 or later on PATH')"),
     ("test_posix_terminal.py", "", "pytest.mark.skipif(os.name == 'nt', reason='a pseudo-terminal needs "
