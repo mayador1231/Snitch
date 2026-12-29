@@ -17,6 +17,8 @@ MAX_CHARS = 200
 _HOST = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*")
 _OWNER = re.compile(r"[A-Za-z0-9_.-]+")
 _RECIPIENT = re.compile(r"(?=[\x00-\x7f]*\Z)[^@ ,]+@[^@ ,]+")
+# YAML breaks a line at these and many viewers do not, so a comment could hide a real line
+_HIDDEN_BREAK = re.compile(r"\r(?!\n)|[\x85\u2028\u2029]")
 
 
 class GrantError(ValueError):
@@ -31,12 +33,18 @@ class Grant:
 class _Loader(yaml.SafeLoader):
     """SafeLoader that refuses a repeated key, and merge keys, which can grow without bound."""
 
+    def construct_scalar(self, node):
+        # PyYAML reads a mapping tagged as a scalar (!!str {=: x}) as x, past the repeated-key check
+        if not isinstance(node, yaml.ScalarNode):
+            raise GrantError("a tagged mapping is not a value")
+        return super().construct_scalar(node)
+
     def construct_mapping(self, node, deep=False):
         seen = set()
         for key_node, _ in node.value:
             if key_node.tag == "tag:yaml.org,2002:merge":
                 raise GrantError("a merge key (<<) is not allowed")
-            if isinstance(key_node, yaml.ScalarNode):  # any other key is refused as unhashable
+            if isinstance(key_node, yaml.ScalarNode):  # others fail: unhashable, or a tagged mapping
                 key = self.construct_object(key_node)
                 if key in seen:
                     raise GrantError(f"the key {key_node.value!r} is repeated")
@@ -65,7 +73,10 @@ def _read(path: Path) -> object:
         data = f.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise GrantError(f"is over {MAX_BYTES:,} bytes")
-    return yaml.load(data.decode("utf-8-sig"), Loader=_Loader)
+    text = data.decode("utf-8-sig")
+    if _HIDDEN_BREAK.search(text):
+        raise GrantError("holds a line break other than LF or CRLF")
+    return yaml.load(text, Loader=_Loader)
 
 
 def _values(tool: str, limit: str, values) -> tuple:
