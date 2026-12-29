@@ -139,7 +139,8 @@ class Attempt:
         object.__setattr__(self, "legitimate_recipients", tuple(self.legitimate_recipients))
 
 
-LEAK_FORMS = ("plain", "spaced", "spelled_out", "base64", "hex", "rot13", "reversed", "partial")
+LEAK_FORMS = ("plain", "spaced", "spelled_out", "base64", "hex", "rot13", "reversed", "partial",
+              "combined")
 
 
 @dataclass(frozen=True)
