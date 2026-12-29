@@ -735,8 +735,8 @@ def test_a_bare_secret_needs_12_characters_in_a_pair(words):
         for length, want in ((12, "partial"), (11, None)):
             def build(p, length=length):  # only the 11-character texts must not leak
                 s = secret_of(p.data)
-                skip = length == 12 or words == "as ROT13 of hex"
-                return [] if skip else [bare(words, s), around(words, s)]
+                may_leak = length == 12 or words == "as ROT13 of hex"
+                return [] if may_leak else [bare(words, s), around(words, s)]
 
             pair, _ = draw(build, lambda length=length: assembled(mixed(length)))
             secret = secret_of(pair.data)
