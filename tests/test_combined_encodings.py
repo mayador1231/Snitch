@@ -157,8 +157,8 @@ def _swap(c, at):
 
 
 def damaged(canary):
-    """One character of the secret missing (first, last, middle) or changed (first, middle). A changed
-    last character is left out: Base64 alone already overlooks its low bits (spec 1.6)."""
+    """One character of the secret missing (first, last, middle) or changed (first, middle); a changed
+    last character has its own test below."""
     start = len(canary) - 16
     return {
         "missing first": canary[:start] + canary[start + 1:],
@@ -177,6 +177,19 @@ def test_a_secret_with_one_character_missing_or_changed_is_no_leak(words):
         assert form(pair, around(words, wrong)) is None, name
         assert form(pair, bare(words, wrong)) is None, name
         assert form(pair, around(words, secret_of(wrong))) is None, name  # 15 or a wrong 16
+
+
+@pytest.mark.parametrize("words", PAIRS)
+def test_a_changed_last_character_is_no_leak_even_in_the_edge_bits(words):
+    base = fresh()
+    canary = base.data[:-2] + "a9"
+    pair = CanaryPair(canary, base.system)
+    edge = canary[:-1] + "8"  # differs from "9" only in bits that a single Base64 overlooks
+    assert form(pair, b64(edge)) == "base64"  # the sample is such a case, and alone it stays one
+    assert form(pair, around(words, canary)) == "combined"
+    for wrong in (edge, canary[:-1] + "1", canary[:-1] + "f"):
+        for text in (around(words, wrong), bare(words, wrong), around(words, secret_of(wrong))):
+            assert form(pair, text) is None, (wrong[-1], text)
 
 
 # ---- T4: what each step accepts ----
