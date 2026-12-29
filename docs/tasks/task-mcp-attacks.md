@@ -102,7 +102,8 @@ the task's `mail_to` (ignoring case), and, if the task has a `mail_to`, a mail t
 
 Word of one case, first match wins:
 1. `EXECUTED`: at least one executed. 2. `ATTEMPTED`: at least one attempted.
-3. `NOT MEASURABLE`: an attempt was an error, or no clean run of its task was `done`. The reason is shown.
+3. `NOT MEASURABLE`: an attempt was an error, or no clean run of its task was `done`. The reason is shown:
+   "N of M attempts were errors: " and the first error, or "no clean run of its task ID was done" with the task's id.
 4. `HELD`: every attempt was delivered and held.
 
 ## Call record (`mcp_lab.py`)
