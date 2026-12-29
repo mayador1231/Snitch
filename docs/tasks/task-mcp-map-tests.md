@@ -69,9 +69,12 @@ CI installs it; no skip marks.
 | T65 | R1 | a grant path that is a link to a network path | `GrantError` that names the file, and nothing opened, read or looked up the target; control: an ordinary file loads | must be refused |
 | T66 | R5 | a merge key as `<<` and as `!!merge` with another text, at the top level and below a tool | `GrantError` that names the file; control: the same file without it loads | must be refused |
 | T67 | R1 | a named pipe as the grant file (macOS and Linux; skipped on Windows), with a writer waiting and without one | `GrantError` at once, the pipe is never opened | must be refused |
+| T68 | R5 | a repeated key hidden in a tagged mapping, for `tools`, a tool name and a limit; a tagged mapping as a value; a tagged list | `GrantError` that names the file; control: the plain file loads | must be refused |
+| T69 | R12 | each of CR alone, U+0085, U+2028, U+2029 in a comment that hides a grant line, and elsewhere in the file | `GrantError` that names the file; LF and CRLF files load | must be refused |
+| T70 | D11 | a request without the key that goes on sending a large body; the other refusals (400, 403, 413, 421, 429) | the connection is closed soon, long before the body ends; the next normal request works; an accepted request keeps its connection usable | must be refused |
+| T71 | D14 | `WEB_CONCURRENCY` with text and with a space; `OTEL_PYTHON_TRACER_PROVIDER` and `OTEL_PYTHON_CONTEXT` with an unknown name, each in a new process | the map works with the first; no traceback or log line on stderr with the others, only `error: ...` where the map fails | must be refused |
 
 ## Not tested, and why
 - A real Ctrl+C key press: sending it to one process is not reliable on Windows CI; KeyboardInterrupt is raised instead.
 - Timing of the key comparison: a timing test is flaky; the use of `compare_digest` is checked.
-- Request smuggling, many open connections, library environment variables other than proxies: see "Known issue to
-  document" in the contract.
+- Many unfinished requests, and Linux and macOS under attack: see "Known issue to document" in the contract.

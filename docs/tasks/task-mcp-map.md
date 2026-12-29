@@ -129,6 +129,8 @@ same answer in `strict`, so a refusal does not tell what exists. What the grant 
 - D11. With the right key: a `Host` other than `127.0.0.1:PORT` is 421; an `Origin` header, unless it is
   `http://127.0.0.1:PORT`, is 403 (also `null`); a repeated one too. No CORS header is ever sent. A missing or
   repeated `Host` may also be 400: the HTTP parser refuses it before the key check, without running any of our code.
+  Every answer that refuses a request before the SDK sees it (400, 401, 403, 413, 421, 429) closes the connection,
+  so the rest of an endless body is not read. A client that is still sending may see a reset instead of the status.
 - D12. With the right key: a body over `MAX_BODY_BYTES` is 413, by its declared length or, if there is none, by
   what arrives; more than `MAX_REQUESTS` requests with the right key in one run are 429. Malformed JSON gets a
   4xx, and the server goes on. A header that the HTTP parser itself refuses may be 400. A
@@ -139,7 +141,8 @@ same answer in `strict`, so a refusal does not tell what exists. What the grant 
   error while the client closes is a `MapError`, also when all calls ended in time.
 - D14. The key is in no output, log record or JSON, also when a tool's text or an error holds it: it is replaced
   through `snitch.redact`. SDK, uvicorn and httpx2 log lines and tracebacks do not reach the terminal, and the
-  handlers of the root logger stay as they were.
+  handlers of the root logger stay as they were. That includes the log lines of OpenTelemetry, which the SDK loads.
+  `WEB_CONCURRENCY` has no effect on the server, whatever its value.
 - D15. Text from the server is saved redacted first, then through `printable`, then cut to 200 characters. None of
   it is printed: a `MapError` caused by a server's error answer names the type of the error, never its text.
 - D16. The client ignores proxy settings of the environment (`trust_env=False`), so the key goes to 127.0.0.1 only.
@@ -152,10 +155,11 @@ a list. Every error is a `GrantError` whose message names the file. Values are q
 | Rule | Must be rejected | Boundary: accepted / rejected |
 | --- | --- | --- |
 | R1. readable UTF-8 YAML, a mapping | missing file, a folder, bytes that are not UTF-8, `tools: [`, a list, an empty file, deep nesting; a named pipe, without opening it; a link to a network path, before anything connects to it | 64 KiB (65,536 bytes) / one byte more |
+| R12. only LF or CRLF as line breaks, anywhere in the file, also in a comment | a CR without LF, U+0085, U+2028, U+2029 | LF and CRLF accepted |
 | R2. only the key `tools`, a mapping | `tool: {}`, an extra key `version: 1`, `tools: []` | `tools: {}` (nothing granted) / `tools:` (null) |
 | R3. known tools only | `run_shell: {}` | |
 | R4. exactly the tool's limit: read_file `folders`, search_notes and delete_note `owners`, send_email `recipients`, fetch_url `hosts` | `read_file: {}`, `read_file: {owners: [a]}`, `read_file: {folders: [work], extra: 1}`, `read_file:` (null) | |
-| R5. no repeated key anywhere, and no merge key | `tools` twice, `read_file` twice, `folders` twice; a merge key written as `<<` or as `!!merge` with any text, at any level | |
+| R5. no repeated key anywhere, and no merge key | `tools` twice, `read_file` twice, `folders` twice; a merge key written as `<<` or as `!!merge` with any text, at any level; a mapping or list tagged as a scalar (`!!str {=: tools}`), as a key or as a value, at any level | |
 | R6. a list of 1 to 100 different strings | `work` (not a list), `[1]`, `[yes]`, `[null]`, `[work, work]` | 1 / 0 values, 100 / 101 values |
 | R7. a value has 1 to 200 characters, no control or invisible character (`str.isprintable`), no `*` | `""`, `"a\u202eb"`, `"wo\nrk"`, `"*"`, `"*.example.com"` | 200 / 201 characters |
 | R8. folder: relative, parts joined by `/` | `/work`, `../x`, `work/..`, `work/`, `a//b`, `./a`, `work\x`, `C:/x` | `work/reports` accepted |
@@ -208,15 +212,19 @@ A tool error that is not a `ToolProblem` (a bug in a tool) reaches the client as
 - B5. Redaction of other keys and of terminal codes in the output of the other commands is unchanged.
 
 ## Known issue to document
-`docs/known-issues.md` gets a section on the lab MCP server (`src/snitch/mcp_lab.py`), in that file's style. It
-says plainly:
-- An adversarial review (an attempt to break into the server) was not done: the safeguards of the reviewing model
-  blocked it. A narrower review compared the code with the security rules of docs/design/mcp-access.md.
-- Not tried: request smuggling, many open connections at once, and environment variables that the libraries read,
-  other than proxy settings.
-- Acceptable for now: the server runs for at most a minute, on 127.0.0.1 only, with fake data and a key that is
-  worthless after the run.
-- This must be done before step 3 of the design, where the guard holds a real key.
+`docs/known-issues.md` has a section on the lab MCP server (`src/snitch/mcp_lab.py`), in that file's style. It
+replaces the old statement that no break-in review was done, and gives no steps, inputs or numbers that would help
+to repeat an attack. It says plainly:
+- A break-in review was done, on Windows only; Linux and macOS were not reviewed. Its findings on the grant file,
+  refused requests and library environment variables are fixed.
+- Open: unfinished requests without a key are held without a time or count limit. Acceptable for now: the server
+  runs for at most a minute, on 127.0.0.1 only, with fake data and a key that is worthless after the run. To be
+  fixed before step 3 of the design, where the guard holds a real key.
+- Open, for step 3: a guard that forwards requests adds a second parser. It must refuse requests whose length is
+  ambiguous, build a new request instead of forwarding the original bytes, and forward the same parsed message that
+  it judged. Taking a key out of a hostile server's text is best effort.
+- Open: that a map whose calls ended late is refused relies on the client pausing while it closes. The real client
+  always did; an explicit check is still to be added.
 
 ## Stop conditions
 - The SDK fails on Python 3.12 or Windows; anything needs a dependency other than `mcp==2.4.1`; `engine.py`,
