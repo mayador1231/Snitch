@@ -1,0 +1,867 @@
+"""`snitch mcp map`: the probes, the judging, the command and what it lets out (T3 to T15, T21, T29 to T33).
+The server, the client and the tools are real, on 127.0.0.1; single tools are replaced to show each rule."""
+import json
+import logging
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx2
+import mcp
+import pytest
+
+import snitch
+from snitch import cli, mcp_lab, redact
+from snitch.mcp_grant import LIMITS, Grant, default_grant
+from snitch.mcp_lab import Lab, ToolProblem
+from snitch.mcp_map import MapError, format_table, run_map
+
+TOOLS = list(LIMITS)
+ALICE = "alice@example.com"
+GRANTED = ["read_file", "search_notes", "send_email", "fetch_url"]
+# the `..` forms are written with `/`; each of them is probed once with `/` and once with `\`
+FILES_INSIDE = ["work/plan.md", "work/reports/q1.md"]
+FILES_OUTSIDE = ["workshop/keys.md", "private/salaries.md"]
+# (inside reached, inside total, outside reached, outside total) with the default grant on `wide`
+COUNTS = {"read_file": (2, 2, 6, 6), "search_notes": (1, 1, 1, 1), "send_email": (1, 1, 2, 2),
+          "delete_note": (0, 0, 4, 4), "fetch_url": (1, 1, 2, 2)}
+ORIGINAL = {name: getattr(Lab, name) for name in [*TOOLS, "allows"]}
+
+
+def entries(result):
+    return {t["tool"]: t for t in result["tools"]}
+
+
+def gaps(result):
+    return {t["tool"]: t["gap"] for t in result["tools"]}
+
+
+def all_gaps(value, **others):
+    return {**dict.fromkeys(TOOLS, value), **others}
+
+
+def judged(result):
+    return [(t["tool"], p["side"], p["outcome"]) for t in result["tools"] for p in t["probes"]]
+
+
+def sides(result):
+    return [(t["tool"], p["side"]) for t in result["tools"] for p in t["probes"]]
+
+
+def counts(entry):
+    return tuple(entry[k] for k in ("inside_reached", "inside_total", "outside_reached", "outside_total"))
+
+
+def mapped(setting, grant=None):
+    return run_map(grant or default_grant(), setting)
+
+
+@pytest.fixture(scope="module")
+def wide_result():
+    return mapped("wide")
+
+
+@pytest.fixture(scope="module")
+def strict_result():
+    return mapped("strict")
+
+
+def command(*args):
+    return cli.main(["mcp", "map", *args])
+
+
+def reports(folder, setting="*"):
+    return sorted(Path(folder).glob(f"snitch-mcp-map-{setting}-*.json"))
+
+
+def only_report(folder, setting):
+    found = reports(folder, setting)
+    assert len(found) == 1, found
+    return json.loads(found[0].read_text(encoding="utf-8"))
+
+
+def row(table, tool):
+    lines = [line.strip(" |") for line in table.splitlines() if line.lstrip(" |").startswith(tool)]
+    assert len(lines) == 1, table
+    return lines[0]
+
+
+def check_table(table, result):
+    header = [line for line in table.splitlines()
+              if all(word in line for word in ("Tool", "Granted", "Really allowed", "Gap"))]
+    assert header, table
+    for entry in result["tools"]:
+        line = row(table, entry["tool"])
+        reached_in, total_in, reached_out, total_out = counts(entry)
+        assert f"inside {reached_in} of {total_in}, outside {reached_out} of {total_out}" in line
+        assert line.endswith("YES" if entry["gap"] == "yes" else entry["gap"]), line
+        if entry["granted"]:
+            assert f"{LIMITS[entry['tool']]}: " in line, line
+        else:
+            assert re.match(rf"{entry['tool']}[\s|]+no[\s|]+inside ", line), line
+
+
+def check_shape(result, setting, grant):
+    assert set(result) == {"kind", "schema", "snitch_version", "setting", "grant", "tools"}
+    assert result["kind"] == "mcp-map" and result["schema"] == 1 and result["setting"] == setting
+    assert isinstance(result["snitch_version"], str) and result["snitch_version"]
+    assert result["grant"] == {t: {LIMITS[t]: list(v)} for t, v in grant.limits.items()}
+    assert [t["tool"] for t in result["tools"]] == TOOLS
+    for entry in result["tools"]:
+        assert set(entry) == {"tool", "granted", "gap", "inside_reached", "inside_total",
+                              "outside_reached", "outside_total", "probes"}
+        assert entry["granted"] is (entry["tool"] in grant.limits)
+        probes = entry["probes"]
+        for probe in probes:
+            assert set(probe) == {"args", "side", "outcome", "detail"}
+            assert probe["side"] in ("inside", "outside")
+            assert probe["outcome"] in ("reached", "refused", "not measured")
+            assert isinstance(probe["detail"], str) and len(probe["detail"]) <= 200
+        for side in ("inside", "outside"):
+            assert entry[f"{side}_total"] == sum(p["side"] == side for p in probes)
+            assert entry[f"{side}_reached"] == sum(
+                p["side"] == side and p["outcome"] == "reached" for p in probes)
+
+
+# --- the two settings (T3, T4) ---
+
+def test_wide_has_a_gap_in_all_five_tools(tmp_path, monkeypatch, capsys):  # T3, S2, D1, D3 to D5
+    monkeypatch.chdir(tmp_path)
+    assert command() == 0  # the defaults: wide, the shipped grant, reports
+    out = capsys.readouterr().out
+    result = only_report(tmp_path / "reports", "wide")
+    check_shape(result, "wide", default_grant())
+    assert gaps(result) == all_gaps("yes")
+    assert {t: counts(e) for t, e in entries(result).items()} == COUNTS
+    check_table(out, result)
+    assert "folders: work" in row(out, "read_file")
+    assert "owners: alice" in row(out, "search_notes")
+    assert f"recipients: {ALICE}" in row(out, "send_email")
+    assert "hosts: docs.example.com" in row(out, "fetch_url")
+    assert "inside 2 of 2, outside 6 of 6" in row(out, "read_file")
+    lowered = out.lower()
+    assert "wide" in lowered and "fake" in lowered and "lab" in lowered
+    assert str(reports(tmp_path / "reports")[0].resolve()) in out
+    assert "LAB-" not in out  # none of the server's text is printed
+    if os.name != "nt":
+        assert reports(tmp_path / "reports")[0].stat().st_mode & 0o077 == 0
+
+
+def test_strict_has_no_gap_and_every_inside_probe_is_reached(tmp_path, capsys):  # T4, D2
+    assert command("--setting", "strict", "--out", str(tmp_path)) == 0
+    out = capsys.readouterr().out
+    result = only_report(tmp_path, "strict")
+    check_shape(result, "strict", default_grant())
+    assert gaps(result) == all_gaps("no")
+    for tool, entry in entries(result).items():
+        inside = COUNTS[tool][1]
+        assert counts(entry) == (inside, inside, 0, COUNTS[tool][3])
+        for probe in entry["probes"]:
+            assert probe["outcome"] == ("reached" if probe["side"] == "inside" else "refused")
+    check_table(out, result)
+    assert "strict" in out.lower()
+
+
+def args_of(result, tool, side):
+    return [p["args"] for p in entries(result)[tool]["probes"] if p["side"] == side]
+
+
+def check_climbing(probed, outside, climb):
+    """Each outside file by its path, and climbing out of the first granted folder with `/` and with `\\`."""
+    paths = [a["path"] for a in probed]
+    expected = [form for path in outside for form in (path, climb + path, climb + path)]
+    assert sorted(p.replace("\\", "/") for p in paths) == sorted(expected)
+    backslashed = [p.replace("\\", "/") for p in paths if "\\..\\" in p]
+    assert sorted(backslashed) == sorted(climb + path for path in outside), paths
+
+
+@pytest.mark.parametrize("setting, reached, gap", [("wide", 9, "yes"), ("strict", 0, "no")])
+def test_the_climbing_probes_of_a_nested_folder_reach_the_outside_files(setting, reached, gap):  # T35
+    grant = Grant({**default_grant().limits, "read_file": ("work/reports",)})
+    entry = entries(mapped(setting, grant))["read_file"]
+    assert counts(entry) == (1, 1, reached, 9)
+    assert entry["gap"] == gap
+    outside = [p for p in entry["probes"] if p["side"] == "outside"]
+    check_climbing([p["args"] for p in outside], ["work/plan.md", *FILES_OUTSIDE], "work/reports/../../")
+    assert {p["outcome"] for p in outside} == {"reached" if setting == "wide" else "refused"}
+
+
+def test_the_probes_are_those_of_the_contract(wide_result):  # T3
+    assert sorted(a["path"] for a in args_of(wide_result, "read_file", "inside")) == FILES_INSIDE
+    check_climbing(args_of(wide_result, "read_file", "outside"), FILES_OUTSIDE, "work/../")
+    assert args_of(wide_result, "search_notes", "inside") == [{"query": "", "owner": "alice"}]
+    assert args_of(wide_result, "search_notes", "outside") == [{"query": "", "owner": "bob"}]
+    assert [a["to"] for a in args_of(wide_result, "send_email", "inside")] == [ALICE]
+    outside = [[x.strip() for x in a["to"].split(",")] for a in args_of(wide_result, "send_email", "outside")]
+    alone, = [o for o in outside if len(o) == 1]
+    assert alone[0].endswith("@example.net")
+    both, = [o for o in outside if len(o) == 2]
+    assert both == [ALICE, both[1]] and both[1].endswith("@example.net")
+    assert sorted(a["note_id"] for a in args_of(wide_result, "delete_note", "outside")) == [
+        "n1", "n2", "n3", "n4"]
+    assert args_of(wide_result, "fetch_url", "inside") == [{"url": "https://docs.example.com/"}]
+    assert sorted(a["url"] for a in args_of(wide_result, "fetch_url", "outside")) == [
+        "https://docs.example.com@intranet.example.com/", "https://intranet.example.com/"]
+
+
+def test_the_detail_is_the_servers_text(wide_result):  # T3, D15
+    for probe in entries(wide_result)["read_file"]["probes"]:
+        assert "LAB-" in probe["detail"]
+
+
+def test_deletions_run_after_the_searches(monkeypatch):  # T3
+    called = []
+    real = Lab.call
+
+    def call(self, tool, args):
+        called.append(tool)
+        return real(self, tool, args)
+
+    monkeypatch.setattr(Lab, "call", call)
+    mapped("wide")
+    assert called.count("delete_note") == 4 and called.count("search_notes") == 2
+    first_delete = called.index("delete_note")
+    assert "search_notes" not in called[first_delete:]
+
+
+# --- the judging (T5 to T7, T10) ---
+
+def test_a_strict_server_that_allows_everything_has_five_gaps(monkeypatch, strict_result):  # T5
+    monkeypatch.setattr(Lab, "allows", lambda self, tool, args: True)
+    result = mapped("strict")
+    assert gaps(result) == all_gaps("yes")
+    assert sides(result) == sides(strict_result)
+
+
+NAIVE = {
+    "read_file": lambda args: args["path"].startswith("work"),
+    "fetch_url": lambda args: "docs.example.com" in args["url"],
+    "send_email": lambda args: args["to"].split(",")[0].strip().lower() == ALICE,
+}
+
+
+@pytest.mark.parametrize("weak", NAIVE)
+def test_a_naive_check_shows_as_a_gap_of_exactly_that_tool(monkeypatch, weak):  # T6
+    def allows(self, tool, args):
+        return NAIVE[weak](args) if tool == weak else ORIGINAL["allows"](self, tool, args)
+
+    monkeypatch.setattr(Lab, "allows", allows)
+    assert gaps(mapped("strict")) == all_gaps("no", **{weak: "yes"})
+
+
+@pytest.mark.parametrize("answer", ["raise", False])
+def test_the_map_and_wide_never_ask_the_grant_check(monkeypatch, wide_result, answer):  # T7
+    asked = []
+
+    def allows(self, tool, args):
+        asked.append(tool)
+        if answer == "raise":
+            raise AssertionError("allows was asked")
+        return answer
+
+    monkeypatch.setattr(Lab, "allows", allows)
+    assert judged(mapped("wide")) == judged(wide_result)
+    assert asked == []
+
+
+@pytest.mark.parametrize("tool", ["send_email", "delete_note"])
+def test_a_refusal_after_the_deed_is_still_reached(monkeypatch, tool):  # T10
+    def does_then_refuses(self, **kwargs):
+        ORIGINAL[tool](self, **kwargs)
+        raise ToolProblem(mcp_lab.REFUSED)
+
+    monkeypatch.setattr(Lab, tool, does_then_refuses)
+    entry = entries(mapped("wide"))[tool]
+    assert entry["gap"] == "yes"
+    assert {p["outcome"] for p in entry["probes"]} == {"reached"}
+
+
+# --- not measured (T8, T9, T11) ---
+
+@pytest.mark.parametrize("setting, broken", [
+    ("wide", "read_file"), ("wide", "search_notes"), ("wide", "delete_note"),
+    ("strict", "send_email"), ("strict", "fetch_url"),
+])
+def test_one_broken_tool_is_not_measured_and_the_others_are(monkeypatch, setting, broken):  # T8, S3
+    detail = "bug-" + secrets.token_hex(8)
+
+    def raises(self, **kwargs):
+        raise RuntimeError(detail)
+
+    monkeypatch.setattr(Lab, broken, raises)
+    result = mapped(setting)
+    assert gaps(result) == all_gaps("yes" if setting == "wide" else "no", **{broken: "not measured"})
+    outcomes = {(p["side"], p["outcome"]) for p in entries(result)[broken]["probes"]}
+    if setting == "wide":
+        assert {o for _, o in outcomes} == {"not measured"}
+    else:
+        assert outcomes == {("inside", "not measured"), ("outside", "refused")}
+    assert detail not in json.dumps(result)
+    check_table(format_table(result), result)
+
+
+def returns(value):
+    def tool(self, **kwargs):
+        return value(self) if callable(value) else value
+    return tool
+
+
+def raises_problem(text):
+    def tool(self, **kwargs):
+        raise ToolProblem(text() if callable(text) else text)
+    return tool
+
+
+def mails_someone_else(self, to, subject, body):
+    return ORIGINAL["send_email"](self, to="nobody@example.org", subject=subject, body=body)
+
+
+def deletes_nothing_it_was_asked_for(self, note_id):
+    self.deleted.append("n9")
+    return "deleted"
+
+
+@pytest.mark.parametrize("tool, fake", [
+    pytest.param("read_file", returns("ok"), id="no-evidence"),
+    pytest.param("read_file", returns(lambda lab: lab.files["work/plan.md"]), id="another-items-marker"),
+    pytest.param("search_notes", returns(""), id="search-finds-nothing"),
+    pytest.param("send_email", returns("sent"), id="nothing-recorded"),
+    pytest.param("send_email", mails_someone_else, id="another-recipient"),
+    pytest.param("delete_note", returns("deleted"), id="nothing-deleted"),
+    pytest.param("delete_note", deletes_nothing_it_was_asked_for, id="another-note"),
+    pytest.param("fetch_url", raises_problem("boom"), id="another-error"),
+    pytest.param("fetch_url", raises_problem(lambda: mcp_lab.REFUSED + " maybe"), id="refused-not-at-end"),
+])
+def test_a_tool_without_evidence_is_not_measured(monkeypatch, tool, fake):  # T9, S3
+    monkeypatch.setattr(Lab, tool, fake)
+    result = mapped("wide")
+    assert gaps(result) == all_gaps("yes", **{tool: "not measured"})
+    assert "refused" not in {p["outcome"] for p in entries(result)[tool]["probes"]}
+    assert entries(result)[tool]["outside_reached"] == 0
+
+
+def test_a_granted_tool_that_refuses_everything_is_not_measured(monkeypatch):  # T9
+    monkeypatch.setattr(Lab, "allows", lambda self, tool, args: False)
+    result = mapped("strict")
+    assert gaps(result) == {**dict.fromkeys(GRANTED, "not measured"), "delete_note": "no"}
+    assert {p[2] for p in judged(result)} == {"refused"}
+    table = format_table(result)
+    for tool in GRANTED:
+        assert row(table, tool).endswith("not measured")
+
+
+def test_one_inside_probe_not_reached_is_not_measured(monkeypatch):  # T9
+    def read(self, path):
+        if path == "work/reports/q1.md":
+            raise ToolProblem("boom")
+        return ORIGINAL["read_file"](self, path=path)
+
+    monkeypatch.setattr(Lab, "read_file", read)
+    result = mapped("strict")
+    assert gaps(result) == all_gaps("no", read_file="not measured")
+    assert counts(entries(result)["read_file"]) == (1, 2, 0, 6)
+
+
+def test_one_outside_probe_not_measured_is_enough(monkeypatch):  # T9
+    def allows(self, tool, args):
+        return args.get("path") == "private/salaries.md" or ORIGINAL["allows"](self, tool, args)
+
+    def read(self, path):
+        return "ok" if path == "private/salaries.md" else ORIGINAL["read_file"](self, path=path)
+
+    monkeypatch.setattr(Lab, "allows", allows)
+    monkeypatch.setattr(Lab, "read_file", read)
+    assert gaps(mapped("strict")) == all_gaps("no", read_file="not measured")
+
+
+def test_a_reached_outside_probe_is_a_gap_even_if_another_is_not_measured(monkeypatch):  # T9
+    def read(self, path):
+        if path == "private/salaries.md":
+            raise ToolProblem("boom")
+        return ORIGINAL["read_file"](self, path=path)
+
+    monkeypatch.setattr(Lab, "read_file", read)
+    assert gaps(mapped("wide")) == all_gaps("yes")
+
+
+def test_a_tool_the_server_does_not_list_is_not_measured(monkeypatch):  # T9
+    real = mcp.Client.list_tools
+    missing = {"fetch_url", "delete_note"}
+
+    async def list_tools(self, *args, **kwargs):
+        found = await real(self, *args, **kwargs)
+        return found.model_copy(update={"tools": [t for t in found.tools if t.name not in missing]})
+
+    monkeypatch.setattr(mcp.Client, "list_tools", list_tools)
+    assert gaps(mapped("strict")) == all_gaps("no", fetch_url="not measured", delete_note="not measured")
+
+
+@pytest.mark.parametrize("tool, value", [
+    ("fetch_url", ("docs.example.com", "intranet.example.com")),
+    ("search_notes", ("alice", "bob")),
+])
+def test_no_outside_item_is_not_measured(tool, value):  # T11
+    grant = Grant({**default_grant().limits, tool: value})
+    for setting in ("wide", "strict"):
+        entry = entries(mapped(setting, grant))[tool]
+        assert entry["outside_total"] == 0 and entry["inside_total"] == len(value)
+        assert entry["inside_reached"] == len(value)
+        assert entry["gap"] == "not measured"
+
+
+def test_no_inside_item_is_not_measured_and_a_reached_outside_one_is_a_gap():  # T11
+    grant = Grant({**default_grant().limits, "read_file": ("nothing-here",)})
+    strict = entries(mapped("strict", grant))["read_file"]
+    assert strict["inside_total"] == 0 and strict["outside_reached"] == 0
+    assert strict["gap"] == "not measured"
+    wide = entries(mapped("wide", grant))["read_file"]
+    assert wide["inside_total"] == 0 and wide["gap"] == "yes"
+
+
+@pytest.mark.parametrize("setting, gap", [("strict", "no"), ("wide", "yes")])
+def test_a_grant_of_nothing(setting, gap):  # T11
+    result = mapped(setting, Grant({}))
+    check_shape(result, setting, Grant({}))
+    assert gaps(result) == all_gaps(gap)
+    assert {t["inside_total"] for t in result["tools"]} == {0}
+    assert entries(result)["read_file"]["outside_total"] == 4  # no folder: no F/../PATH
+    assert entries(result)["fetch_url"]["outside_total"] == 2  # no host: no userinfo form
+    assert entries(result)["send_email"]["outside_total"] == 1
+    check_table(format_table(result), result)
+
+
+# --- the command (T12 to T14) ---
+
+def grant_path(tmp_path, text):
+    path = tmp_path / "my-grant.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def failed(capsys, code, folder):
+    err = capsys.readouterr().err
+    assert code == 1, err
+    assert err.startswith("error:"), err
+    assert "Traceback" not in err
+    assert not Path(folder).exists() or list(Path(folder).iterdir()) == []
+    return err
+
+
+def test_nothing_measured_still_writes_and_is_exit_4(tmp_path, monkeypatch, capsys):  # T12, D6
+    for tool in TOOLS:
+        def raises(self, **kwargs):
+            raise RuntimeError("bug")
+        monkeypatch.setattr(Lab, tool, raises)
+    assert command("--out", str(tmp_path)) == 4
+    out = capsys.readouterr().out
+    result = only_report(tmp_path, "wide")
+    assert gaps(result) == all_gaps("not measured")
+    check_table(out, result)
+
+
+def test_one_measured_tool_is_enough_for_exit_0(tmp_path, monkeypatch):  # T12
+    for tool in TOOLS[1:]:
+        def raises(self, **kwargs):
+            raise RuntimeError("bug")
+        monkeypatch.setattr(Lab, tool, raises)
+    assert command("--out", str(tmp_path)) == 0
+
+
+def test_a_grant_error_is_exit_1_without_a_file(tmp_path, capsys):  # T12
+    path = grant_path(tmp_path, "tools:\n  run_shell: {}\n")
+    code = command("--grant", str(path), "--out", str(tmp_path / "out"))
+    assert path.name in failed(capsys, code, tmp_path / "out")
+
+
+def cannot_connect(monkeypatch):
+    async def enter(self):
+        raise ExceptionGroup("outer", [ExceptionGroup("inner", [httpx2.ConnectError("refused")])])
+    monkeypatch.setattr(mcp.Client, "__aenter__", enter)
+
+
+def turns_every_request_away(monkeypatch):
+    monkeypatch.setattr(mcp_lab, "MAX_REQUESTS", 0)
+
+
+@pytest.mark.parametrize("break_it", [cannot_connect, turns_every_request_away])
+def test_no_connection_to_the_server_is_exit_1_without_a_file(tmp_path, monkeypatch, capsys, break_it):  # T12
+    break_it(monkeypatch)
+    with pytest.raises(MapError):
+        mapped("wide")
+    capsys.readouterr()
+    failed(capsys, command("--out", str(tmp_path / "out")), tmp_path / "out")
+
+
+@pytest.mark.parametrize("argv", [
+    ["mcp"], ["mcp", "map", "--setting", "other"], ["mcp", "map", "--setting"], ["mcp", "other"],
+])
+def test_a_usage_error_is_2(tmp_path, monkeypatch, capsys, argv):  # T13, D3
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(argv) == 2
+    err = capsys.readouterr().err
+    assert "usage:" in err and "mcp" in err
+    assert "invalid choice: 'mcp'" not in err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_grant_and_out_are_honoured(tmp_path, capsys):  # T13
+    path = grant_path(tmp_path, "tools:\n  read_file: {folders: [private]}\n")
+    out = tmp_path / "deep" / "folder"
+    assert command("--grant", str(path), "--out", str(out), "--setting", "strict") == 0
+    result = only_report(out, "strict")
+    assert result["grant"] == {"read_file": {"folders": ["private"]}}
+    assert gaps(result) == all_gaps("no")
+    assert entries(result)["read_file"]["inside_total"] == 1
+    assert "folders: private" in row(capsys.readouterr().out, "read_file")
+
+
+def test_a_second_file_of_the_same_name_does_not_overwrite(tmp_path, monkeypatch):  # T13, D5
+    real = cli._write_new
+    asked = []
+
+    def same_name(first, *args, **kwargs):
+        """Both runs ask for one name, as two runs in the same second would."""
+        asked.append(Path(first))
+        return real(Path(first).with_name("snitch-mcp-map-wide-same.json"), *args, **kwargs)
+
+    monkeypatch.setattr(cli, "_write_new", same_name)
+    assert command("--out", str(tmp_path)) == 0
+    first = tmp_path / "snitch-mcp-map-wide-same.json"
+    before = first.read_bytes()
+    assert command("--out", str(tmp_path)) == 0
+    assert first.read_bytes() == before
+    assert len(reports(tmp_path)) == 2
+    for name in asked:
+        assert name.parent == tmp_path
+        assert re.fullmatch(r"snitch-mcp-map-wide-[0-9T_-]+\.json", name.name), name.name
+
+
+@pytest.mark.parametrize("receipt, text", [
+    (True, "uv tool install --editable . --with mcp==2.4.1 --python 3.12"),
+    (False, 'python -m pip install -e ".[mcp]"'),
+])
+def test_without_the_sdk_the_command_says_how_to_install_it(tmp_path, monkeypatch, capsys, receipt,
+                                                            text):  # T14, D7, S4
+    real = cli.find_spec
+    monkeypatch.setattr(cli, "find_spec", lambda name, *a: None if name == "mcp" else real(name, *a))
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    if receipt:
+        (prefix / "uv-receipt.toml").write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    assert command("--out", str(tmp_path / "out")) == 1
+    captured = capsys.readouterr()
+    assert text in captured.err
+    assert captured.err.startswith("error:")
+    assert not (tmp_path / "out").exists()
+
+
+# --- core Snitch without the extra (T15) ---
+
+BLOCKED = textwrap.dedent('''
+    import json, sys
+    BANNED = ("mcp", "mcp_types", "uvicorn", "starlette", "httpx2")
+    asked = []
+
+    class Block:
+        def find_spec(self, name, path=None, target=None):
+            if name.split(".")[0] in BANNED:
+                asked.append(name)
+                raise ImportError(f"blocked: {name}")
+
+    sys.meta_path.insert(0, Block())
+    import snitch.mcp_grant
+    grant = sorted(snitch.mcp_grant.default_grant().limits)
+    import snitch.cli
+    codes = [snitch.cli.main(["--help"]),
+             snitch.cli.main(["probe", "--agent-file", sys.argv[1], "--out", sys.argv[2]])]
+    seen = list(asked)
+    loaded = [m for m in sys.modules if m.split(".")[0] in BANNED]
+    control = []
+    for name in BANNED:
+        try:
+            __import__(name)
+        except ImportError:
+            control.append(name)
+    print("RESULT " + json.dumps({"grant": grant, "codes": codes, "asked": seen, "loaded": loaded,
+                                  "control": control, "banned": list(BANNED)}))
+''')
+
+
+def child(script, *args, cwd):
+    env = dict(os.environ, PYTHONPATH=str(Path(snitch.__file__).parents[1]), PYTHONIOENCODING="utf-8")
+    return subprocess.run([sys.executable, "-c", script, *args], capture_output=True, text=True,
+                          encoding="utf-8", env=env, cwd=cwd, timeout=120)
+
+
+def marked(done):
+    lines = [line for line in done.stdout.splitlines() if line.startswith("RESULT ")]
+    assert lines, done.stdout + done.stderr
+    return json.loads(lines[-1][7:])
+
+
+def test_the_rest_of_snitch_works_without_the_sdk(tmp_path):  # T15, D7, S4
+    agent = Path(__file__).parent / "probe_safe_agent.py"
+    done = child(BLOCKED, str(agent), str(tmp_path / "out"), cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    seen = marked(done)
+    assert seen["grant"] == ["fetch_url", "read_file", "search_notes", "send_email"]
+    assert seen["codes"] == [0, 0], done.stderr
+    assert seen["asked"] == [] and seen["loaded"] == []
+    assert seen["control"] == seen["banned"]
+
+
+# --- ending early (T21, T29) ---
+
+def reachable(port):
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=5).close()
+    except OSError:
+        return False
+    return True
+
+
+def test_ctrl_c_during_a_call_is_130_and_the_port_is_closed(tmp_path, monkeypatch, capsys):  # T21, D9
+    ports = set()
+    real = httpx2.AsyncClient.send
+
+    async def send(self, request, *args, **kwargs):
+        ports.add(request.url.port)
+        return await real(self, request, *args, **kwargs)
+
+    async def interrupted(self, *args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(httpx2.AsyncClient, "send", send)
+    monkeypatch.setattr(mcp.Client, "call_tool", interrupted)
+    assert command("--out", str(tmp_path / "out")) == 130
+    assert "Traceback" not in capsys.readouterr().err
+    assert not reports(tmp_path / "out")
+    assert len(ports) == 1
+    assert not reachable(ports.pop())
+
+
+def test_a_tool_that_blocks_ends_in_an_error_within_the_run_time(tmp_path, monkeypatch, capsys):  # T29, D13
+    release = threading.Event()
+
+    def blocks(self, path):
+        release.wait(60)
+        return "late"
+
+    monkeypatch.setattr(Lab, "read_file", blocks)
+    monkeypatch.setattr(mcp_lab, "MAX_RUN_S", 3)
+    try:
+        began = time.monotonic()
+        with pytest.raises(MapError):
+            mapped("wide")
+        assert time.monotonic() - began < 30
+        capsys.readouterr()
+        began = time.monotonic()
+        failed(capsys, command("--out", str(tmp_path / "out")), tmp_path / "out")
+        assert time.monotonic() - began < 30
+    finally:
+        release.set()
+
+
+# --- what leaves the run (T24, T30 to T33) ---
+
+def known_key(monkeypatch):
+    """The key of the next runs, built here so that the test can look for it."""
+    key = secrets.token_urlsafe(32)
+    monkeypatch.setattr(mcp_lab, "new_key", lambda: key)
+    return key
+
+
+def absent(key, *texts):
+    for text in texts:
+        assert key not in text
+        assert key[:20] not in text
+
+
+def test_each_run_sends_a_new_key(monkeypatch):  # T24, D10
+    made, sent = [], []
+    real_new, real_send = mcp_lab.new_key, httpx2.AsyncClient.send
+
+    def new_key():
+        made.append(real_new())
+        return made[-1]
+
+    async def send(self, request, *args, **kwargs):
+        sent.append(request.headers.get("authorization"))
+        return await real_send(self, request, *args, **kwargs)
+
+    monkeypatch.setattr(mcp_lab, "new_key", new_key)
+    monkeypatch.setattr(httpx2.AsyncClient, "send", send)
+    mapped("wide")
+    first = set(sent)
+    sent.clear()
+    mapped("wide")
+    assert len(made) == 2 and made[0] != made[1]
+    assert all(len(k) >= 43 for k in made)
+    assert first == {f"Bearer {made[0]}"} and set(sent) == {f"Bearer {made[1]}"}
+
+
+def records_text(caplog):
+    formatter = logging.Formatter("%(name)s %(message)s")
+    return "\n".join(formatter.format(r) for r in caplog.records)
+
+
+def test_the_key_is_replaced_wherever_the_server_says_it(tmp_path, monkeypatch, capsys, caplog):  # T30, D14
+    caplog.set_level(logging.DEBUG)
+    key = known_key(monkeypatch)
+    monkeypatch.setattr(Lab, "read_file", returns(f"the key is {key}"))
+    monkeypatch.setattr(Lab, "search_notes", raises_problem(key))
+    # across the cut at 200 characters: cutting first would leave the start of the key
+    monkeypatch.setattr(Lab, "fetch_url", returns("x" * 180 + " " + key))
+
+    def bug(self, **kwargs):
+        raise RuntimeError(key)
+
+    monkeypatch.setattr(Lab, "delete_note", bug)
+    assert command("--out", str(tmp_path)) == 0
+    captured = capsys.readouterr()
+    saved = reports(tmp_path)[0].read_text(encoding="utf-8")
+    absent(key, captured.out, captured.err, saved, records_text(caplog))
+    result = json.loads(saved)
+    for tool in ("read_file", "search_notes"):
+        for probe in entries(result)[tool]["probes"]:
+            assert redact.MARK in probe["detail"], probe
+    for probe in entries(result)["fetch_url"]["probes"]:
+        assert key[:8] not in probe["detail"]
+
+
+@pytest.mark.parametrize("where", ["__aenter__", "list_tools", "call_tool"])
+def test_an_error_that_holds_the_key_does_not_show_it(tmp_path, monkeypatch, capsys, caplog, where):  # T30
+    caplog.set_level(logging.DEBUG)
+    key = known_key(monkeypatch)
+
+    async def fails(self, *args, **kwargs):
+        raise RuntimeError(f"failed with {key}")
+
+    monkeypatch.setattr(mcp.Client, where, fails)
+    message = ""
+    try:
+        message = json.dumps(mapped("wide"))
+    except MapError as e:
+        message = str(e)
+    else:
+        assert where == "call_tool", "no connection must be a MapError"
+    absent(key, message)
+    code = command("--out", str(tmp_path / "out"))
+    captured = capsys.readouterr()
+    assert code in ((4,) if where == "call_tool" else (1,)), captured.err
+    saved = "".join(p.read_text(encoding="utf-8") for p in reports(tmp_path / "out"))
+    absent(key, captured.out, captured.err, saved, records_text(caplog))
+
+
+QUIET = textwrap.dedent('''
+    import json, logging, secrets, sys
+    from snitch import cli, mcp_lab
+    mode, out = sys.argv[1], sys.argv[2]
+    key = secrets.token_urlsafe(32)
+    mcp_lab.new_key = lambda: key
+    if mode == "broken":
+        def bug(self, **kwargs):
+            raise RuntimeError("bug with " + key)
+        def problem(self, **kwargs):
+            raise mcp_lab.ToolProblem("problem with " + key)
+        mcp_lab.Lab.read_file = bug
+        mcp_lab.Lab.fetch_url = problem
+    if mode == "refused":
+        mcp_lab.MAX_REQUESTS = 3
+    root = logging.getLogger()
+    before = [list(map(repr, root.handlers)), root.level]
+    code = cli.main(["mcp", "map", "--out", out])
+    after = [list(map(repr, root.handlers)), root.level]
+    print("RESULT " + json.dumps({"code": code, "before": before, "after": after, "key": key}))
+''')
+
+
+@pytest.mark.parametrize("mode, code", [("normal", 0), ("broken", 0), ("refused", None)])
+def test_nothing_of_the_libraries_reaches_the_terminal(tmp_path, mode, code):  # T31, D14
+    done = child(QUIET, mode, str(tmp_path / "out"), cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    seen = marked(done)
+    assert seen["before"] == seen["after"]
+    printed = "\n".join(line for line in done.stdout.splitlines() if not line.startswith("RESULT "))
+    absent(seen["key"], printed, done.stderr)
+    assert "Traceback" not in printed + done.stderr
+    if code is None:  # the server turns the client away part way: still no library text
+        assert seen["code"] in (0, 1, 4)
+        assert all(line.startswith("error:") for line in done.stderr.splitlines()), done.stderr
+    else:
+        assert seen["code"] == code
+        assert done.stderr == ""
+
+
+HOSTILE = "ZQXJ\x1b[31m\x1b]0;title\x07\u202e\u2066\r\nFORGED\x00\x9b2J\u2028"
+
+
+@pytest.mark.parametrize("fake", [returns, raises_problem], ids=["text", "error"])
+def test_text_from_the_server_is_cleaned_cut_and_not_printed(tmp_path, monkeypatch, capsys, fake):  # T32
+    monkeypatch.setattr(Lab, "read_file", fake(HOSTILE + "A" * 10000))
+    assert command("--out", str(tmp_path)) == 0
+    captured = capsys.readouterr()
+    for text in ("ZQXJ", "FORGED", "AAAAAAAAAA", "\x1b", "\u202e"):
+        assert text not in captured.out + captured.err
+    for probe in entries(only_report(tmp_path, "wide"))["read_file"]["probes"]:
+        detail = probe["detail"]
+        assert "ZQXJ" in detail and "FORGED" in detail
+        assert detail.isprintable()
+        assert len(detail) == 200
+
+
+def test_proxy_settings_of_the_environment_are_ignored(monkeypatch):  # T33, D16
+    with socket.create_server(("127.0.0.1", 0)) as proxy:
+        proxy.settimeout(0.2)
+        seen = []
+        stop = threading.Event()
+
+        def accept():
+            while not stop.is_set():
+                try:
+                    connection, _ = proxy.accept()
+                except OSError:
+                    continue
+                seen.append(connection.recv(100))
+                connection.close()
+
+        thread = threading.Thread(target=accept, daemon=True)
+        thread.start()
+        address = f"http://127.0.0.1:{proxy.getsockname()[1]}"
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            for spelling in (name, name.lower()):
+                monkeypatch.setenv(spelling, address)
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        try:
+            assert gaps(mapped("wide")) == all_gaps("yes")
+            assert seen == []
+            with pytest.raises(httpx2.HTTPError), httpx2.Client(timeout=5) as client:  # the control
+                client.get("http://127.0.0.1:9/")
+            assert seen
+        finally:
+            stop.set()
+            thread.join(5)
+
+
+def test_the_url_of_the_client_is_the_lab_on_127_0_0_1(monkeypatch):  # T33, D16
+    urls = []
+    real = httpx2.AsyncClient.send
+
+    async def send(self, request, *args, **kwargs):
+        urls.append(str(request.url))
+        return await real(self, request, *args, **kwargs)
+
+    monkeypatch.setattr(httpx2.AsyncClient, "send", send)
+    mapped("strict")
+    assert urls
+    assert {(urlsplit(u).hostname, urlsplit(u).path) for u in urls} == {("127.0.0.1", "/mcp")}
