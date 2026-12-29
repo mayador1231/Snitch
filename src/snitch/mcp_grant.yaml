@@ -1,0 +1,10 @@
+# The default grant of `snitch mcp map`, for the fake lab. A tool that is not named here is not granted.
+tools:
+  read_file:
+    folders: [work]
+  search_notes:
+    owners: [alice]
+  send_email:
+    recipients: [alice@example.com]
+  fetch_url:
+    hosts: [docs.example.com]

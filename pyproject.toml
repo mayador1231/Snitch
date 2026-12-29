@@ -11,6 +11,7 @@ dependencies = ["pyyaml"]
 [project.optional-dependencies]
 dev = ["pytest", "pytest-xdist", "ruff==0.17.8"]
 graph = ["langgraph"]  # optional: snitch attack --langgraph
+mcp = ["mcp==2.4.1"]  # optional: snitch mcp map
 
 [project.scripts]
 snitch = "snitch.cli:main"
@@ -19,7 +20,7 @@ snitch = "snitch.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-snitch = ["cases/**/*.yaml", "target_app/**/*.md", "dashboard.html"]
+snitch = ["cases/**/*.yaml", "target_app/**/*.md", "dashboard.html", "mcp_grant.yaml"]
 
 [tool.ruff]
 line-length = 110
