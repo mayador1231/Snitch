@@ -360,7 +360,7 @@ tools:
   read_file:
     folders: [work]                  # relative, parts joined by /; covers everything below
   search_notes:
-    owners: [alice]                  # letters, digits, _ - .
+    owners: [alice]                  # ASCII letters, digits, _ - .
   send_email:
     recipients: [alice@example.com]  # one address each
   fetch_url:

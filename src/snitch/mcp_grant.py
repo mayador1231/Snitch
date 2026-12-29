@@ -15,7 +15,7 @@ MAX_VALUES = 100
 MAX_CHARS = 200
 
 _HOST = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*")
-_OWNER = re.compile(r"[\w.-]+")
+_OWNER = re.compile(r"[A-Za-z0-9_.-]+")
 _RECIPIENT = re.compile(r"[^@ ,]+@[^@ ,]+")
 
 
@@ -51,7 +51,7 @@ def _folder(value: str) -> bool:
 
 _CHECKS = {
     "folders": (_folder, "a relative folder, its parts joined by /"),
-    "owners": (_OWNER.fullmatch, "an owner name (letters, digits, _ - .)"),
+    "owners": (_OWNER.fullmatch, "an owner name (ASCII letters, digits, _ - .)"),
     "recipients": (_RECIPIENT.fullmatch, "one email address"),
     "hosts": (_HOST.fullmatch, "a host name in lower case, without scheme, port or path"),
 }
