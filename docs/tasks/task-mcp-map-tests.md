@@ -1,7 +1,7 @@
 # Task mcp-map: test list
 
 New files: `tests/test_mcp_grant.py`, `tests/test_mcp_lab.py`, `tests/test_mcp_map.py`. Changed:
-`tests/test_repo_config.py` (T40). Keys are built at run time, never literals. Files that need the SDK use it directly:
+`tests/test_repo_config.py` (T40), `tests/test_transcript.py` (T41). Keys are built at run time, never literals. Files that need the SDK use it directly:
 CI installs it; no skip marks.
 
 | Test | Proves | Input or situation | Expected | Kind |
@@ -42,6 +42,7 @@ CI installs it; no skip marks.
 | T34 | markers | two labs | every marker different | normal |
 | T35 | the map | a grant whose first folder is nested (`work/reports`) | the `..` probes resolve to the outside files: reached on `wide`, refused on `strict` | boundary |
 | T40 | extra, lock | the pinned extras in `test_dev_dependencies_pin_ruff` gain `mcp`; `lock_problems` also covers the `mcp` extra, with a control in which mcp is missing from the lock | passes / detected | normal, refused |
+| T41 | the help lists the new command | `tests/test_transcript.py`: its fake terminal `TALL` (400 rows, "everything fits") is too short for the longer help | 500 rows; no assertion changes | normal |
 
 ## Not tested, and why
 - A real Ctrl+C key press: sending it to one process is not reliable on Windows CI; KeyboardInterrupt is raised instead.
