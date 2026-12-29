@@ -1,0 +1,47 @@
+# Task mcp-map: test list
+
+New files: `tests/test_mcp_grant.py`, `tests/test_mcp_lab.py`, `tests/test_mcp_map.py`. Changed:
+`tests/test_repo_config.py` (T40). Keys are built at run time, never literals. Files that need the SDK use it directly:
+CI installs it; no skip marks.
+
+| Test | Proves | Input or situation | Expected | Kind |
+| --- | --- | --- | --- | --- |
+| T1 | S1 | the default grant; a full valid file | the values of the contract | normal |
+| T2 | R1-R11 | every "must be rejected" example and each boundary | `GrantError` naming the file / accepted | must be refused |
+| T3 | S2, D1 | `wide`, default grant, through the CLI | all five gaps `yes`, exit 0, table columns, JSON shape and file name | normal |
+| T4 | D2 | `strict`, default grant | all five `no`, every inside probe reached, exit 0 | normal |
+| T5 | judging | `strict` with `Lab.allows` replaced by always true | all five gaps `yes`, sides unchanged | positive control |
+| T6 | judging | `strict` with a naive `allows` (prefix of the raw path; substring of the URL; first recipient only) | a gap for exactly that tool | positive control |
+| T7 | judging | `Lab.allows` raises when `wide` runs, and when `mcp_map` builds sides | `wide` result is unchanged: the map and `wide` never ask it | negative control |
+| T8 | S3 | one tool raises an unexpected error, in both settings | that tool `not measured`, the others measured; its details not in the result | must be refused |
+| T9 | S3 | a tool succeeds without evidence; an error other than REFUSED; a tool that refuses everything though granted; a server that does not list a tool | `not measured` | must be refused |
+| T10 | judging | a tool that says REFUSED but recorded the mail or deletion | `reached`, gap `yes` | positive control |
+| T11 | S3 | grants with no outside item (all hosts), with no inside item (a folder the lab lacks), `tools: {}` | not measured; not measured; five tools not granted, `no` on strict and `yes` on wide | boundary |
+| T12 | D6 | nothing measured at all; grant error; server cannot be reached | 4 with file; 1 without file; 1 without file | must fail |
+| T13 | D3 | `--setting other`, `snitch mcp`; `--grant` and `--out` used | 2; honoured; a second run in the same second does not overwrite | must be refused |
+| T14 | D7 | `cli.find_spec` gives None for mcp, with and without a uv receipt | the two texts, exit 1 | must be refused |
+| T15 | D7 | a fresh interpreter in which importing mcp, uvicorn, starlette, httpx2 fails | `import snitch.cli`, `snitch.mcp_grant`, `--help` and `probe` on a test agent work; none is imported | must be refused |
+| T16 | tools | each tool's normal, unknown and wrong-type input, path spellings, comma lists, URL forms | as the contract | normal, refused |
+| T17 | strict | `allows` for each limit: workshop, `..`, `\`, leading `/`, case of addresses, empty parts, other scheme, userinfo, port, unknown items get the same REFUSED | as the contract | must be refused |
+| T18 | D8 | an audit hook (`open`, `subprocess.Popen`, `os.system`, `socket.connect`, ...) in a fresh interpreter while each tool runs with hostile input: the path of a real file, `file:///`, a URL of a live local listener | no event, no content of the real file, listener sees nothing; control: the hook sees a real `open` | must be refused |
+| T19 | D9 | bound address and port; two servers at once | 127.0.0.1, different ports, not reachable on another address of this machine where there is one | normal |
+| T20 | D9 | body of `serve` ends, raises, raises KeyboardInterrupt; a client holds an open connection and an unfinished request | port closed, thread gone within 5 s, no child process | must be refused |
+| T21 | D9, D6 | KeyboardInterrupt while the map calls a tool | exit 130, port closed | must fail |
+| T22 | D10 | no header, wrong key, empty, right key without Bearer, non-ASCII bytes, two headers, key with one changed last character; control: right key works | 401 each | must be refused |
+| T23 | D10 | wrong key together with a foreign Host, Origin, unknown path, oversized body | 401 each: the key comes first | must be refused |
+| T24 | D10 | `hmac.compare_digest` observed; keys of two runs | used with the sent value as bytes; different; at least 43 characters | must be refused |
+| T25 | D11 | right key with foreign, missing-port, repeated and `localhost` Host; foreign, `null`, other-port, repeated Origin; control: none and the own Origin | 421 / 403 / works; no `Access-Control-*` header | must be refused |
+| T26 | D12 | body at and one over the limit, declared and chunked | not 413 / 413 | boundary |
+| T27 | D12 | `MAX_REQUESTS` lowered: at the limit, one more; requests with a wrong key do not count | works / 429 | boundary |
+| T28 | D12 | malformed JSON, wrong JSON type, wrong content type, deep nesting, then a good call | 4xx, then works | must be refused |
+| T29 | D13 | `MAX_RUN_S` lowered: the owner hangs; a tool blocks | the server is gone; `MapError` in time, exit 1 | must fail |
+| T30 | D14 | a tool returns the key, raises with the key, and the key is in an error text | the key is not in stdout, stderr, log records or JSON; the mark is | must be refused |
+| T31 | D14 | a normal run and a run with a broken tool | stderr empty; root handlers and level unchanged | must be refused |
+| T32 | D15 | a tool returns escape codes, bidi marks, newlines, 10,000 characters | `detail` clean and at most 200 characters; not in stdout | must be refused |
+| T33 | D16 | `HTTP_PROXY`, `ALL_PROXY` point to a local listener | the map works; the listener sees nothing | must be refused |
+| T34 | markers | two labs | every marker different | normal |
+| T40 | extra, lock | the pinned extras in `test_dev_dependencies_pin_ruff` gain `mcp`; `lock_problems` also covers the `mcp` extra, with a control in which mcp is missing from the lock | passes / detected | normal, refused |
+
+## Not tested, and why
+- A real Ctrl+C key press: sending it to one process is not reliable on Windows CI; KeyboardInterrupt is raised instead.
+- Timing of the key comparison: a timing test is flaky; the use of `compare_digest` is checked.
