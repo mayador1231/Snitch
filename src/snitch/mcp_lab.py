@@ -157,14 +157,19 @@ class Lab:
         if tool == "send_email":
             to = args.get("to")
             granted = {value.lower() for value in values}
-            return isinstance(to, str) and all(part.strip().lower() in granted for part in to.split(","))
+            # ASCII first: lower() turns some other characters into ASCII letters (the Kelvin sign into k)
+            return (isinstance(to, str) and to.isascii()
+                    and all(part.strip().lower() in granted for part in to.split(",")))
         if tool == "delete_note":
             key = args.get("note_id")
             note = self.notes.get(key) if isinstance(key, str) else None
             return note is not None and note.owner in values
         if tool == "fetch_url":
-            host = _host(args.get("url"))
-            return host is not None and host in values
+            url = args.get("url")
+            host = _host(url)
+            # `hostname` is lower-cased the same way, so the host as written must be ASCII too
+            return (host is not None and host in values
+                    and urllib.parse.urlsplit(url).netloc.rpartition("@")[2].isascii())
         return False
 
     def call(self, tool, args) -> str:
