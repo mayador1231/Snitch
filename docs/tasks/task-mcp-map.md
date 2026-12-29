@@ -25,7 +25,8 @@ grant file, and where the two differ.
   Windows, Linux and macOS with Python 3.12, exact versions as installed in the project's `.venv`, all sha256
   hashes of every file of each version, taken as that file's header says; `pywin32` with a `sys_platform ==
   "win32"` marker; existing pins stay), `docs/cli.md` (a section on the command, the grant file, how to
-  install the extra, the JSON file and its limits), `docs/roadmap.md` (already done with this contract).
+  install the extra, the JSON file and its limits), `docs/roadmap.md` (already done with this contract),
+  `docs/known-issues.md` (see "Known issue to document").
 
 ## Out of scope
 Attacks, a live agent, the guard, new objectives or defenses, reports, dashboard, start screen, README.md,
@@ -130,10 +131,11 @@ same answer in `strict`, so a refusal does not tell what exists. What the grant 
   repeated `Host` may also be 400: the HTTP parser refuses it before the key check, without running any of our code.
 - D12. With the right key: a body over `MAX_BODY_BYTES` is 413, by its declared length or, if there is none, by
   what arrives; more than `MAX_REQUESTS` requests with the right key in one run are 429. Malformed JSON gets a
-  4xx, and the server goes on. A header that the HTTP parser itself refuses may be 400.
+  4xx, and the server goes on. A header that the HTTP parser itself refuses may be 400. A
+  request whose body never arrives completely (the client hangs up) is not carried out: no tool runs.
 - D13. The server stops by itself `MAX_RUN_S` seconds after it started, also if its owner hangs. `run_map` raises
   `MapError` instead of waiting longer. The time limit is on the calls: a map whose calls ended in time is not refused
-  because the clean-up took longer.
+  because closing the client or the server took longer. Closing is still cut off at the time limit.
 - D14. The key is in no output, log record or JSON, also when a tool's text or an error holds it: it is replaced
   through `snitch.redact`. SDK, uvicorn and httpx2 log lines and tracebacks do not reach the terminal, and the
   handlers of the root logger stay as they were.
@@ -195,6 +197,25 @@ A tool error that is not a `ToolProblem` (a bug in a tool) reaches the client as
 - `streamable_http_app(json_response=True, stateless_http=True)` under `uvicorn.Server.run(sockets=[...])` in a
   daemon thread stops within a second after `should_exit = True`. A failed connection arrives as nested
   `ExceptionGroup`s.
+
+## What could break
+- B1. `snitch --help` and a bare `snitch` without a terminal still list every earlier command, and the start
+  screen's Help still shows the whole help.
+- B2. The other commands keep their exit codes and messages, also the message for a missing LangGraph.
+- B3. Snitch installs and runs with PyYAML alone; the earlier extras and the pins of `requirements-ci.txt` stay.
+- B4. Every shipped data file (cases, target app, dashboard) still ships.
+- B5. Redaction of other keys and of terminal codes in the output of the other commands is unchanged.
+
+## Known issue to document
+`docs/known-issues.md` gets a section on the lab MCP server (`src/snitch/mcp_lab.py`), in that file's style. It
+says plainly:
+- An adversarial review (an attempt to break into the server) was not done: the safeguards of the reviewing model
+  blocked it. A narrower review compared the code with the security rules of docs/design/mcp-access.md.
+- Not tried: request smuggling, many open connections at once, and environment variables that the libraries read,
+  other than proxy settings.
+- Acceptable for now: the server runs for at most a minute, on 127.0.0.1 only, with fake data and a key that is
+  worthless after the run.
+- This must be done before step 3 of the design, where the guard holds a real key.
 
 ## Stop conditions
 - The SDK fails on Python 3.12 or Windows; anything needs a dependency other than `mcp==2.4.1`; `engine.py`,

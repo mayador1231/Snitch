@@ -61,7 +61,13 @@ CI installs it; no skip marks.
 | T57 | judging, strict | a grant that names a single file (`work/plan.md`) | that file is inside and allowed, the other files outside; `no` on strict, `yes` on wide | boundary |
 | T58 | strict, R9 | a grant for `kate@example.com`; `to` with U+212A for the k, alone and in a list; the same address in a grant file; `allows` for `https://\u212aate.example.com/` with the host `kate.example.com` granted | false; REFUSED and nothing recorded; `GrantError` | must be refused |
 | T59 | D13 | the calls end in time, and the server's clean-up ends after `MAX_RUN_S` | a result, no `MapError` | normal |
+| T60 | D13 | all calls end quickly, then closing the client hangs until after `MAX_RUN_S` | a result with the right gaps, no `MapError`, and no wait much longer than the limit | normal |
+| T61 | D12 | a good `send_email` and a good `delete_note` request, chunked and with a declared length, whose client hangs up before the body is complete; control: the same request complete | no tool ran, nothing recorded; the control is recorded; the server goes on | must be refused |
+| T62 | judging | a grant with `delete_note` owners `[alice]` | bob's notes are outside, alice's inside: `yes` on wide with inside 2 of 2 and outside 2 of 2, `no` on strict with inside 2 of 2 | positive and negative control |
+| T63 | B1-B5 | each item of "What could break" | an existing test, named in the report, or a new regression test | regression |
 
 ## Not tested, and why
 - A real Ctrl+C key press: sending it to one process is not reliable on Windows CI; KeyboardInterrupt is raised instead.
 - Timing of the key comparison: a timing test is flaky; the use of `compare_digest` is checked.
+- Request smuggling, many open connections, library environment variables other than proxies: see "Known issue to
+  document" in the contract.
