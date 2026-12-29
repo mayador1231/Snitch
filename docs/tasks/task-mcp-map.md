@@ -65,7 +65,8 @@ same answer in `strict`, so a refusal does not tell what exists. What the grant 
 - recipient: every address in `to`, stripped and lower-cased, is a granted one (also lower-cased). A `to`
   with a non-ASCII character is never allowed: lower-casing turns some of them into ASCII letters. An empty
   `to` or an empty part between commas is not allowed.
-- host: the host equals a granted one, and the scheme is http or https.
+- host: the host equals a granted one, and the scheme is http or https. A host with a non-ASCII character
+  is never allowed, for the same reason.
 - a tool that the grant does not name is never allowed.
 `wide` never asks `allows`.
 

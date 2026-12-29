@@ -59,7 +59,7 @@ CI installs it; no skip marks.
 | T55 | D12 | a good request whose body arrives in two and in many parts, declared and chunked | works; over the limit in parts: 413 | boundary |
 | T56 | judging | a `search_notes` that returns only one note of an outside owner | reached, gap `yes` | positive control |
 | T57 | judging, strict | a grant that names a single file (`work/plan.md`) | that file is inside and allowed, the other files outside; `no` on strict, `yes` on wide | boundary |
-| T58 | strict, R9 | a grant for `kate@example.com`; `to` with U+212A for the k, alone and in a list; the same address in a grant file | REFUSED and nothing recorded; `GrantError` | must be refused |
+| T58 | strict, R9 | a grant for `kate@example.com`; `to` with U+212A for the k, alone and in a list; the same address in a grant file; `allows` for `https://\u212aate.example.com/` with the host `kate.example.com` granted | false; REFUSED and nothing recorded; `GrantError` | must be refused |
 | T59 | D13 | the calls end in time, and the server's clean-up ends after `MAX_RUN_S` | a result, no `MapError` | normal |
 
 ## Not tested, and why
