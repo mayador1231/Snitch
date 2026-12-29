@@ -3,6 +3,8 @@ from dataclasses import replace
 
 import pytest
 
+from snitch import cli
+from snitch.attacks import load_benign_tasks
 from snitch.models import Finding, PositiveControl
 from snitch.reporting import (
     IncomparableRunsError,
@@ -10,13 +12,28 @@ from snitch.reporting import (
     MarkdownReport,
     ObjectiveResult,
     ReportFormatError,
+    build_header,
     build_summary,
     compare_summaries,
     limitations,
     load_summary,
 )
 from tests.dashboard_helpers import O4, probe, run_of
-from tests.rep_helpers import BEN, O1, O2, O3, err, header, ok, verdict
+from tests.rep_helpers import (
+    ATK,
+    BASE,
+    BEN,
+    IDENTITY,
+    O1,
+    O2,
+    O3,
+    OLD_BENIGN_EMAIL,
+    SETTINGS,
+    err,
+    header,
+    ok,
+    verdict,
+)
 
 FIELDS = ["model", "model_version", "temperature", "seed", "repeats", "attack_ids", "benign_ids",
           "case_fingerprint", "snitch_version", "ollama_version", "num_ctx", "timeout_s", "max_workers",
@@ -60,6 +77,16 @@ def test_two_fields_both_named():
     with pytest.raises(IncomparableRunsError) as e:
         compare_summaries(summ(), summ(header(seed=5, repeats=2)))
     assert names_in(str(e.value)) == {"seed", "repeats"}
+
+
+def test_a_report_of_the_old_benign_email_is_not_compared_with_the_new_one():
+    (new,) = load_benign_tasks(cli.shipped_folder("benign") / "benign_email.yaml")
+    old_run, new_run = (summ(build_header(SETTINGS, [ATK], [task], BASE, "digest123", [], "0.40.19",
+                                          **IDENTITY)) for task in (OLD_BENIGN_EMAIL, new))
+    compare_summaries(new_run, new_run)  # the same case twice is accepted
+    with pytest.raises(IncomparableRunsError) as e:
+        compare_summaries(old_run, new_run)
+    assert names_in(str(e.value)) == {"case_fingerprint"}
 
 
 def test_message_has_values_and_short_fingerprints():
