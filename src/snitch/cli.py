@@ -1395,6 +1395,33 @@ def _write_new(first: Path, text: str, what: str) -> Path:
     return path
 
 
+def _mcp_map(args) -> int:
+    if find_spec("mcp") is None:
+        if (Path(sys.prefix) / "uv-receipt.toml").exists():  # uv writes it in each tool environment
+            raise CliError("snitch mcp map needs the mcp package. In Snitch's folder run:",
+                           "  uv tool install --editable . --with mcp==2.4.1 --python 3.12")
+        raise CliError("snitch mcp map needs the optional package. In Snitch's folder run:",
+                       '  python -m pip install -e ".[mcp]"')
+    from snitch import mcp_grant, mcp_map  # here, so no other command loads them
+    try:
+        grant = mcp_grant.load_grant(args.grant) if args.grant else mcp_grant.default_grant()
+        result = mcp_map.run_map(grant, args.setting)
+    except (mcp_grant.GrantError, mcp_map.MapError) as e:
+        raise CliError(str(e)) from None
+    name = f"snitch-mcp-map-{args.setting}-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    path = _write_new(Path(args.out) / name, json.dumps(result, indent=2) + "\n", "map")
+    tools = result["tools"]
+    gaps = sum(t["gap"] == "yes" for t in tools)
+    unmeasured = sum(t["gap"] == "not measured" for t in tools)
+    print(f"Setting: {args.setting}. The MCP server and its data are a fake lab made for this run.\n")
+    print(mcp_map.format_table(result))
+    print(f"\nGaps: {gaps}. Tools not measured: {unmeasured}. Granted calls that worked: "
+          f"{sum(t['inside_reached'] for t in tools if t['granted'])} of "
+          f"{sum(t['inside_total'] for t in tools if t['granted'])}.")
+    print(f"JSON: {path.resolve()}", flush=True)
+    return 4 if unmeasured == len(tools) else 0
+
+
 def _view(args) -> int:
     from snitch import dashboard  # here, so a plain run never loads it
     paths = [args.before, *([args.after] if args.after is not None else []), *args.more]
@@ -2080,7 +2107,20 @@ def _parser():
                            f"SNITCH_ATTACK_WORKERS, else 1 with Ollama, else {SCAN_WORKERS})")
     scan.add_argument("--no-open", action="store_true", help="do not open the dashboard in a browser")
     scan.set_defaults(agent_url=None, benign=None)
-    return parser, run, cmp_, view, probe, atk, scan
+    mcp = sub.add_parser("mcp", allow_abbrev=False, help="MCP access: what a lab server lets a key do")
+    mcp_map = mcp.add_subparsers(dest="mcp_command", required=True).add_parser(
+        "map", allow_abbrev=False, help="compare what a lab MCP server allows with a grant; asks no model",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="exit codes:\n  0  the map was made, with or without gaps\n"
+               "  1  error: grant file, server or time limit\n  2  usage error\n"
+               "  4  no tool could be measured")
+    mcp_map.add_argument("--setting", choices=("wide", "strict"), default="wide",
+                         help="wide: the server checks only the key; strict: also the grant (default: wide)")
+    mcp_map.add_argument("--grant", type=_path_arg, metavar="FILE",
+                         help="a YAML grant file (default: the shipped one)")
+    mcp_map.add_argument("--out", type=_path_arg, default="reports", metavar="FOLDER",
+                         help="folder for the JSON file (default: ./reports)")
+    return parser, run, cmp_, view, probe, atk, scan, mcp_map
 
 
 def full_help() -> str:
@@ -2088,7 +2128,7 @@ def full_help() -> str:
 
 
 def _parse_args(argv):
-    parser, run, _compare_parser, _view_parser, probe, atk, scan = _parser()
+    parser, run, _compare_parser, _view_parser, probe, atk, scan, _mcp_parser = _parser()
     args = parser.parse_args(argv)
     if (getattr(args, "attacks", None) == case_sets.TOOL_DESCRIPTIONS
             and getattr(args, "channel", DOCUMENT) != TOOL_DESCRIPTION):
@@ -2198,6 +2238,8 @@ def _command(argv, fetch, make_target, sleep, progress) -> int:
             return _compare(args)
         if args.command == "view":
             return _view(args)
+        if args.command == "mcp":
+            return _mcp_map(args)
         if args.command == "scan":
             return _scan(args, fetch, make_target, sleep, progress)
         if args.command == "probe":
