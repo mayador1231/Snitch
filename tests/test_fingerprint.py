@@ -175,7 +175,7 @@ def rewritten(path, doc):
 
 def test_format_9_round_trips(tmp_path):
     path, doc = saved(tmp_path)
-    assert doc["format_version"] == 24
+    assert doc["format_version"] == 25
     assert load_summary(path) == build_summary([ok("a")], header())
     MarkdownReport(tmp_path / "r.md").on_complete(load_summary(path))
 

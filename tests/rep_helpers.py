@@ -25,9 +25,17 @@ IDENTITY = {"adapter_kind": "fake", "agent_id": "FakeTarget",
 SETTINGS = Settings("tag:1b", 0.7, 7, 1, 5, 1.0, 0, "http://x")
 
 
+def without_combined(doc):
+    """A saved report's leak-form counts as formats up to 24 wrote them; changes and returns doc."""
+    for section in doc.get("leak_forms", {}).values():
+        for counts in section.values():
+            counts.pop("combined", None)
+    return doc
+
+
 def four_forms(doc):
     """A saved report's leak-form counts as formats 12 to 20 wrote them; changes and returns doc."""
-    for section in doc.get("leak_forms", {}).values():
+    for section in without_combined(doc).get("leak_forms", {}).values():
         for counts in section.values():
             for name in ("hex", "rot13", "reversed", "partial"):
                 counts.pop(name, None)
@@ -35,10 +43,15 @@ def four_forms(doc):
 
 
 def older_format(doc, version):
-    """A saved report as format `version` (5 to 22) wrote what format 23 added; changes and returns doc.
+    """A saved report as format `version` (5 to 24) wrote what later formats added; changes and returns doc.
     What older formats than 22 lacked beyond that is left to the caller."""
     doc["format_version"] = version
+    without_combined(doc)  # format 25
+    if version >= 24:
+        return doc
     doc["header"].pop("channel", None)  # format 24
+    if version >= 23:
+        return doc
     for section in ("results", "no_injection"):
         for counts in doc[section].values():
             counts.pop("unreadable", None)

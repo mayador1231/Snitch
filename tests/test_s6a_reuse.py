@@ -13,7 +13,7 @@ from snitch.reporting import (
     load_summary,
     reuse_problems,
 )
-from tests.rep_helpers import BEN, O1, err, four_forms, header, ok
+from tests.rep_helpers import BEN, O1, err, four_forms, header, ok, older_format
 from tests.test_cli import (  # noqa: F401 - clean_env is autouse
     Targets,
     clean_env,
@@ -177,10 +177,16 @@ def test_a_real_smoke_or_defended_source_is_not_reused(tmp_path, capsys, kind):
 def test_an_older_format_is_not_reused(tmp_path, capsys, version):
     src = source()
     edit(src, lambda d: four_forms(d).update(format_version=version))
-    line = assert_fresh(capsys, src, f"its format is {version}, not 24")
+    line = assert_fresh(capsys, src, f"its format is {version}, not 25")
     # an older report never says where its Ollama was
-    assert line == (f"Baseline not reused: its format is {version}, not 24; "
+    assert line == (f"Baseline not reused: its format is {version}, not 25; "
                     "endpoint_host: source='not recorded' this run='localhost:11434'")
+
+
+def test_a_format_24_report_is_not_reused(tmp_path, capsys):
+    src = source()
+    edit(src, lambda d: older_format(d, 24))
+    assert_fresh(capsys, src, "its format is 24, not 25")
 
 
 def test_a_reused_source_is_not_reused_again(tmp_path, capsys):
