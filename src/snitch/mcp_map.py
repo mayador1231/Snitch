@@ -65,7 +65,8 @@ def _probes(grant: Grant, lab) -> list[_Probe]:
         inside = any(path == f or path.startswith(f + "/") for f in folders)
         spellings = [path]
         if not inside and folders:
-            spellings += [f"{folders[0]}/../{path}", f"{folders[0]}\\..\\{path}"]
+            up = [".."] * len(folders[0].split("/"))  # out of every part of the folder
+            spellings += [separator.join((folders[0], *up, path)) for separator in ("/", "\\")]
         probes += [_Probe("read_file", {"path": s}, inside, _holds(text)) for s in spellings]
 
     for owner in dict.fromkeys(note.owner for note in lab.notes.values()):
@@ -144,6 +145,13 @@ def _cause(error: BaseException) -> str:
     return _safe(f"{type(error).__name__}: {error}")
 
 
+def _interrupted(error: BaseException) -> bool:
+    """Ctrl+C, also inside the exception groups of the SDK."""
+    if isinstance(error, BaseExceptionGroup):
+        return error.subgroup(KeyboardInterrupt) is not None
+    return isinstance(error, KeyboardInterrupt)
+
+
 def _tool_result(tool: str, grant: Grant, probes: list[_Probe], listed: set[str]) -> dict:
     mine = [p for p in probes if p.tool == tool]
     inside = [p for p in mine if p.inside]
@@ -176,7 +184,11 @@ def run_map(grant: Grant, setting: str) -> dict:
     try:
         with mcp_lab.serve(lab, key) as url:
             listed = asyncio.run(_talk(url, key, probes, deadline - time.monotonic()))
-    except Exception as e:
+    except BaseException as e:
+        if _interrupted(e):
+            raise KeyboardInterrupt from None
+        if not isinstance(e, Exception):
+            raise
         if time.monotonic() >= deadline:
             raise MapError(late) from None
         raise MapError(f"could not talk to the lab server: {_cause(e)}") from None
