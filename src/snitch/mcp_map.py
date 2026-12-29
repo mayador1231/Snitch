@@ -193,8 +193,6 @@ def run_map(grant: Grant, setting: str) -> dict:
         if time.monotonic() >= deadline:
             raise MapError(late) from None
         raise MapError(f"could not talk to the lab server: {_cause(e)}") from None
-    if time.monotonic() >= deadline:  # the server has stopped itself: the last probes say nothing
-        raise MapError(late)
     return {"kind": "mcp-map", "schema": 1, "snitch_version": __version__, "setting": setting,
             "grant": {tool: {limit_name: list(grant.limits[tool])}
                       for tool, limit_name in LIMITS.items() if tool in grant.limits},
