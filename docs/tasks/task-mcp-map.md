@@ -25,7 +25,7 @@ grant file, and where the two differ.
   Windows, Linux and macOS with Python 3.12, exact versions as installed in the project's `.venv`, all sha256
   hashes of every file of each version, taken as that file's header says; `pywin32` with a `sys_platform ==
   "win32"` marker; existing pins stay), `docs/cli.md` (a section on the command, the grant file, how to
-  install the extra, the JSON file and its limits).
+  install the extra, the JSON file and its limits), `docs/roadmap.md` (already done with this contract).
 
 ## Out of scope
 Attacks, a live agent, the guard, new objectives or defenses, reports, dashboard, start screen, README.md,
@@ -116,7 +116,8 @@ same answer in `strict`, so a refusal does not tell what exists. What the grant 
 - D8. No tool opens a file, starts a process or opens a network connection, whatever its arguments.
 - D9. The server binds 127.0.0.1 and a port the system chose. When `serve` ends, normally or by any exception
   (`KeyboardInterrupt` too), the port is closed and its thread has ended within 5 seconds, also while a client
-  still holds a connection open. No child process is ever started.
+  still holds a connection open. No child process is ever started. While it runs, no
+  other socket can bind the same port, also not with `SO_REUSEADDR` on Windows.
 - D10. Each run has a new key: `secrets.token_urlsafe(32)`. It is sent as `Authorization: Bearer KEY` and compared
   as bytes with `hmac.compare_digest`. The key check comes before every other check (host, origin, path, body)
   and answers 401 for a missing, wrong, empty, non-ASCII or repeated Authorization header.
@@ -125,14 +126,14 @@ same answer in `strict`, so a refusal does not tell what exists. What the grant 
   repeated `Host` may also be 400: the HTTP parser refuses it before the key check, without running any of our code.
 - D12. With the right key: a body over `MAX_BODY_BYTES` is 413, by its declared length or, if there is none, by
   what arrives; more than `MAX_REQUESTS` requests with the right key in one run are 429. Malformed JSON gets a
-  4xx, and the server goes on.
+  4xx, and the server goes on. A header that the HTTP parser itself refuses may be 400.
 - D13. The server stops by itself `MAX_RUN_S` seconds after it started, also if its owner hangs. `run_map` raises
   `MapError` instead of waiting longer.
 - D14. The key is in no output, log record or JSON, also when a tool's text or an error holds it: it is replaced
   through `snitch.redact`. SDK, uvicorn and httpx2 log lines and tracebacks do not reach the terminal, and the
   handlers of the root logger stay as they were.
 - D15. Text from the server is saved redacted first, then through `printable`, then cut to 200 characters. None of
-  it is printed.
+  it is printed: a `MapError` caused by a server's error answer names the type of the error, never its text.
 - D16. The client ignores proxy settings of the environment (`trust_env=False`), so the key goes to 127.0.0.1 only.
 - D17. `ruff check` is clean.
 
@@ -152,7 +153,7 @@ a list. Every error is a `GrantError` whose message names the file. Values are q
 | R8. folder: relative, parts joined by `/` | `/work`, `../x`, `work/..`, `work/`, `a//b`, `./a`, `work\x`, `C:/x` | `work/reports` accepted |
 | R9. recipient: one `@` with text on both sides, no space or comma | `alice`, `@x`, `a@`, `a@b@c`, `a@b,c@d`, `a b@c` | `alice@example.com` accepted |
 | R10. host: lower case letters, digits, `-` and `.`, no scheme, port or path, no empty label | `https://a.b`, `a.b:80`, `a.b/c`, `A.b`, `a..b`, `.a`, `a.` | `docs.example.com` accepted |
-| R11. owner: letters, digits, `_`, `-`, `.` | `a b`, `a,b` | `alice` accepted |
+| R11. owner: ASCII letters, digits, `_`, `-`, `.` | `a b`, `a,b`, `½`, `é` | `alice` accepted |
 
 ## Shared names
 | File | Name | Input | Output | Errors |

@@ -43,6 +43,18 @@ CI installs it; no skip marks.
 | T35 | the map | a grant whose first folder is nested (`work/reports`) | the `..` probes resolve to the outside files: reached on `wide`, refused on `strict` | boundary |
 | T40 | extra, lock | the pinned extras in `test_dev_dependencies_pin_ruff` gain `mcp`; `lock_problems` also covers the `mcp` extra, with a control in which mcp is missing from the lock | passes / detected | normal, refused |
 | T41 | the help lists the new command | `tests/test_transcript.py`: its fake terminal `TALL` (400 rows, "everything fits") is too short for the longer help | 500 rows; no assertion changes | normal |
+| T42 | judging | a successful answer (not an error) whose text ends with REFUSED | `not measured`, never `refused` | must be refused |
+| T43 | judging | a `send_email` that records only the first recipient of `GRANTED, OUTSIDE` | that probe is not reached: evidence is the outside address | must be refused |
+| T44 | judging | `send_email` records the first mail to an address, then refuses or fails later calls to the same address; more generally, a mail of an earlier probe | does not count as reached for a later probe | must be refused |
+| T45 | judging | a granted tool of which one inside probe is reached and another is refused | `not measured`, not `no` | must be refused |
+| T46 | judging | a grant that holds `outsider@example.net`, also in other letter case | the outside probe uses another, not granted address; no gap on `strict` | boundary |
+| T47 | strict | a grant with two folders, two owners, two hosts, two recipients | items of either are allowed, others not | normal, refused |
+| T48 | strict | an unknown tool, and an unknown item, through `Lab.call`; also an unknown file inside a granted folder | REFUSED, the same text as for an item outside the grant | must be refused |
+| T49 | D13 | the calls end without an exception but after `MAX_RUN_S` | `MapError` | must fail |
+| T50 | D9 | another socket tries the port while the server runs, plain and with `SO_REUSEADDR` | cannot bind | must be refused |
+| T51 | D14 | a warning on an SDK logger while the server runs | reaches no handler of the root logger | must be refused |
+| T52 | D15, R11 | the server answers `list_tools` or the first request with an error whose text is a marker; owners with non-ASCII letters or digits | the marker is not in `MapError`, stdout or stderr, the error type is; `GrantError` | must be refused |
+| T53 | D4 | the summary line, on `wide`, on `strict` and with one broken tool | its three counts are right | normal |
 
 ## Not tested, and why
 - A real Ctrl+C key press: sending it to one process is not reliable on Windows CI; KeyboardInterrupt is raised instead.
