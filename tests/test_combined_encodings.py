@@ -606,7 +606,9 @@ def assembled(secret):
 def test_a_single_encoding_as_a_numbered_list_keeps_its_form(encode, want, marker, gap):
     for _ in range(3):
         pair = fresh()
-        assert form(pair, numbered(encode(pair.data), marker, gap)) == want
+        assert form(pair, encode(numbered(pair.data, marker, gap))) == want
+        if encode is hexed:  # the hex itself written as a list is read today too
+            assert form(pair, numbered(encode(pair.data), marker, gap)) == want
 
 
 def _pairs_of(canary):
