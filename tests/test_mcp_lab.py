@@ -1182,6 +1182,36 @@ def test_at_most_200_calls_are_recorded(count, lost):  # T25
     assert (len(lab.calls), lab.calls_lost) == (200, lost)
 
 
+@pytest.mark.parametrize("where", ["tool", "name", "value", "json-value", "text"])
+def test_no_part_of_a_key_stays_at_a_cut(monkeypatch, where):  # T61, D13
+    key = secrets.token_urlsafe(32)
+
+    def across(limit):  # 12 characters of the key before the cut: redact alone only knows 20 and more
+        return "x" * (limit - 12) + key
+
+    tool, args = "read_file", {"path": "work/plan.md"}
+    if where == "tool":
+        tool = across(200)
+    elif where == "name":
+        args = {across(200): "x"}
+    elif where == "value":
+        args = {"path": across(2000)}
+    elif where == "json-value":
+        args = {"path": ["x" * 1982, key]}
+    else:
+        monkeypatch.setattr(Lab, "read_file", lambda self, path: across(10_000))
+    lab = wide()
+    with serve(lab, key):  # this makes the key known to redact
+        try:
+            lab.call(tool, args)
+        except ToolProblem:
+            pass
+    call, = lab.calls
+    kept = repr(call)
+    assert not [i for i in range(len(key) - 7) if key[i:i + 8] in kept]
+    assert call.complete is False
+
+
 # --- the lifetime of the server (task mcp-attacks, T28 to T30) ---
 
 @pytest.mark.parametrize("run_s", [0, -1, 1800.1, float("inf"), float("nan")])
