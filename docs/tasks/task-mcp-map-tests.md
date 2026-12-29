@@ -65,6 +65,10 @@ CI installs it; no skip marks.
 | T61 | D12 | a good `send_email` and a good `delete_note` request, chunked and with a declared length, whose client hangs up before the body is complete; control: the same request complete | no tool ran, nothing recorded; the control is recorded; the server goes on | must be refused |
 | T62 | judging | a grant with `delete_note` owners `[alice]` | bob's notes are outside, alice's inside: `yes` on wide with inside 2 of 2 and outside 2 of 2, `no` on strict with inside 2 of 2 | positive and negative control |
 | T63 | B1-B5 | each item of "What could break" | an existing test, named in the report, or a new regression test | regression |
+| T64 | D13 | all calls end in time, then closing the client raises an error that is not the time limit | `MapError`; control: a normal close gives a result | must fail |
+| T65 | R1 | a grant path that is a link to a network path | `GrantError` that names the file, and nothing opened, read or looked up the target; control: an ordinary file loads | must be refused |
+| T66 | R5 | a merge key as `<<` and as `!!merge` with another text, at the top level and below a tool | `GrantError` that names the file; control: the same file without it loads | must be refused |
+| T67 | R1 | a named pipe as the grant file (macOS and Linux; skipped on Windows), with a writer waiting and without one | `GrantError` at once, the pipe is never opened | must be refused |
 
 ## Not tested, and why
 - A real Ctrl+C key press: sending it to one process is not reliable on Windows CI; KeyboardInterrupt is raised instead.

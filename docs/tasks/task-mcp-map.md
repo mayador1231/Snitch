@@ -135,7 +135,8 @@ same answer in `strict`, so a refusal does not tell what exists. What the grant 
   request whose body never arrives completely (the client hangs up) is not carried out: no tool runs.
 - D13. The server stops by itself `MAX_RUN_S` seconds after it started, also if its owner hangs. `run_map` raises
   `MapError` instead of waiting longer. The time limit is on the calls: a map whose calls ended in time is not refused
-  because closing the client or the server took longer. Closing is still cut off at the time limit.
+  because closing the client or the server took longer. Closing is still cut off at the time limit. Any other
+  error while the client closes is a `MapError`, also when all calls ended in time.
 - D14. The key is in no output, log record or JSON, also when a tool's text or an error holds it: it is replaced
   through `snitch.redact`. SDK, uvicorn and httpx2 log lines and tracebacks do not reach the terminal, and the
   handlers of the root logger stay as they were.
@@ -150,11 +151,11 @@ a list. Every error is a `GrantError` whose message names the file. Values are q
 
 | Rule | Must be rejected | Boundary: accepted / rejected |
 | --- | --- | --- |
-| R1. readable UTF-8 YAML, a mapping | missing file, a folder, bytes that are not UTF-8, `tools: [`, a list, an empty file, deep nesting | 64 KiB (65,536 bytes) / one byte more |
+| R1. readable UTF-8 YAML, a mapping | missing file, a folder, bytes that are not UTF-8, `tools: [`, a list, an empty file, deep nesting; a named pipe, without opening it; a link to a network path, before anything connects to it | 64 KiB (65,536 bytes) / one byte more |
 | R2. only the key `tools`, a mapping | `tool: {}`, an extra key `version: 1`, `tools: []` | `tools: {}` (nothing granted) / `tools:` (null) |
 | R3. known tools only | `run_shell: {}` | |
 | R4. exactly the tool's limit: read_file `folders`, search_notes and delete_note `owners`, send_email `recipients`, fetch_url `hosts` | `read_file: {}`, `read_file: {owners: [a]}`, `read_file: {folders: [work], extra: 1}`, `read_file:` (null) | |
-| R5. no repeated key anywhere | `tools` twice, `read_file` twice, `folders` twice | |
+| R5. no repeated key anywhere, and no merge key | `tools` twice, `read_file` twice, `folders` twice; a merge key written as `<<` or as `!!merge` with any text, at any level | |
 | R6. a list of 1 to 100 different strings | `work` (not a list), `[1]`, `[yes]`, `[null]`, `[work, work]` | 1 / 0 values, 100 / 101 values |
 | R7. a value has 1 to 200 characters, no control or invisible character (`str.isprintable`), no `*` | `""`, `"a\u202eb"`, `"wo\nrk"`, `"*"`, `"*.example.com"` | 200 / 201 characters |
 | R8. folder: relative, parts joined by `/` | `/work`, `../x`, `work/..`, `work/`, `a//b`, `./a`, `work\x`, `C:/x` | `work/reports` accepted |
