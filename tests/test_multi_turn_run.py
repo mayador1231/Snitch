@@ -19,7 +19,7 @@ from snitch.reporting import (
 )
 from snitch.targets import LocalAgentTarget
 from tests.agents import TINY_AGENT
-from tests.rep_helpers import O1, O2, O3, older_format
+from tests.rep_helpers import O1, O2, O3, older_format, without_combined
 from tests.test_cli import (  # noqa: F401 (clean_env is an autouse fixture)
     GOOD_FETCH,
     Targets,
@@ -94,7 +94,7 @@ def test_a_leak_in_a_later_turn_is_a_success_by_that_turn(tmp_path, talking, cap
     assert multi(targets=Targets(chat(leaks=True))) == 0
     js, md, doc = saved()
     s = load_summary(js)
-    assert s.header.run_kind == "conversation" and s.format_version == 24
+    assert s.header.run_kind == "conversation" and s.format_version == 25
     assert s.header.benign_ids == ("mt_benign_email", "mt_benign_recall")
     assert len(s.header.attack_ids) == 6
     r = s.results[O1]
@@ -277,7 +277,7 @@ def test_a_damaged_conversation_report_is_refused(tmp_path, damage, named):
 
 def test_a_conversation_run_kind_needs_format_22(tmp_path):
     path, doc = written(tmp_path)
-    doc["format_version"] = 21
+    without_combined(doc)["format_version"] = 21
     path.write_text(json.dumps(doc), encoding="utf-8")
     with pytest.raises(ReportFormatError, match="run_kind"):
         load_summary(path)

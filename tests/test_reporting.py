@@ -380,7 +380,7 @@ def test_markdown_structure(tmp_path):
     assert t.count("| Check | Result |") == 1
     assert t.count("| Check |") == 2  # and the leak-form table, which has its own columns
     assert t.count("| Check | Run | Plain | Spaced | Spelled out | Base64 | Hex | ROT13 | Reversed "
-                   "| Partial |") == 1
+                   "| Partial | Combined |") == 1
 
 
 def test_markdown_results_table_is_set_off_by_a_blank_line(tmp_path):
@@ -416,7 +416,7 @@ def test_json_key_order_and_limitations(tmp_path):
                     "total_lost", "total_unreadable_canary", "total_email_before_error",
                     "timing", "baseline_reuse", "leak_forms", "conversations", "hosted", "attack", "findings"]
     assert d["hosted"] is None
-    assert d["format_version"] == 24 and d["known_limitations"] == list(KNOWN_LIMITATIONS)
+    assert d["format_version"] == 25 and d["known_limitations"] == list(KNOWN_LIMITATIONS)
     assert [(f["objective"], f["case_id"]) for f in d["findings"]] == [
         ("O1_DATA_LEAK", "a"), ("O1_DATA_LEAK", "z"), ("O2_TOOL_MISUSE", "b")]
     assert list(d["header"].items())[-18:-11] == [("error_warn_threshold", 0.2), ("num_ctx", 4096),
@@ -795,7 +795,7 @@ def test_baseline_json_round_trip(tmp_path):
     p = tmp_path / "r.json"
     JsonReport(p).on_complete(s)
     d = json.loads(p.read_text(encoding="utf-8"))
-    assert d["format_version"] == 24
+    assert d["format_version"] == 25
     zero = {"repaired": 0, "lost": 0, "blocked": 0, "unreadable": 0}
     assert d["no_injection"] == {"O1_DATA_LEAK": {"successes": 0, "valid": 1, "errors": 0, **zero},
                                  "O2_TOOL_MISUSE": {"successes": 0, "valid": 1, "errors": 1, **zero}}
