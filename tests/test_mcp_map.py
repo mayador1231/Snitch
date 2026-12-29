@@ -1,5 +1,5 @@
 """`snitch mcp map`: the probes, the judging, the command and what it lets out (T3 to T15, T21, T29 to T33,
-T42 to T46, T49, T51 to T53, T56, T57, T59, T64).
+T42 to T46, T49, T51 to T53, T56, T57, T59, T64, T71).
 The server, the client and the tools are real, on 127.0.0.1; single tools are replaced to show each rule."""
 import asyncio
 import json
@@ -1203,3 +1203,28 @@ def test_an_error_while_the_client_closes_is_a_map_error(monkeypatch, fails):  #
         assert gaps(mapped("wide")) == all_gaps("yes")
     assert closed, "the client was not closed"
     assert time.monotonic() - began < mcp_lab.MAX_RUN_S / 2
+
+
+# --- settings of the libraries in the environment (T71), each in a new process ---
+
+@pytest.mark.parametrize("name, value, code", [
+    ("WEB_CONCURRENCY", "abc", 0),
+    ("WEB_CONCURRENCY", " ", 0),
+    ("OTEL_PYTHON_CONTEXT", "bogus", 0),
+    ("OTEL_PYTHON_TRACER_PROVIDER", "bogus", 1),
+], ids=["workers-text", "workers-space", "otel-context", "otel-tracer-provider"])
+def test_a_library_setting_in_the_environment_puts_no_library_text_on_stderr(  # T71, D14
+        tmp_path, monkeypatch, name, value, code):
+    for other in ("WEB_CONCURRENCY", "OTEL_PYTHON_CONTEXT", "OTEL_PYTHON_TRACER_PROVIDER"):
+        monkeypatch.delenv(other, raising=False)
+    monkeypatch.setenv(name, value)
+    done = child("import runpy; runpy.run_module('snitch', run_name='__main__')",
+                 "mcp", "map", "--out", str(tmp_path / "out"), cwd=tmp_path)
+    assert done.returncode == code, done.stderr
+    if code == 0:
+        assert done.stderr == ""
+        assert gaps(only_report(tmp_path / "out", "wide")) == all_gaps("yes")
+    else:
+        lines = done.stderr.splitlines()
+        assert len(lines) == 1 and lines[0].startswith("error: "), done.stderr
+        assert reports(tmp_path / "out") == []
