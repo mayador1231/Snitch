@@ -1,5 +1,5 @@
 """The grant file of `snitch mcp map`: what it may say, and a clear error for all else (T1, T2, T52, T58,
-T65 to T67)."""
+T65 to T69)."""
 import builtins
 import dataclasses
 import io
@@ -354,3 +354,53 @@ def test_a_named_pipe_is_refused_without_opening_it(tmp_path, monkeypatch, write
     assert opened == []
     assert len(seen) == 1 and isinstance(seen[0], GrantError), seen
     assert NAME in str(seen[0])
+
+
+# --- a mapping or list tagged as a scalar (T68) ---
+
+def repeated(before, indent, name, value):
+    """`before` and then `name` once more, written as a mapping tagged as a string."""
+    return f"{before}{indent}? !!str {{=: {name}}}\n{indent}: {value}\n"
+
+
+@pytest.mark.parametrize("content", [
+    pytest.param(repeated("tools: {}\n", "", "tools", "{}"), id="tools-repeated"),
+    pytest.param(repeated(READ_WORK, "  ", "read_file", "{folders: [private]}"), id="tool-repeated"),
+    pytest.param(repeated("tools:\n  read_file:\n    folders: [work]\n", "    ", "folders", "[private]"),
+                 id="limit-repeated"),
+    pytest.param(repeated("", "", "tools", "{}"), id="tools-alone"),
+    pytest.param(repeated("tools:\n", "  ", "read_file", "{folders: [work]}"), id="tool-alone"),
+    pytest.param(repeated("tools:\n  read_file:\n", "    ", "folders", "[work]"), id="limit-alone"),
+    pytest.param("tools:\n  read_file: {folders: [!!str {=: work}]}\n", id="mapping-as-a-value"),
+    pytest.param("tools:\n  read_file: {folders: !!str [work]}\n", id="list-as-the-limit"),
+    pytest.param("tools:\n  read_file: {folders: [!!str [work]]}\n", id="list-as-a-value"),
+])
+def test_a_mapping_or_list_tagged_as_a_scalar_is_refused(tmp_path, content):  # T68 R5
+    assert load_grant(grant_file(tmp_path, READ_WORK)).limits == {"read_file": ("work",)}  # the control
+    refused(grant_file(tmp_path, content))
+
+
+# --- line breaks (T69) ---
+
+LINES = ["tools:", "  search_notes: {owners: [alice]}", "  # once granted:",
+         "  delete_note: {owners: [bob]}", ""]
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_a_file_with_lf_or_crlf_line_breaks_loads(tmp_path, newline):  # T69 R12
+    assert load_grant(grant_file(tmp_path, newline.join(LINES))).limits == {
+        "search_notes": ("alice",), "delete_note": ("bob",)}
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("odd", ["\r", "\x85", "\u2028", "\u2029"], ids=["cr", "nel", "ls", "ps"])
+@pytest.mark.parametrize("where", ["comment-hides-a-grant", "ends-a-line", "last"])
+def test_another_line_break_is_refused(tmp_path, newline, odd, where):  # T69 R12
+    head, comment, grant = LINES[:2], LINES[2], LINES[3]
+    text = {
+        # it looks like one comment line, but YAML reads the grant after the break
+        "comment-hides-a-grant": newline.join([*head, comment + odd + grant, ""]),
+        "ends-a-line": newline.join([head[0] + odd + head[1], comment, grant, ""]),
+        "last": newline.join(LINES) + "# end" + odd,
+    }[where]
+    refused(grant_file(tmp_path, text))
