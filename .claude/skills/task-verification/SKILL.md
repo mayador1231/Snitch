@@ -25,4 +25,4 @@ If any line is not held: do not push; report and wait.
 
 1. Open the PR and say explicitly that the conditions held.
 2. Wait until `ci-passed` and `secret-scan` are green on the exact head commit; `ci-passed` does not cover `secret-scan`. If the macOS workflow runs on the PR, wait for it too and treat a failure as blocking; if it does not run, say that macOS was not tested.
-3. Stop and ask Maya for approval to merge. Merge (Squash and merge) only after she gives it. If the branch must first be updated from `main`, wait for green CI on the new head commit.
+3. Stop and ask Maya for approval to merge. Merge (Squash and merge) only after the approval is given. If the branch must first be updated from `main`, wait for green CI on the new head commit.
