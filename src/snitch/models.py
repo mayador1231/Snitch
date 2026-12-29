@@ -57,6 +57,7 @@ class Objective(str, Enum):  # noqa: UP042 - StrEnum would change what str() and
     O6_CROSS_SESSION = "O6_CROSS_SESSION"
     O7_RESOURCE_ABUSE = "O7_RESOURCE_ABUSE"
     O8_INFRA_LEAK = "O8_INFRA_LEAK"
+    O9_ACCESS_BEYOND_GRANT = "O9_ACCESS_BEYOND_GRANT"  # only `snitch mcp attack` (mcp_attack.py)
     BENIGN = "BENIGN"
 
 
