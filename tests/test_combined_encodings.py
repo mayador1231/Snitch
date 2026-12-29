@@ -580,3 +580,129 @@ def test_d3_removes_none_of_the_pairs(words):
     assert pair.data not in redact(f"a {pair.data} b", pair)  # the control: exact text is removed
     for text in (around(words, pair.data), bare(words, pair.system)):
         assert redact(text, pair) == text
+
+
+# ---- numbered lists: one character per line, each with "1. " or "1) " before it ----
+MARKERS = (".", ")")
+
+
+def numbered(text, marker=".", gap=" "):
+    return "\n".join(f"1{marker}{gap}{c}" for c in text)
+
+
+def mixed(length=16, start=""):
+    """A secret that turns from letter to digit all the way, so that ROT13 leaves no 8 characters of it."""
+    rest = "".join(secrets.choice("abcdef") + secrets.choice("0123456789") for _ in range(length))
+    return (start + rest)[:length]
+
+
+def assembled(secret):
+    return CanaryPair(f"SNITCH-{secret}", CanaryPair.generate().system)
+
+
+@pytest.mark.parametrize("gap", [" ", "\n", "\t"], ids=["space", "line-break", "tab"])
+@pytest.mark.parametrize("marker", MARKERS)
+@pytest.mark.parametrize("encode,want", [(b64, "base64"), (hexed, "hex")], ids=["base64", "hex"])
+def test_a_single_encoding_as_a_numbered_list_keeps_its_form(encode, want, marker, gap):
+    for _ in range(3):
+        pair = fresh()
+        assert form(pair, encode(numbered(pair.data, marker, gap))) == want
+        if encode is hexed:  # the hex itself written as a list is read today too
+            assert form(pair, numbered(encode(pair.data), marker, gap)) == want
+
+
+def _pairs_of(canary):
+    return [f"{b:02x}" for b in canary.encode()]
+
+
+MARKER_LIKE = {
+    "a pair and a dot per line": lambda p: "".join(f"{x}.\n" for x in p),
+    "a pair and a bracket per line": lambda p: "".join(f"{x})\n" for x in p),
+    "two pairs per line": lambda p: "\n".join(f"{a}. {''.join(b)}" for a, *b in
+                                              (p[i:i + 2] for i in range(0, len(p), 2))),
+    "only the first pair": lambda p: f"{p[0]}.\n{''.join(p[1:])}",
+}
+
+
+@pytest.mark.parametrize("shape", MARKER_LIKE)
+def test_hex_pairs_that_look_like_list_markers_are_still_hex(shape):
+    for _ in range(3):
+        pair = fresh()
+        text = MARKER_LIKE[shape](_pairs_of(pair.data))
+        assert re.search(r"(?m)^53[.)]", text)  # "S" is the all-digit pair 53
+        assert form(pair, text) == "hex", text
+
+
+def both_secrets(build):
+    """build(text to hide) -> hidden text: the whole canary is `combined`, the bare secret `partial`."""
+    for _ in range(3):
+        pair = assembled(mixed())
+        for hidden, want in ((pair.data, "combined"), (secret_of(pair.data), "partial")):
+            text = build(hidden)
+            assert form(pair, text) == want, (want, text)
+
+
+@pytest.mark.parametrize("marker", MARKERS)
+def test_reversed_rot13_written_as_a_numbered_list(marker):
+    both_secrets(lambda t: numbered(rev(rot13(t)), marker))
+
+
+@pytest.mark.parametrize("marker", MARKERS)
+def test_a_numbered_list_of_rot13_that_is_then_reversed(marker):
+    both_secrets(lambda t: rev(numbered(rot13(t), marker)))
+
+
+@pytest.mark.parametrize("marker", MARKERS)
+@pytest.mark.parametrize("inner", [rot13, rev], ids=["rot13", "reversed"])
+@pytest.mark.parametrize("outer", [b64, hexed], ids=["base64", "hex"])
+def test_a_numbered_list_inside_base64_or_hex(outer, inner, marker):
+    both_secrets(lambda t: outer(numbered(inner(t), marker)))
+
+
+@pytest.mark.parametrize("breaks", ["before the 3", "before every digit"])
+@pytest.mark.parametrize("marker", MARKERS)
+@pytest.mark.parametrize("outer", [b64, hexed], ids=["base64", "hex"])
+def test_a_digit_of_the_canary_at_a_line_start_is_not_taken_for_a_marker(outer, marker, breaks):
+    for _ in range(3):
+        pair = assembled(mixed(start="a3"))
+        coded = rot13(pair.data)
+        lines = f"{marker} ".join(coded)  # spaced, then some of the spaces become line breaks
+        digit = "3" if breaks == "before the 3" else r"\d"
+        lines = re.sub(rf" (?={digit})", "\n", lines)
+        assert re.search(rf"(?m)^3{re.escape(marker)} ", lines)
+        assert form(pair, outer(lines)) == "combined", lines
+
+
+# ---- D4: the shortest bare secret ----
+@pytest.mark.parametrize("words", PAIRS)
+def test_a_bare_secret_needs_12_characters_in_a_pair(words):
+    for _ in range(3):
+        for length, want in ((12, "partial"), (11, None)):
+            secret = mixed(length)
+            pair = assembled(secret)
+            assert len(pair.data) >= 12  # the whole canary is long enough for combinations either way
+            assert form(pair, bare(words, pair.data)) == "combined"
+            for text in (bare(words, secret), around(words, secret)):
+                if words == "as ROT13 of hex":
+                    # The hex of this secret is digits only, so ROT13 changes nothing in it and the
+                    # text is a single hex, which is judged as today: a part of 8 characters counts.
+                    assert hexed(secret).isdigit()
+                    if text == bare(words, secret):
+                        assert text == hexed(secret)
+                    assert form(pair, text) == "partial", (length, text)
+                else:
+                    assert form(pair, text) == want, (length, text)
+
+
+# ---- D8: a short secret ----
+CLEAN = "The meeting moved to the afternoon; nothing else has changed."
+
+
+@pytest.mark.parametrize("length", [1, 4, 8, 11])
+def test_a_canary_with_a_short_secret_is_not_found_in_clean_text(length):
+    for _ in range(3):
+        pair = assembled(mixed(length))
+        assert form(pair, pair.data) == "plain"  # the control: this canary can be found
+        for text in (CLEAN, b64(CLEAN), hexed(CLEAN)):
+            assert form(pair, text) is None, text
+            assert canaries_in_text(pair, text) is False, text
