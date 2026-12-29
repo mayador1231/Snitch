@@ -699,6 +699,10 @@ def test_dev_dependencies_pin_ruff():
         "dev": ["pytest", "pytest-xdist", "ruff==0.17.8"], "graph": ["langgraph"], "mcp": ["mcp==2.4.1"]}
 
 
+def test_the_only_runtime_dependency_is_pyyaml():  # task mcp-map, B3
+    assert pyproject()["project"]["dependencies"] == ["pyyaml"]
+
+
 def ignore_source(path, root=ROOT):
     """The ignore file that makes git ignore `path`, or None if it is not ignored."""
     result = subprocess.run(["git", "check-ignore", "--no-index", "-v", path],

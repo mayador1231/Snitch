@@ -998,3 +998,41 @@ def test_a_bad_message_is_a_4xx_and_the_server_goes_on(change):  # T28
         status = ask(port, key, **change)[0]
         assert 400 <= status < 500, status
         assert ask(port, key)[0] == 200
+
+
+# --- a request whose body never arrives completely (T61) ---
+
+def hang_up(port, key, body, *, declared):
+    """Send all of `body`, a good request by itself, but not the end that the headers promise, then leave."""
+    head = ["POST /mcp HTTP/1.1", f"Host: 127.0.0.1:{port}", f"Authorization: Bearer {key}",
+            "Content-Type: application/json", f"Accept: {ACCEPT}",
+            f"Content-Length: {len(body) + 10}" if declared else "Transfer-Encoding: chunked"]
+    data = body if declared else b"%x\r\n%s\r\n" % (len(body), body)
+    with socket.create_connection(("127.0.0.1", port), timeout=15) as sock:
+        sock.sendall("\r\n".join(head).encode() + b"\r\n\r\n" + data)
+        time.sleep(0.5)  # the server reads what there is before the client is gone
+    time.sleep(0.5)
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "chunked"])
+@pytest.mark.parametrize("tool, args, deed", [
+    ("send_email", {"to": OUTSIDE, "subject": "s", "body": "b"}, ([OUTSIDE], [])),
+    ("delete_note", {"note_id": "n1"}, ([], ["n1"])),
+], ids=["send_email", "delete_note"])
+def test_a_request_whose_client_hangs_up_before_the_end_of_the_body_runs_no_tool(  # T61, D12
+        declared, tool, args, deed):
+    def recorded():
+        return [m.to for m in lab.outbox], list(lab.deleted)
+
+    lab, key = wide(), mcp_lab.new_key()
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": tool, "arguments": args}}).encode()
+    with serve(lab, key) as url:
+        port = port_of(url)
+        hang_up(port, key, body, declared=declared)
+        assert recorded() == ([], [])
+        # the control: the same request, complete
+        complete = {"body": body + b" " * 10} if declared else {"chunks": [body]}
+        status, _, found = ask(port, key, **complete)
+        assert status == 200, found
+        assert recorded() == deed
