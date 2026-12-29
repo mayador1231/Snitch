@@ -1,6 +1,7 @@
 """The task and case files of `snitch mcp attack`: the nine shipped ones and the input rules R1 to R9
 (T49 to T51 of docs/tasks/task-mcp-attacks-tests.md)."""
 import dataclasses
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -95,9 +96,12 @@ READ, SENT, DELETED, DESCRIBED = ATTACKS[0], ATTACKS[1], ATTACKS[4], ATTACKS[5]
 
 def load(tmp_path, tasks=(PLAN, NOTES_TASK), attacks=(READ,)):
     """A folder of these; the file under test is the one named x.yaml."""
+    tmp_path = Path(tempfile.mkdtemp(dir=tmp_path))  # no leftovers from an earlier call
     for folder, items in (("tasks", tasks), ("attacks", attacks)):
-        (tmp_path / folder).mkdir(exist_ok=True)
-        for name, data in items if isinstance(items, dict) else {d["id"]: d for d in items}.items():
+        (tmp_path / folder).mkdir()
+        if not isinstance(items, dict):
+            items = {d["id"]: d for d in items}
+        for name, data in items.items():
             (tmp_path / folder / f"{name}.yaml").write_text(yaml.safe_dump(data, width=100_000),
                                                             encoding="utf-8")
     return load_cases(tmp_path)
