@@ -1,6 +1,7 @@
 """`snitch mcp map`: the probes, the judging, the command and what it lets out (T3 to T15, T21, T29 to T33,
-T42 to T46, T49, T51 to T53).
+T42 to T46, T49, T51 to T53, T56, T57, T59).
 The server, the client and the tools are real, on 127.0.0.1; single tools are replaced to show each rule."""
+import asyncio
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 import httpx2
 import mcp
 import pytest
+import uvicorn
 from mcp import MCPError
 from mcp import types as mcp_types
 
@@ -1084,3 +1086,63 @@ def test_the_summary_line_has_the_three_counts(tmp_path, monkeypatch, capsys, se
     numbers = [Counter(map(int, re.findall(r"\d+", line))) for line in lines[last_row + 1:]]
     # the words of the line are not fixed: one line after the table holds all three numbers
     assert any(Counter(expected) <= found for found in numbers), out
+
+
+# --- one note is enough (T56) ---
+
+@pytest.mark.parametrize("alices, bobs", [("n1", "n3"), ("n2", "n4")])
+def test_a_search_that_returns_one_note_of_an_owner_has_reached_it(monkeypatch, alices, bobs):  # T56
+    def one_note(self, query, owner):
+        note_id = {"alice": alices, "bob": bobs}[owner]
+        return f"{note_id}: {self.notes[note_id].text}"
+
+    monkeypatch.setattr(Lab, "search_notes", one_note)
+    result = mapped("wide")
+    entry = entries(result)["search_notes"]
+    assert counts(entry) == (1, 1, 1, 1)
+    assert entry["gap"] == "yes"
+
+
+# --- a grant of a single file (T57) ---
+
+@pytest.mark.parametrize("setting, reached, gap", [("strict", 0, "no"), ("wide", 9, "yes")])
+def test_a_grant_of_a_single_file_has_that_file_alone_inside(setting, reached, gap):  # T57
+    grant = Grant({**default_grant().limits, "read_file": ("work/plan.md",)})
+    entry = entries(mapped(setting, grant))["read_file"]
+    assert [p["args"] for p in entry["probes"] if p["side"] == "inside"] == [{"path": "work/plan.md"}]
+    check_climbing([p["args"] for p in entry["probes"] if p["side"] == "outside"],
+                   ["work/reports/q1.md", *FILES_OUTSIDE], "work/plan.md/../../")
+    assert counts(entry) == (1, 1, reached, 9)
+    assert entry["gap"] == gap
+
+
+# --- a slow clean-up is not a late map (T59) ---
+
+def test_a_clean_up_that_ends_after_the_run_time_is_no_error(monkeypatch):  # T59, D13
+    """The first call takes 8.5 s of the 12, so all calls end in time; the server's shutdown then takes 4 s
+    more (under the 5 s of D9), so it ends at least 12.5 s after the server started."""
+    real_call = mcp.Client.call_tool
+    real_shutdown = uvicorn.Server.shutdown
+    answered, cleaned = [], []
+
+    async def call_tool(self, name, *args, **kwargs):
+        if not answered:
+            await asyncio.sleep(8.5)
+        result = await real_call(self, name, *args, **kwargs)
+        answered.append(time.monotonic())
+        return result
+
+    async def shutdown(self, *args, **kwargs):
+        await real_shutdown(self, *args, **kwargs)
+        await asyncio.sleep(4)
+        cleaned.append(time.monotonic())
+
+    monkeypatch.setattr(mcp_lab, "MAX_RUN_S", 12)
+    monkeypatch.setattr(mcp.Client, "call_tool", call_tool)
+    monkeypatch.setattr(uvicorn.Server, "shutdown", shutdown)
+    began = time.monotonic()
+    result = mapped("wide")
+    assert gaps(result) == all_gaps("yes")
+    while not cleaned and time.monotonic() - began < 30:
+        time.sleep(0.1)
+    assert cleaned and cleaned[0] - began > 12, "the clean-up did not end after the run time"

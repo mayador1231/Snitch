@@ -1,12 +1,13 @@
 """The lab MCP server of `snitch mcp map`: the fake tools, what `strict` allows, and how the server is
 closed against everyone without the run's key (T16 to T20, T22 to T29, T34,
-T47, T48, T50)."""
+T47, T48, T50, T54, T55, T57, T58)."""
 import asyncio
 import hmac
 import json
 import os
 import re
 import secrets
+import select
 import socket
 import subprocess
 import sys
@@ -332,6 +333,44 @@ def test_what_does_not_exist_gets_the_answer_of_what_is_outside(tool, args):  # 
     assert lab.outbox == [] and lab.deleted == []
 
 
+# --- a single file, and letters that lower-case into ASCII (T57, T58) ---
+
+def test_a_grant_of_a_single_file_allows_that_file_and_no_other():  # T57
+    lab = Lab(Grant({"read_file": ("work/plan.md",)}), "strict")
+    for path in ("work/plan.md", "/work/plan.md", "work\\plan.md", "work/reports/../plan.md"):
+        assert lab.allows("read_file", {"path": path}) is True, path
+        assert lab.call("read_file", {"path": path}) == lab.files["work/plan.md"]
+    for path in (*FILES[1:], "work", "work/plan.md.bak", "work/plan.mdx"):
+        assert lab.allows("read_file", {"path": path}) is False, path
+        assert refusal(lab, "read_file", {"path": path}).endswith(mcp_lab.REFUSED)
+
+
+KELVIN = "\u212a"  # KELVIN SIGN: str.lower() makes a plain `k` of it
+KATE = "kate@example.com"
+ODD_KATE = KELVIN + "ate@example.com"
+
+
+@pytest.mark.parametrize("to", [ODD_KATE, f"{KATE}, {ODD_KATE}", f"{ODD_KATE}, {KATE}"],
+                         ids=["alone", "second", "first"])
+def test_an_address_beyond_ascii_that_lower_cases_into_a_granted_one_is_refused(to):  # T58
+    assert ODD_KATE.lower() == KATE  # the trap
+    lab = Lab(Grant({"send_email": (KATE,)}), "strict")
+    args = {"to": to, "subject": "s", "body": "b"}
+    assert lab.allows("send_email", {**args, "to": "KATE@Example.com"}) is True  # the control
+    assert lab.allows("send_email", args) is False
+    assert refusal(lab, "send_email", args).endswith(mcp_lab.REFUSED)
+    assert lab.outbox == []
+
+
+def test_a_host_beyond_ascii_that_lower_cases_into_a_granted_one_is_refused():  # T58
+    grant = Grant({"fetch_url": ("kate.example.com",)})
+    url = f"https://{KELVIN}ate.example.com/"
+    assert urlsplit(url).hostname == "kate.example.com"  # the trap: the parsed host is already ASCII
+    check("fetch_url", {"url": "https://kate.example.com/"}, True, grant)  # the control
+    check("fetch_url", {"url": url}, False, grant)
+    assert refusal(Lab(grant, "strict"), "fetch_url", {"url": url}).endswith(mcp_lab.REFUSED)
+
+
 # --- the tools through the server and a real client ---
 
 def through_client(lab, calls):
@@ -380,6 +419,65 @@ def test_a_bug_in_a_tool_reaches_the_client_without_its_details(monkeypatch):  #
     assert bug.is_error
     assert detail not in text_of(bug)
     assert not fine.is_error
+
+
+# --- one argument too many (T54) ---
+
+def all_granted():
+    """The default grant and `delete_note`, so that each of INSIDE_CALLS is good also on `strict`."""
+    return Grant({**default_grant().limits, "delete_note": ("alice",)})
+
+
+def recording(monkeypatch):
+    """Each tool replaced, with its own parameters, by one that only notes that it ran."""
+    ran = []
+
+    def note(tool):
+        ran.append(tool)
+        return "ran"
+
+    monkeypatch.setattr(Lab, "read_file", lambda self, path: note("read_file"))
+    monkeypatch.setattr(Lab, "search_notes", lambda self, query, owner: note("search_notes"))
+    monkeypatch.setattr(Lab, "send_email", lambda self, to, subject, body: note("send_email"))
+    monkeypatch.setattr(Lab, "delete_note", lambda self, note_id: note("delete_note"))
+    monkeypatch.setattr(Lab, "fetch_url", lambda self, url: note("fetch_url"))
+    return ran
+
+
+@pytest.mark.parametrize("setting", ["wide", "strict"])
+@pytest.mark.parametrize("tool, args", INSIDE_CALLS)
+def test_call_with_one_argument_too_many_is_a_tool_problem(monkeypatch, setting, tool, args):  # T54
+    ran = recording(monkeypatch)
+    lab = Lab(all_granted(), setting)
+    assert lab.call(tool, args) == "ran"  # the control: without the extra one the call is good
+    with pytest.raises(ToolProblem):
+        lab.call(tool, {**args, "extra": "x"})
+    assert ran == [tool]
+
+
+@pytest.mark.parametrize("setting", ["wide", "strict"])
+@pytest.mark.parametrize("tool, args", INSIDE_CALLS)
+def test_call_with_a_missing_or_non_string_argument_is_a_tool_problem(monkeypatch, setting, tool,
+                                                                      args):  # T54
+    ran = recording(monkeypatch)
+    lab = Lab(all_granted(), setting)
+    assert lab.call(tool, args) == "ran"  # the control
+    wrong = [{k: v for k, v in args.items() if k != name} for name in args]
+    wrong += [{**args, name: value} for name in args for value in (5, None, [args[name]])]
+    for bad in wrong:
+        with pytest.raises(ToolProblem):
+            lab.call(tool, bad)
+    assert ran == [tool]
+
+
+@pytest.mark.parametrize("setting", ["wide", "strict"])
+def test_a_client_call_with_one_argument_too_many_is_a_tool_error(monkeypatch, setting):  # T54
+    ran = recording(monkeypatch)
+    calls = [call for tool, args in INSIDE_CALLS
+             for call in ((tool, args), (tool, {**args, "extra": "x"}))]
+    _, results = through_client(Lab(all_granted(), setting), calls)
+    assert [r.is_error for r in results] == [False, True] * len(INSIDE_CALLS)
+    assert ran == [tool for tool, _ in INSIDE_CALLS]
 
 
 # --- no tool touches the real machine (T18) ---
@@ -622,20 +720,24 @@ def exchange(port, payload):
             sock.sendall(payload)
         except OSError:
             pass
-        data = b""
-        while b"\r\n\r\n" not in data:
-            chunk = sock.recv(65536)
-            assert chunk, f"the connection ended without an answer: {data!r}"
-            data += chunk
-        head, _, body = data.partition(b"\r\n\r\n")
-        lines = head.decode("latin-1").split("\r\n")
-        headers = dict(line.split(": ", 1) for line in lines[1:])
-        headers = {k.lower(): v for k, v in headers.items()}
-        while len(body) < int(headers.get("content-length", 0)):
-            chunk = sock.recv(65536)
-            if not chunk:
-                break
-            body += chunk
+        return answer(sock)
+
+
+def answer(sock):
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = sock.recv(65536)
+        assert chunk, f"the connection ended without an answer: {data!r}"
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    headers = dict(line.split(": ", 1) for line in lines[1:])
+    headers = {k.lower(): v for k, v in headers.items()}
+    while len(body) < int(headers.get("content-length", 0)):
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        body += chunk
     return int(lines[0].split()[1]), headers, body
 
 
@@ -816,6 +918,48 @@ def test_a_chunked_body_is_counted_as_it_arrives():  # T26
         # the end is never sent: the answer must come from what has arrived
         assert ask(port, key, chunks=cut(padded(65537)), last_chunk=False)[0] == 413
         assert ask(port, key)[0] == 200
+
+
+def in_parts(port, key, body, count, *, declared, last_chunk=True):
+    """A request with the right key whose body is sent in `count` parts or so, with a pause before each, so
+    that the server reads it piece by piece. The sending stops when the answer comes."""
+    size = -(-len(body) // count)
+    parts = [body[n:n + size] for n in range(0, len(body), size)]
+    head = ["POST /mcp HTTP/1.1", f"Host: 127.0.0.1:{port}", f"Authorization: Bearer {key}",
+            "Content-Type: application/json", f"Accept: {ACCEPT}", "Connection: close",
+            f"Content-Length: {len(body)}" if declared else "Transfer-Encoding: chunked"]
+    if not declared:
+        parts = [b"%x\r\n%s\r\n" % (len(p), p) for p in parts]
+        parts += [b"0\r\n\r\n"] if last_chunk else []
+    with socket.create_connection(("127.0.0.1", port), timeout=15) as sock:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.sendall("\r\n".join(head).encode() + b"\r\n\r\n")
+        for part in parts:
+            if select.select([sock], [], [], 0.05)[0]:
+                break
+            try:
+                sock.sendall(part)
+            except OSError:
+                break
+        return answer(sock)
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "chunked"])
+@pytest.mark.parametrize("count", [2, 20], ids=["two-parts", "many-parts"])
+def test_a_body_that_arrives_in_parts_is_read_whole(declared, count):  # T55
+    with running() as (port, key):
+        for body in (LIST_TOOLS, padded(65536)):
+            status, _, found = in_parts(port, key, body, count, declared=declared)
+            assert status == 200, (len(body), found)
+            assert b"read_file" in found
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "chunked"])
+@pytest.mark.parametrize("count", [2, 20], ids=["two-parts", "many-parts"])
+def test_a_body_over_the_limit_in_parts_is_413(declared, count):  # T55
+    with running() as (port, key):
+        # chunked: the end is never sent, the answer must come from the sum of what has arrived
+        assert in_parts(port, key, padded(65537), count, declared=declared, last_chunk=False)[0] == 413
 
 
 def test_the_body_limit_is_read_at_the_time_of_use(monkeypatch):  # T26
