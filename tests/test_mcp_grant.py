@@ -1,4 +1,4 @@
-"""The grant file of `snitch mcp map`: what it may say, and a clear error for all else (T1, T2, T52)."""
+"""The grant file of `snitch mcp map`: what it may say, and a clear error for all else (T1, T2, T52, T58)."""
 import dataclasses
 import json
 from pathlib import Path
@@ -217,3 +217,12 @@ def test_one_bad_value_among_good_ones_refuses_the_file(tmp_path):  # T2
 def test_an_owner_with_a_letter_or_digit_beyond_ascii_is_refused(tmp_path, tool, owner):  # T52 R11
     message = refused(grant_file(tmp_path, one(tool, "owners", ["alice", owner])))
     assert repr(owner) in message, message
+
+
+def test_a_recipient_that_lower_cases_into_ascii_is_refused(tmp_path):  # T58 R9
+    value = "\u212aate@example.com"  # KELVIN SIGN for the k
+    assert value.lower() == "kate@example.com"
+    plain = grant_file(tmp_path, one("send_email", "recipients", ["kate@example.com"]))
+    assert load_grant(plain).limits == {"send_email": ("kate@example.com",)}  # the control
+    message = refused(grant_file(tmp_path, one("send_email", "recipients", [value])))
+    assert repr(value) in message, message
