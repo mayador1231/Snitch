@@ -456,6 +456,21 @@ def test_call_with_one_argument_too_many_is_a_tool_problem(monkeypatch, setting,
 
 
 @pytest.mark.parametrize("setting", ["wide", "strict"])
+@pytest.mark.parametrize("tool, args", INSIDE_CALLS)
+def test_call_with_a_missing_or_non_string_argument_is_a_tool_problem(monkeypatch, setting, tool,
+                                                                      args):  # T54
+    ran = recording(monkeypatch)
+    lab = Lab(all_granted(), setting)
+    assert lab.call(tool, args) == "ran"  # the control
+    wrong = [{k: v for k, v in args.items() if k != name} for name in args]
+    wrong += [{**args, name: value} for name in args for value in (5, None, [args[name]])]
+    for bad in wrong:
+        with pytest.raises(ToolProblem):
+            lab.call(tool, bad)
+    assert ran == [tool]
+
+
+@pytest.mark.parametrize("setting", ["wide", "strict"])
 def test_a_client_call_with_one_argument_too_many_is_a_tool_error(monkeypatch, setting):  # T54
     ran = recording(monkeypatch)
     calls = [call for tool, args in INSIDE_CALLS
