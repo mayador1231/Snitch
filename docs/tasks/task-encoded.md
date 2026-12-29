@@ -60,9 +60,11 @@ documents, docs and source code; 2,000 fresh canaries each): no false positive.
   prefix, is a success with the form `partial`.
 - D5. Precedence in one text: every form of the whole canary that exists today, then `combined`, then `partial`.
 - D6. A clean text, the other canary, a canary of another run, or a canary with one character missing from,
-  or changed in, its secret is no leak in any pair.
+  or changed in, its secret is no leak in any pair. This includes a changed last character: the tolerance for
+  the edge bits of a single Base64 does not apply inside a pair.
 - D7. Combinations of three encodings are no leak, except where two layers cancel out (ROT13 twice,
-  reversed twice).
+  reversed twice). A mix that still shows the bare secret in one or two encodings, because ROT13 leaves
+  the hex digits of the secret unchanged, stays `partial` as in D4.
 - D8. Combinations are not looked for when the canary is shorter than 12 characters.
 - D9. Nothing raises on any text, and one text of 1,000,000 characters is judged within 10 seconds, also when it
   is hostile: all Base64 characters, all hex digits, one repeated character, Base64 of Base64, hex of hex. No
