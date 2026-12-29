@@ -139,10 +139,11 @@ async def _talk(url: str, key: str, probes: list[_Probe], seconds: float) -> set
 
 
 def _cause(error: BaseException) -> str:
-    """The first real error inside the exception groups of the SDK."""
+    """The type of the first real error inside the exception groups of the SDK. Not its text: that can
+    be the server's, and none of the server's text is printed."""
     while isinstance(error, BaseExceptionGroup):
         error = error.exceptions[0]
-    return _safe(f"{type(error).__name__}: {error}")
+    return type(error).__name__
 
 
 def _interrupted(error: BaseException) -> bool:
