@@ -159,7 +159,7 @@ Minor findings from the task reviews that are not fixed. Each line says where it
 - Report format 25 (version 0.1.22) added the combined leak form: a canary hidden with two of Base64, hex, ROT13 and reversed is a leak. Formats 5 to 24 still load; `compare` refuses them against format 25, and `--reuse-baseline` refuses them.
 - `run --channel tool_description` is a simulated tool description: one added tool carries the attack text, and no MCP server or client is used. A secret passed to the added tool itself is not seen. Benign tasks are off, so usefulness is not measured. D1 does not apply. The wiring check only shows that descriptions reach the model, not that the model treats them as it would a real tool's; a model that refuses to quote a tool description fails it although it sees the text.
 - `SNITCH_AGENT_FILE` runs the named file in Snitch's own process with your rights, like running a script: point it only at code you trust. Such an agent could also tamper with Snitch; the shared defense step assumes it does not. This holds until an isolated adapter exists.
-- The tests of DocAssistant's own behaviour, the pinned model input and the parity test among them, are skipped unless `SNITCH_AGENT_FILE` is set, so CI does not run them. Run them by hand against the agent commit in use.
+- The tests of DocAssistant's own behaviour, the pinned model input among them, are skipped unless `SNITCH_AGENT_FILE` is set, so CI does not run them. CI runs the parity comparisons against a stand-in (`tests/loop_agent.py`) that leaves the agent's own error texts out; comparing DocAssistant itself with the record needs the setting too. Run these by hand against the agent commit in use.
 
 ## Timing, smoke runs and baseline reuse (spec Task 19)
 
