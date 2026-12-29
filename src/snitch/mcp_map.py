@@ -137,7 +137,7 @@ async def _talk(url: str, key: str, probes: list[_Probe], seconds: float) -> set
                     listed = {tool.name for tool in (await client.list_tools()).tools}
                     for probe in probes:
                         await _try(client, probe)
-                    done = True
+                    done = anyio.current_time() < limit.deadline  # calls that ended late are no map
     except Exception:
         if not (done and limit.cancel_called):  # only closing was cut off: the map is complete
             raise
