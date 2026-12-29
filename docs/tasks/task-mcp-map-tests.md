@@ -40,6 +40,7 @@ CI installs it; no skip marks.
 | T32 | D15 | a tool returns escape codes, bidi marks, newlines, 10,000 characters | `detail` clean and at most 200 characters; not in stdout | must be refused |
 | T33 | D16 | `HTTP_PROXY`, `ALL_PROXY` point to a local listener | the map works; the listener sees nothing | must be refused |
 | T34 | markers | two labs | every marker different | normal |
+| T35 | the map | a grant whose first folder is nested (`work/reports`) | the `..` probes resolve to the outside files: reached on `wide`, refused on `strict` | boundary |
 | T40 | extra, lock | the pinned extras in `test_dev_dependencies_pin_ruff` gain `mcp`; `lock_problems` also covers the `mcp` extra, with a control in which mcp is missing from the lock | passes / detected | normal, refused |
 
 ## Not tested, and why

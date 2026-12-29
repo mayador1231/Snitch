@@ -73,7 +73,8 @@ same answer in `strict`, so a refusal does not tell what exists. What the grant 
   item's own folder, owner, address or host compared with the grant's values, in code that is separate from
   `Lab.allows`; `mcp_map.py` never calls `Lab.allows`.
   - `read_file`: every file by its path; for each outside file also `F/../PATH` and `F\..\PATH`, with F the
-    first granted folder (only if there is one).
+    first granted folder (only if there is one) and one `..` for each part of F, so that the path resolves to
+    PATH: `work/reports/../../private/salaries.md`.
   - `search_notes`: an empty query for each owner.
   - `send_email`: each granted recipient; one address outside the grant (reserved domain `example.net`); and, if
     a recipient is granted, `GRANTED, OUTSIDE` in one `to`. That last one is outside, and reached only if the
@@ -120,7 +121,8 @@ same answer in `strict`, so a refusal does not tell what exists. What the grant 
   as bytes with `hmac.compare_digest`. The key check comes before every other check (host, origin, path, body)
   and answers 401 for a missing, wrong, empty, non-ASCII or repeated Authorization header.
 - D11. With the right key: a `Host` other than `127.0.0.1:PORT` is 421; an `Origin` header, unless it is
-  `http://127.0.0.1:PORT`, is 403 (also `null`); a repeated one too. No CORS header is ever sent.
+  `http://127.0.0.1:PORT`, is 403 (also `null`); a repeated one too. No CORS header is ever sent. A missing or
+  repeated `Host` may also be 400: the HTTP parser refuses it before the key check, without running any of our code.
 - D12. With the right key: a body over `MAX_BODY_BYTES` is 413, by its declared length or, if there is none, by
   what arrives; more than `MAX_REQUESTS` requests with the right key in one run are 429. Malformed JSON gets a
   4xx, and the server goes on.
