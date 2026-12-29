@@ -1,4 +1,4 @@
-"""A report judged by older rules (before format 23) is labelled everywhere it is shown."""
+"""A report judged by older rules (before format 25) is labelled everywhere it is shown."""
 import json
 from dataclasses import replace
 
@@ -22,7 +22,7 @@ def save(path, version=None, **head):
     return path
 
 
-@pytest.mark.parametrize("version,old", [(22, True), (None, False)])
+@pytest.mark.parametrize("version,old", [(22, True), (23, True), (24, True), (None, False)])
 def test_compare_view_and_written_report_label_only_older_formats(tmp_path, capsys, version, old):
     paths = [save(tmp_path / "a.json", version), save(tmp_path / "b.json", version, defenses=("D3",))]
     assert cli.main(["compare", *map(str, paths)]) == 0
@@ -37,7 +37,7 @@ def test_compare_view_and_written_report_label_only_older_formats(tmp_path, caps
     assert dashboard.comparison_markdown(loaded).count(LABEL) == old
 
 
-@pytest.mark.parametrize("version,old", [(22, True), (23, False)])
+@pytest.mark.parametrize("version,old", [(22, True), (23, True), (24, True), (25, False)])
 def test_probe_reports_are_labelled_too(version, old):
     s = replace(probe([run_of(O1, "p1")]), format_version=version)
     named = [("p.json", s)]
