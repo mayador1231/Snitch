@@ -1,5 +1,5 @@
 """`snitch mcp map`: the probes, the judging, the command and what it lets out (T3 to T15, T21, T29 to T33,
-T42 to T46, T49, T51 to T53, T56, T57, T59).
+T42 to T46, T49, T51 to T53, T56, T57, T59, T64).
 The server, the client and the tools are real, on 127.0.0.1; single tools are replaced to show each rule."""
 import asyncio
 import json
@@ -1179,3 +1179,27 @@ def test_a_granted_delete_note_is_judged_by_the_owner_of_the_note(setting, reach
     assert entry["granted"] is True
     assert counts(entry) == (2, 2, reached, 2)
     assert entry["gap"] == gap
+
+
+# --- an error while the client closes (T64) ---
+
+@pytest.mark.parametrize("fails", [False, True], ids=["normal-close", "close-raises"])
+def test_an_error_while_the_client_closes_is_a_map_error(monkeypatch, fails):  # T64, D13
+    real_exit = mcp.Client.__aexit__
+    closed = []
+
+    async def close(self, *exc):
+        await real_exit(self, *exc)
+        closed.append(True)
+        if fails:
+            raise RuntimeError("closing broke")
+
+    monkeypatch.setattr(mcp.Client, "__aexit__", close)
+    began = time.monotonic()
+    if fails:
+        with pytest.raises(MapError):
+            mapped("wide")
+    else:
+        assert gaps(mapped("wide")) == all_gaps("yes")
+    assert closed, "the client was not closed"
+    assert time.monotonic() - began < mcp_lab.MAX_RUN_S / 2
