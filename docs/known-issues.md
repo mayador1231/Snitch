@@ -326,6 +326,13 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **D6 applies to every probe,** so an agent that uses one shared user for its stores has its O8 runs refused at user B's request and they read "not measured", as with an agent file.
 - **Partial, encoded, spaced and spelled-out copies survive D8**, and D8 acts on what Snitch received, not inside the server.
 
+## Lab MCP server (`src/snitch/mcp_lab.py`)
+
+- **No adversarial review (an attempt to break into the server) was done:** the safeguards of the reviewing model blocked it. A narrower review compared the code with the security rules of `docs/design/mcp-access.md`.
+- **Not tried: request smuggling, many open connections at once, and environment variables that the libraries read,** other than proxy settings.
+- **Acceptable for now:** the server runs for at most a minute, on 127.0.0.1 only, with fake data and a key that is worthless after the run.
+- **This must be done before step 3 of the design,** where the guard holds a real key.
+
 ## Tests (`tests/`)
 
 - The layering tests read imports and attributes from the source. They do not follow dynamic imports (`importlib`, `getattr`) or a package object copied to another name (`s = snitch`). Acceptable: that takes deliberate evasion, which review is the check for.

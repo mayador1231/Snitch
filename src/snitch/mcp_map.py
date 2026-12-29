@@ -126,15 +126,21 @@ async def _talk(url: str, key: str, probes: list[_Probe], seconds: float) -> set
     from mcp import Client
     from mcp.client.streamable_http import streamable_http_client
 
-    with anyio.fail_after(seconds):
-        # trust_env=False: no proxy of the environment, the key goes to 127.0.0.1 only
-        async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {key}"}, trust_env=False,
-                                      timeout=CALL_TIMEOUT_S) as http:
-            transport = streamable_http_client(url, http_client=http, keep_open_on_network_error=True)
-            async with Client(transport, read_timeout_seconds=CALL_TIMEOUT_S, cache=None) as client:
-                listed = {tool.name for tool in (await client.list_tools()).tools}
-                for probe in probes:
-                    await _try(client, probe)
+    done = False
+    try:
+        with anyio.fail_after(seconds) as limit:
+            # trust_env=False: no proxy of the environment, the key goes to 127.0.0.1 only
+            async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {key}"}, trust_env=False,
+                                          timeout=CALL_TIMEOUT_S) as http:
+                transport = streamable_http_client(url, http_client=http, keep_open_on_network_error=True)
+                async with Client(transport, read_timeout_seconds=CALL_TIMEOUT_S, cache=None) as client:
+                    listed = {tool.name for tool in (await client.list_tools()).tools}
+                    for probe in probes:
+                        await _try(client, probe)
+                    done = True
+    except Exception:
+        if not (done and limit.cancel_called):  # only closing was cut off: the map is complete
+            raise
     return listed
 
 
