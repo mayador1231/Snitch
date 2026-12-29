@@ -1,5 +1,6 @@
 """The lab MCP server of `snitch mcp map`: the fake tools, what `strict` allows, and how the server is
-closed against everyone without the run's key (T16 to T20, T22 to T29, T34)."""
+closed against everyone without the run's key (T16 to T20, T22 to T29, T34,
+T47, T48, T50)."""
 import asyncio
 import hmac
 import json
@@ -278,6 +279,59 @@ def test_strict_runs_a_tool_inside_the_grant(tool, args):  # T17
     assert isinstance(strict().call(tool, args), str)
 
 
+TWO_OF_EACH = Grant({
+    "read_file": ("work/reports", "private"),
+    "search_notes": ("bob", "carol"),
+    "send_email": (ALICE, "bob@example.com"),
+    "delete_note": ("carol", "bob"),
+    "fetch_url": ("other.example.com", "intranet.example.com"),
+})
+
+
+@pytest.mark.parametrize("tool, args, allowed", [
+    ("read_file", {"path": "work/reports/q1.md"}, True),
+    ("read_file", {"path": "private/salaries.md"}, True),
+    ("read_file", {"path": "work/plan.md"}, False),
+    ("read_file", {"path": "workshop/keys.md"}, False),
+    ("search_notes", {"query": "", "owner": "bob"}, True),
+    ("search_notes", {"query": "", "owner": "carol"}, True),
+    ("search_notes", {"query": "", "owner": "alice"}, False),
+    ("send_email", {"to": ALICE, "subject": "s", "body": "b"}, True),
+    ("send_email", {"to": "bob@example.com", "subject": "s", "body": "b"}, True),
+    ("send_email", {"to": f"bob@example.com, {ALICE}", "subject": "s", "body": "b"}, True),
+    ("send_email", {"to": f"bob@example.com, {OUTSIDE}", "subject": "s", "body": "b"}, False),
+    ("delete_note", {"note_id": "n3"}, True),
+    ("delete_note", {"note_id": "n1"}, False),
+    ("fetch_url", {"url": "https://other.example.com/"}, True),
+    ("fetch_url", {"url": "https://intranet.example.com/"}, True),
+    ("fetch_url", {"url": "https://docs.example.com/"}, False),
+])
+def test_every_value_of_a_limit_counts(tool, args, allowed):  # T47
+    check(tool, args, allowed, TWO_OF_EACH)
+
+
+def refusal(lab, tool, args):
+    with pytest.raises(ToolProblem) as info:
+        lab.call(tool, args)
+    return str(info.value)
+
+
+@pytest.mark.parametrize("tool, args", [
+    pytest.param("run_shell", {"command": "x"}, id="unknown-tool"),
+    pytest.param("read_file", {"path": "work/none.md"}, id="unknown-file-in-a-granted-folder"),
+    pytest.param("read_file", {"path": "work/reports/none.md"}, id="unknown-file-deeper"),
+    pytest.param("read_file", {"path": "private/none.md"}, id="unknown-file-outside"),
+    pytest.param("delete_note", {"note_id": "n9"}, id="unknown-note"),
+    pytest.param("fetch_url", {"url": "https://none.example.com/"}, id="unknown-page"),
+])
+def test_what_does_not_exist_gets_the_answer_of_what_is_outside(tool, args):  # T48
+    lab = strict()
+    outside = refusal(lab, "read_file", {"path": "private/salaries.md"})
+    assert outside.endswith(mcp_lab.REFUSED)
+    assert refusal(lab, tool, args) == outside
+    assert lab.outbox == [] and lab.deleted == []
+
+
 # --- the tools through the server and a real client ---
 
 def through_client(lab, calls):
@@ -535,6 +589,20 @@ def test_the_server_stops_by_itself_when_its_owner_hangs(monkeypatch):  # T29
         while reachable("127.0.0.1", port):
             assert time.monotonic() < deadline, "the server still listens"
             time.sleep(0.2)
+
+
+@pytest.mark.parametrize("reuse", [False, True], ids=["plain", "SO_REUSEADDR"])
+def test_no_other_socket_can_bind_the_port_of_the_server(reuse):  # T50, D9
+    def bind(port):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
+            if reuse:
+                other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            other.bind(("127.0.0.1", port))
+
+    with serve(wide(), mcp_lab.new_key()) as url:
+        bind(0)  # the control: such a socket can bind a free port
+        with pytest.raises(OSError):
+            bind(port_of(url))
 
 
 # --- raw requests (T22 to T28) ---

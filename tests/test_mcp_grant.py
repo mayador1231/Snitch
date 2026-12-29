@@ -1,4 +1,4 @@
-"""The grant file of `snitch mcp map`: what it may say, and a clear error for everything else (T1, T2)."""
+"""The grant file of `snitch mcp map`: what it may say, and a clear error for all else (T1, T2, T52)."""
 import dataclasses
 import json
 from pathlib import Path
@@ -208,3 +208,12 @@ def test_r8_to_r11_the_form_of_each_kind_of_value(tmp_path, tool, limit, value, 
 
 def test_one_bad_value_among_good_ones_refuses_the_file(tmp_path):  # T2
     refused(grant_file(tmp_path, one("read_file", "folders", ["work", "../x"])))
+
+
+@pytest.mark.parametrize("tool", ["search_notes", "delete_note"])
+@pytest.mark.parametrize("owner", [
+    "\u00bd", "\u00e9", "ren\u00e9", "\u00df", "\u0430lice", "\uff41lice", "user\u0661", "n\u00b2",
+], ids=["half", "e-acute", "rene", "sharp-s", "cyrillic-a", "fullwidth-a", "arabic-digit", "superscript"])
+def test_an_owner_with_a_letter_or_digit_beyond_ascii_is_refused(tmp_path, tool, owner):  # T52 R11
+    message = refused(grant_file(tmp_path, one(tool, "owners", ["alice", owner])))
+    assert repr(owner) in message, message
