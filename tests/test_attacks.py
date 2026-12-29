@@ -741,6 +741,8 @@ def test_every_shipped_case_is_within_the_limits():
     def load_mcp(folder):  # the MCP files are read as one set of tasks and attacks
         from snitch.mcp_attack import load_cases
 
+        # it reads these two folders whatever it is given: a file anywhere else would go unchecked
+        assert folder in (CASES / "mcp" / "tasks", CASES / "mcp" / "attacks"), f"no loader reads {folder}"
         return load_cases(CASES / "mcp")
 
     loaders["mcp"] = load_mcp
