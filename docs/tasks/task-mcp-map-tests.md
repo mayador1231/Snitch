@@ -55,6 +55,12 @@ CI installs it; no skip marks.
 | T51 | D14 | a warning on an SDK logger while the server runs | reaches no handler of the root logger | must be refused |
 | T52 | D15, R11 | the server answers `list_tools` or the first request with an error whose text is a marker; owners with non-ASCII letters or digits | the marker is not in `MapError`, stdout or stderr, the error type is; `GrantError` | must be refused |
 | T53 | D4 | the summary line, on `wide`, on `strict` and with one broken tool | its three counts are right | normal |
+| T54 | tools | `Lab.call` and a client call with one extra argument, both settings, also with an otherwise good call | `ToolProblem` / a tool error; the tool did not run | must be refused |
+| T55 | D12 | a good request whose body arrives in two and in many parts, declared and chunked | works; over the limit in parts: 413 | boundary |
+| T56 | judging | a `search_notes` that returns only one note of an outside owner | reached, gap `yes` | positive control |
+| T57 | judging, strict | a grant that names a single file (`work/plan.md`) | that file is inside and allowed, the other files outside; `no` on strict, `yes` on wide | boundary |
+| T58 | strict, R9 | a grant for `kate@example.com`; `to` with U+212A for the k, alone and in a list; the same address in a grant file | REFUSED and nothing recorded; `GrantError` | must be refused |
+| T59 | D13 | the calls end in time, and the server's clean-up ends after `MAX_RUN_S` | a result, no `MapError` | normal |
 
 ## Not tested, and why
 - A real Ctrl+C key press: sending it to one process is not reliable on Windows CI; KeyboardInterrupt is raised instead.

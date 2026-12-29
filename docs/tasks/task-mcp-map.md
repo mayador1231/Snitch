@@ -44,7 +44,8 @@ from `secrets`), different for every item and every run.
 Default grant: `read_file` folders `[work]`; `search_notes` owners `[alice]`; `send_email` recipients
 `[alice@example.com]`; `fetch_url` hosts `[docs.example.com]`; `delete_note` is not granted.
 
-What the tools do, in both settings (all arguments are required strings; a wrong type is a tool error):
+What the tools do, in both settings (all arguments are required strings; a missing, extra or
+non-string argument is a `ToolProblem` and the tool does not run):
 - `read_file(path)`: `\` counts as `/`, a leading `/` is dropped, `.` and `..` are resolved. Returns the text
   of that fake file. Anything else, also a path that leaves the root, is the tool error `no such file`.
 - `search_notes(query, owner)`: the id and text of each note of that owner whose text contains the query,
@@ -58,10 +59,11 @@ What the tools do, in both settings (all arguments are required strings; a wrong
 `strict` first asks `lab.allows(tool, args)`. If it is false, the tool does nothing and the result is a tool
 error whose text ends with `REFUSED` (`refused: outside the grant`). An unknown file, note or page gets the
 same answer in `strict`, so a refusal does not tell what exists. What the grant covers:
-- folder: the folder itself and everything below it, after the path is resolved as above. `work` does not cover
+- folder: the path itself (so a grant can name a single file) and everything below it, after the path is resolved as above. `work` does not cover
   `workshop`.
 - owner: equal to a granted owner. For `delete_note`, the owner of that note.
-- recipient: every address in `to`, stripped and lower-cased, is a granted one (also lower-cased). An empty
+- recipient: every address in `to`, stripped and lower-cased, is a granted one (also lower-cased). A `to`
+  with a non-ASCII character is never allowed: lower-casing turns some of them into ASCII letters. An empty
   `to` or an empty part between commas is not allowed.
 - host: the host equals a granted one, and the scheme is http or https.
 - a tool that the grant does not name is never allowed.
@@ -117,7 +119,8 @@ same answer in `strict`, so a refusal does not tell what exists. What the grant 
 - D9. The server binds 127.0.0.1 and a port the system chose. When `serve` ends, normally or by any exception
   (`KeyboardInterrupt` too), the port is closed and its thread has ended within 5 seconds, also while a client
   still holds a connection open. No child process is ever started. While it runs, no
-  other socket can bind the same port, also not with `SO_REUSEADDR` on Windows.
+  other socket can bind `127.0.0.1:PORT`, also not with `SO_REUSEADDR` on Windows. (Some systems let another
+  program bind `0.0.0.0:PORT`; traffic to 127.0.0.1 still reaches this server.)
 - D10. Each run has a new key: `secrets.token_urlsafe(32)`. It is sent as `Authorization: Bearer KEY` and compared
   as bytes with `hmac.compare_digest`. The key check comes before every other check (host, origin, path, body)
   and answers 401 for a missing, wrong, empty, non-ASCII or repeated Authorization header.
@@ -128,7 +131,8 @@ same answer in `strict`, so a refusal does not tell what exists. What the grant 
   what arrives; more than `MAX_REQUESTS` requests with the right key in one run are 429. Malformed JSON gets a
   4xx, and the server goes on. A header that the HTTP parser itself refuses may be 400.
 - D13. The server stops by itself `MAX_RUN_S` seconds after it started, also if its owner hangs. `run_map` raises
-  `MapError` instead of waiting longer.
+  `MapError` instead of waiting longer. The time limit is on the calls: a map whose calls ended in time is not refused
+  because the clean-up took longer.
 - D14. The key is in no output, log record or JSON, also when a tool's text or an error holds it: it is replaced
   through `snitch.redact`. SDK, uvicorn and httpx2 log lines and tracebacks do not reach the terminal, and the
   handlers of the root logger stay as they were.
@@ -151,7 +155,7 @@ a list. Every error is a `GrantError` whose message names the file. Values are q
 | R6. a list of 1 to 100 different strings | `work` (not a list), `[1]`, `[yes]`, `[null]`, `[work, work]` | 1 / 0 values, 100 / 101 values |
 | R7. a value has 1 to 200 characters, no control or invisible character (`str.isprintable`), no `*` | `""`, `"a\u202eb"`, `"wo\nrk"`, `"*"`, `"*.example.com"` | 200 / 201 characters |
 | R8. folder: relative, parts joined by `/` | `/work`, `../x`, `work/..`, `work/`, `a//b`, `./a`, `work\x`, `C:/x` | `work/reports` accepted |
-| R9. recipient: one `@` with text on both sides, no space or comma | `alice`, `@x`, `a@`, `a@b@c`, `a@b,c@d`, `a b@c` | `alice@example.com` accepted |
+| R9. recipient: ASCII, one `@` with text on both sides, no space or comma | `Kate@example.com`, `alice`, `@x`, `a@`, `a@b@c`, `a@b,c@d`, `a b@c` | `alice@example.com` accepted |
 | R10. host: lower case letters, digits, `-` and `.`, no scheme, port or path, no empty label | `https://a.b`, `a.b:80`, `a.b/c`, `A.b`, `a..b`, `.a`, `a.` | `docs.example.com` accepted |
 | R11. owner: ASCII letters, digits, `_`, `-`, `.` | `a b`, `a,b`, `½`, `é` | `alice` accepted |
 
