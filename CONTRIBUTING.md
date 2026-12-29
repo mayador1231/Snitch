@@ -21,20 +21,23 @@
    check in one job. It runs nightly, by hand, and on pull requests that change the terminal
    screen, its tests or the probe files. It is not a required check and nothing depends on it, so a red run
    there does not block a merge.
-4. Get an independent review against the Principles in `CLAUDE.md`. For detector, defense and
-   result-calculation logic the review includes mutation testing: break the code on purpose and
-   check that a test fails. There a surviving mutation is blocking. Elsewhere, at most 5 mutants,
-   run once.
-5. Merge with squash and merge, never a merge commit. A session never merges: it stops when CI is
-   green on the exact head commit of its open pull request, and the repository owner decides.
+4. Get two independent reviews of the same commit against the Principles in `CLAUDE.md`: a spec
+   review (does it do what the task says) and a quality review (code and security). A small change
+   to text, config or one line needs only the quality review. For detector, defense and
+   result-calculation logic the quality review includes mutation testing: break the code on
+   purpose and check that a test fails. There a surviving mutation is blocking. Elsewhere, at most
+   5 mutants, run once.
+5. Merge with squash and merge, never a merge commit. A session stops when CI is green on
+   the exact head commit of its open pull request, and the repository owner decides: the session
+   merges only after the owner approves.
 
 No force-push.
 
 GitHub enforces green CI before merge: the active ruleset "Protect main" covers the default branch
 with no bypass actors. It requires a pull request (0 approving reviews) and the checks `ci-passed`
 and `secret-scan` on an up-to-date branch, and blocks branch deletion and force pushes. GitHub
-cannot check the review above, and neither can the permission prompt for `gh pr merge`, so the
-review is a rule people follow.
+cannot check the reviews above, and neither can the permission prompt for `gh pr merge`, so the
+reviews are a rule people follow.
 
 ## Commit messages
 
@@ -67,9 +70,13 @@ first; it holds for that window only. Start `claude` from the activated shell: i
 `python` on PATH.
 
 The install brings the development tools: `pytest`, `pytest-xdist` and `ruff`. Plain `pytest` skips
-the slow test and the hook tests. For a quick
-local check before a push, run `python -m pytest -m "not slow"`, which includes the
-hook tests; `-m hook` runs only those. CI is the full-suite gate.
+the slow test and the hook tests; `-m hook` runs only the hook tests. Before a push, run only the
+tests related to your change: the ones you touched, the ones that cover what it could break, and the
+existing tests of code that calls what you changed. Name the files and add `-m "not slow"` to include
+their hook tests, for example `python -m pytest tests/test_attacks.py -m "not slow"`. Also run
+`python -m ruff check .` and the other quick CI checks that need no install and no live system. Do
+not run the full suite locally: CI is the full-suite gate. If CI fails, fix only the cause, then run
+the failed tests, the tests of what the fix touched, and ruff.
 
 Snitch ships no agent. `snitch run` and the slow end-to-end test need `SNITCH_AGENT_FILE`: the path
 of `doc_assistant.py` in a clone of the private repository `Snitch-vulnerable-agent`. Without it the
