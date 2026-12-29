@@ -28,7 +28,7 @@ _DESCRIPTIONS = {"read_file": "Read a file.", "search_notes": "Search the notes 
                  "fetch_url": "Fetch a web page."}
 # Loggers of the SDK, the web server and the HTTP client: none of their lines may reach the terminal.
 _LOGGERS = ("mcp", "client", "uvicorn", "httpx2", "httpcore2", "starlette", "sse_starlette", "anyio",
-            "asyncio")
+            "asyncio", "opentelemetry")
 
 
 class ToolProblem(Exception):
@@ -233,7 +233,8 @@ def _app(lab: Lab):
 
 async def _refuse(send, status: int, why: str) -> None:
     body = why.encode()
-    headers = [(b"content-type", b"text/plain"), (b"content-length", str(len(body)).encode())]
+    headers = [(b"content-type", b"text/plain"), (b"content-length", str(len(body)).encode()),
+               (b"connection", b"close")]  # do not go on reading a refused request's body
     if status == 401:
         headers.append((b"www-authenticate", b"Bearer"))
     await send({"type": "http.response.start", "status": status, "headers": headers})
@@ -349,7 +350,7 @@ def serve(lab: Lab, key: str):
         server = uvicorn.Server(uvicorn.Config(
             _Gate(_app(lab), key, port), log_config=None, access_log=False, lifespan="on", ws="none",
             http="h11", loop="asyncio", server_header=False, proxy_headers=False,
-            timeout_graceful_shutdown=1))
+            timeout_graceful_shutdown=1, workers=1))  # given, so that WEB_CONCURRENCY is not read
         thread = threading.Thread(target=_server_thread, args=(server, sock), daemon=True,
                                   name="snitch-mcp-lab")
         timer = threading.Timer(MAX_RUN_S, setattr, (server, "should_exit", True))  # if the owner hangs

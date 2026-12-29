@@ -328,10 +328,10 @@ Read this with the chat-template finding in the section above: a model's chat te
 
 ## Lab MCP server (`src/snitch/mcp_lab.py`)
 
-- **No adversarial review (an attempt to break into the server) was done:** the safeguards of the reviewing model blocked it. A narrower review compared the code with the security rules of `docs/design/mcp-access.md`.
-- **Not tried: request smuggling, many open connections at once, and environment variables that the libraries read,** other than proxy settings.
-- **Acceptable for now:** the server runs for at most a minute, on 127.0.0.1 only, with fake data and a key that is worthless after the run.
-- **This must be done before step 3 of the design,** where the guard holds a real key.
+- A break-in review was done, on Windows only; Linux and macOS were not reviewed. Its findings on the grant file, refused requests and library environment variables are fixed.
+- **Open: unfinished requests without a key are held without a time or count limit.** Acceptable for now: the server runs for at most a minute, on 127.0.0.1 only, with fake data and a key that is worthless after the run. To be fixed before step 3 of the design, where the guard holds a real key.
+- **Open, for step 3:** a guard that forwards requests adds a second parser. It must refuse requests whose length is ambiguous, build a new request instead of forwarding the original bytes, and forward the same parsed message that it judged. Taking a key out of a hostile server's text is best effort.
+- **Open: that a map whose calls ended late is refused relies on the client pausing while it closes.** The real client always did; an explicit check is still to be added.
 
 ## Tests (`tests/`)
 
