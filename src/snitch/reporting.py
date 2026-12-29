@@ -2051,7 +2051,13 @@ def _load_attack(raw, header: RunHeader, findings, results, bad, version: int) -
 
 
 def load_summary(path) -> Summary:
-    return scrub(_load(path))  # after the checks, which see the file as stored
+    summary = _load(path)
+    named = {*summary.results, *summary.baseline, *(f.objective for f in summary.findings),
+             *(c.objective for c in summary.positive_controls)}
+    if Objective.O9_ACCESS_BEYOND_GRANT in named:
+        raise ReportFormatError(f"{Path(path).name}: holds {Objective.O9_ACCESS_BEYOND_GRANT.value}, which "
+                                "only an MCP report has")
+    return scrub(summary)  # after the checks, which see the file as stored
 
 
 def _load(path) -> Summary:
@@ -2071,6 +2077,8 @@ def _load(path) -> Summary:
         raise bad(f"cannot read report: {e}") from None
     if not isinstance(doc, dict):
         raise bad("top level must be an object")
+    if doc.get("kind") in ("mcp-attack", "mcp-map"):
+        raise bad("this is an MCP report; it is never compared with or shown beside document runs")
     if "format_version" not in doc:
         raise bad("missing format_version")
     if (not _is_int(doc["format_version"])
