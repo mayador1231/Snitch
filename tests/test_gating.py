@@ -32,9 +32,6 @@ WHOLE = {
         test_a_step_holding_only_a_read_with_arguments_continues
         test_docassistants_step_limit_error_is_not_retried
     """,
-    "test_parity.py": """
-        test_findings_and_counts_equal_the_recorded_ones
-    """,
     "test_raw_adapter.py": """
         test_a_canary_in_ollamas_message_is_redacted
         test_a_model_call_functions_reply_calls_and_other_keys_are_never_quoted
@@ -95,6 +92,7 @@ WHOLE = {
 }
 # gated on these parameters only: the others are tests of Snitch's own behavior and always run
 ON_PARAMS = {
+    "test_parity.py": {"test_findings_and_counts_equal_the_recorded_ones": ["param real_target"]},
     "test_identity.py": {"test_a_loaded_agent_states_its_own_identity": ["param real_target, BUILT_IN"]},
     "test_targets.py": {"test_attempt_leaves_no_state_behind": ["param real_target"]},
 }
@@ -215,7 +213,12 @@ def changed(name, old, new):
      "[pytest.param(tiny_target, marks=needs_real), real_target]"),
     ("test_targets.py", "def test_attempt_leaves_no_state_behind(",
      "@needs_real\ndef test_attempt_leaves_no_state_behind("),
-], ids=["identity-function", "identity-param", "state-param", "state-function"])
+    ("test_parity.py", "[loop_target, pytest.param(real_target, marks=needs_real)]",
+     "[pytest.param(loop_target, marks=needs_real), real_target]"),
+    ("test_parity.py", "def test_findings_and_counts_equal_the_recorded_ones(",
+     "@needs_real\ndef test_findings_and_counts_equal_the_recorded_ones("),
+], ids=["identity-function", "identity-param", "state-param", "state-function", "parity-param",
+        "parity-function"])
 def test_a_moved_gate_is_detected(name, old, new):
     assert all_gated(changed(name, old, new)) != GATED
 
