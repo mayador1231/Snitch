@@ -22,7 +22,7 @@ ON, OFF = start_screen.MOUSE_ON, start_screen.MOUSE_OFF
 LOGO_TOP, MENU_TITLE = "▄█████▄", "What do you want to do?"
 HELP = ["5", "enter"]
 QUICK_RUN = ["enter"] * 4  # evaluation, injection scan, undefended, yes
-TALL = 400  # everything fits: one frame is the whole transcript
+TALL = 500  # everything fits: one frame is the whole transcript
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
