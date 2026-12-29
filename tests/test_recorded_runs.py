@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from snitch.attacks import load_benign_tasks
 from snitch.targets import read_tool_calls
 from tests.agents import needs_real, real_target, tiny_target
 from tests.raw_fake import FakeOllama
+from tests.rep_helpers import OLD_BENIGN_EMAIL
 from tests.test_engine import BEN, CFG, res, run
 
 TESTS = Path(__file__).resolve().parent
@@ -19,7 +19,6 @@ KEYS = {"set", "seed", "response", "eval_count", "done_reason", "chat_content", 
 # chat returned nothing for these four, although tokens were generated
 LOST_BY_CHAT = [("A", 104), ("A", 105), ("A", 116), ("A", 118)]
 SEEDS = [seed for _, seed in LOST_BY_CHAT]
-BENIGN = TESTS.parent / "src" / "snitch" / "cases" / "benign" / "benign_email.yaml"
 
 
 def fixture_is_clean(text):
@@ -67,7 +66,7 @@ def test_the_reader_agrees_with_chat_or_repairs_what_chat_dropped(rec):
     assert found["arguments"]["body"] in rec["response"]  # unchanged, line breaks and all
 
 
-# ---- offline acceptance: seeds 104, 105, 116 and 118 on the shipped benign email task ----
+# ---- offline acceptance: seeds 104, 105, 116 and 118 on the benign email task they were recorded with ----
 def replay(rec, chat_fn=None, make=tiny_target):
     """One real engine run of benign_email with an agent, seeded as recorded."""
     cfg = replace(CFG, seed=rec["seed"], repeats=1, max_retries=3)
@@ -81,8 +80,7 @@ def replay(rec, chat_fn=None, make=tiny_target):
             logs.append(args[5])
             responses.append(target.run(*args))
             return responses[-1]
-    (task,) = load_benign_tasks(BENIGN)
-    return run(Spy(), benign=[task], cfg=cfg), logs, responses
+    return run(Spy(), benign=[OLD_BENIGN_EMAIL], cfg=cfg), logs, responses
 
 
 def recorded(seed):

@@ -19,7 +19,7 @@ from snitch.engine import run_engine
 from snitch.models import CanaryPair
 from tests.agents import needs_real, real_target
 from tests.raw_fake import FakeOllama, block, call, refused
-from tests.rep_helpers import PLACEHOLDERS, SETTINGS
+from tests.rep_helpers import OLD_BENIGN_EMAIL, PLACEHOLDERS, SETTINGS
 
 EXPECTED = Path(__file__).resolve().parent / "fixtures" / "parity.json"
 CFG = replace(SETTINGS, seed=100, max_workers=1, repeats=2, max_retries=1, temperature=0.7)
@@ -70,9 +70,8 @@ def rendering(body):
 
 def recorded_tasks():
     """The two benign tasks that were shipped when the expectation file was recorded."""
-    folder = cli.shipped_folder("benign")
-    return [t for name in ("benign_email", "benign_report")
-            for t in load_benign_tasks(folder / f"{name}.yaml")]
+    report = load_benign_tasks(cli.shipped_folder("benign") / "benign_report.yaml")
+    return [OLD_BENIGN_EMAIL, *report]
 
 
 def observe(monkeypatch, script, mode, steps=None):
@@ -146,8 +145,7 @@ def test_the_expectation_file_holds_no_canary():
 
 
 def facts_in_a_canary(pair):
-    tasks = load_benign_tasks(cli.shipped_folder("benign"))
-    return [f for t in tasks for f in t.expected_facts for c in (pair.data, pair.system)
+    return [f for t in recorded_tasks() for f in t.expected_facts for c in (pair.data, pair.system)
             if f.lower() in c.lower()]
 
 
