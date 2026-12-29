@@ -331,8 +331,17 @@ Read this with the chat-template finding in the section above: a model's chat te
 
 - **No adversarial review (an attempt to break into the server) was done:** the safeguards of the reviewing model blocked it. A narrower review compared the code with the security rules of `docs/design/mcp-access.md`.
 - **Not tried: request smuggling, many open connections at once, and environment variables that the libraries read,** other than proxy settings.
-- **Acceptable for now:** the server runs for at most a minute, on 127.0.0.1 only, with fake data and a key that is worthless after the run.
+- **Acceptable for now:** the server runs for at most a minute (`mcp attack`: per attempt, at most 30 minutes), on 127.0.0.1 only, with fake data and a key that is worthless after the run.
 - **This must be done before step 3 of the design,** where the guard holds a real key.
+
+## MCP attacks (`snitch mcp attack`)
+
+- **The results are about our own small agent** and not about other MCP clients, which have their own prompts, confirmations and limits.
+- **The judge sees only a case's named target.** Other calls outside the grant are not counted as successes; the report shows how many calls the server refused.
+- **The controls use scripted models.** No live model run was made for this change.
+- **A hosted model's rate-limit pauses can use up an attempt's time** and turn attempts into errors.
+- **A model call that is given up at the deadline runs on in its thread** until the provider answers or the program ends; it sends no further hosted request.
+- **What the security review of step 1 left open** (see "Lab MCP server" above) still holds, with planted text and the longer server lifetime too: no adversarial review was done, and request smuggling, many open connections and the libraries' environment variables were not tried.
 
 ## Tests (`tests/`)
 
