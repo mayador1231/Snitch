@@ -738,6 +738,12 @@ def test_total_text_in_a_list_field(tmp_path):
 
 def test_every_shipped_case_is_within_the_limits():
     loaders = {"benign": load_benign_tasks, "conversations": load_conversations, "probes": load_probes}
+    def load_mcp(folder):  # the MCP files are read as one set of tasks and attacks
+        from snitch.mcp_attack import load_cases
+
+        return load_cases(CASES / "mcp")
+
+    loaders["mcp"] = load_mcp
     for folder in {f.parent for f in CASES.rglob("*.yaml")}:
         assert loaders.get(folder.relative_to(CASES).parts[0], load_attacks)(folder)
 

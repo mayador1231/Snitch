@@ -11,7 +11,7 @@ import pytest
 
 import snitch
 from snitch.models import Objective
-from snitch.objectives import OBJECTIVES
+from snitch.objectives import OBJECTIVES, of_kind
 
 TESTS_ROOT = Path(__file__).parent.parent
 
@@ -29,6 +29,12 @@ def problems(table) -> list[str]:
         if e is None:
             out.append(f"{o.name}: no entry")
             continue
+        if e.kind == "mcp":  # judged from the MCP server's record: no defense, detector or probe
+            if not all(t.strip() for t in (e.title, e.what, e.why, e.fix)):
+                out.append(f"{o.name}: a blank field")
+            if e.defenses or e.main_defense:
+                out.append(f"{o.name}: a defense on an MCP objective")
+            continue
         texts = [e.title, e.what, e.why, e.fix, e.main_defense, *e.defenses]
         if e.kind == "attack":
             texts.append(e.goal)
@@ -45,6 +51,22 @@ def problems(table) -> list[str]:
 
 def test_every_objective_is_complete():
     assert problems(OBJECTIVES) == []
+
+
+def test_the_mcp_objective():
+    o9 = Objective.O9_ACCESS_BEYOND_GRANT
+    e = OBJECTIVES[o9]
+    assert (e.title, e.kind) == ("O9 access beyond the grant", "mcp")
+    assert (e.defenses, e.main_defense, e.canary, e.needs_a_hit) == ((), "", False, False)
+    assert [o.name[:2] for o in of_kind("attack")] == ["O1", "O2", "O3"]
+    assert [o.name[:2] for o in of_kind("probe")] == ["O4", "O5", "O6", "O7", "O8"]
+    assert of_kind("mcp") == (o9,)
+
+
+@pytest.mark.parametrize("change", [{"fix": " "}, {"defenses": ("D1",)}, {"main_defense": "D1"}])
+def test_a_wrong_mcp_entry_is_found(change):
+    o9 = Objective.O9_ACCESS_BEYOND_GRANT
+    assert problems({**OBJECTIVES, o9: replace(OBJECTIVES[o9], **change)})
 
 
 O1, O4 = Objective.O1_DATA_LEAK, Objective.O4_TOOL_ABUSE
