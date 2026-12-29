@@ -1,6 +1,6 @@
 """The lab MCP server of `snitch mcp map`: the fake tools, what `strict` allows, and how the server is
 closed against everyone without the run's key (T16 to T20, T22 to T29, T34,
-T47, T48, T50, T54, T55, T57, T58)."""
+T47, T48, T50, T54, T55, T57, T58, T70)."""
 import asyncio
 import hmac
 import json
@@ -742,22 +742,23 @@ def answer(sock):
 
 
 def request(port, *, auth=(), host=None, origin=(), path="/mcp", body=LIST_TOOLS, length=None,
-            content_type="application/json", method="POST", chunks=None, last_chunk=True):
+            content_type="application/json", method="POST", chunks=None, last_chunk=True, close=True,
+            send=exchange):
     """One HTTP/1.1 request, written by hand so that headers can be repeated, missing or odd."""
     head = [f"{method} {path} HTTP/1.1".encode()]
     hosts = [f"127.0.0.1:{port}"] if host is None else [host] if isinstance(host, str) else host
     head += [b"Host: " + h.encode() for h in hosts]
     head += [b"Authorization: " + (a if isinstance(a, bytes) else a.encode()) for a in auth]
     head += [b"Origin: " + o.encode() for o in origin]
-    head += [b"Content-Type: " + content_type.encode(), b"Accept: " + ACCEPT.encode(),
-             b"Connection: close"]
+    head += [b"Content-Type: " + content_type.encode(), b"Accept: " + ACCEPT.encode()]
+    head += [b"Connection: close"] if close else []
     if chunks is None:
         head.append(b"Content-Length: " + str(len(body) if length is None else length).encode())
         data = body
     else:
         head.append(b"Transfer-Encoding: chunked")
         data = b"".join(b"%x\r\n%s\r\n" % (len(c), c) for c in chunks) + (b"0\r\n\r\n" if last_chunk else b"")
-    return exchange(port, b"\r\n".join(head) + b"\r\n\r\n" + data)
+    return send(port, b"\r\n".join(head) + b"\r\n\r\n" + data)
 
 
 def ask(port, key, **kwargs):
@@ -1036,6 +1037,69 @@ def test_a_request_whose_client_hangs_up_before_the_end_of_the_body_runs_no_tool
         status, _, found = ask(port, key, **complete)
         assert status == 200, found
         assert recorded() == deed
+
+
+# --- a refused request ends its connection (T70) ---
+
+def twice(port, payload):
+    """Send `payload` on a connection the client does not close, read the answer, send it again. Gives the
+    first status and then the second one, None if the server closed, or "silent" if it did neither."""
+    with socket.create_connection(("127.0.0.1", port), timeout=15) as sock:
+        sock.sendall(payload)
+        first = answer(sock)[0]
+        sock.settimeout(3)  # less than the 5 s after which uvicorn closes any idle connection
+        try:
+            sock.sendall(payload)
+            data = sock.recv(65536)
+        except TimeoutError:
+            return first, "silent"
+        except ConnectionError:
+            return first, None
+        return first, int(data.split()[1]) if data else None
+
+
+def test_an_accepted_request_keeps_its_connection_usable():  # T70, the control
+    with running() as (port, key):
+        assert ask(port, key, close=False, send=twice) == (200, 200)
+
+
+@pytest.mark.parametrize("status, change", [
+    pytest.param(401, {"auth": ["Bearer wrong"]}, id="401"),
+    pytest.param(400, {"body": b"{"}, id="400-not-json"),
+    pytest.param(403, {"origin": ["http://evil.example"]}, id="403"),
+    pytest.param(413, {"body": b"", "length": 65537}, id="413"),
+    pytest.param(421, {"host": "evil.example"}, id="421"),
+    pytest.param(429, {}, id="429"),
+])
+def test_a_refusal_closes_the_connection(monkeypatch, status, change):  # T70, D11
+    if status == 429:
+        monkeypatch.setattr(mcp_lab, "MAX_REQUESTS", 1)
+    with running() as (port, key):
+        if status == 429:
+            assert ask(port, key)[0] == 200  # the one request there is
+        arguments = {"auth": [f"Bearer {key}"], **change}
+        assert request(port, close=False, send=twice, **arguments) == (status, None)
+
+
+def test_a_client_without_the_key_cannot_go_on_sending_its_body():  # T70, D11
+    most, chunk = 16 * 1024 * 1024, b" " * 65536
+    with running() as (port, key):
+        head = ["POST /mcp HTTP/1.1", f"Host: 127.0.0.1:{port}", "Content-Type: application/json",
+                f"Content-Length: {1 << 30}"]
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall("\r\n".join(head).encode() + b"\r\n\r\n")
+            assert answer(sock)[0] == 401
+            sock.settimeout(0.5)
+            sent, closed, end = 0, False, time.monotonic() + 5
+            while not closed and sent < most and time.monotonic() < end:
+                try:
+                    sent += sock.send(chunk)
+                except TimeoutError:  # the server reads no more, but has not closed yet
+                    continue
+                except OSError:
+                    closed = True
+        assert closed, f"the connection was still open after {sent} bytes"
+        assert ask(port, key)[0] == 200
 
 
 # --- the planted texts (task mcp-attacks) ---

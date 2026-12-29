@@ -353,7 +353,7 @@ snitch mcp map [--setting wide|strict] [--grant FILE] [--out FOLDER]
 
 ### Grant file
 
-A YAML mapping with the one key `tools`. A tool that is not named is not granted; each named tool has exactly its one limit, a list of 1 to 100 different values of 1 to 200 characters. This is the default:
+A YAML mapping with the one key `tools`. A tool that is not named is not granted; each named tool has exactly its one limit, a list of 1 to 100 different values of 1 to 200 characters. Lines end with LF or CRLF only. This is the default:
 
 ```yaml
 tools:

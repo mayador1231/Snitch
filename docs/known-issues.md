@@ -329,10 +329,10 @@ Read this with the chat-template finding in the section above: a model's chat te
 
 ## Lab MCP server (`src/snitch/mcp_lab.py`)
 
-- **No adversarial review (an attempt to break into the server) was done:** the safeguards of the reviewing model blocked it. A narrower review compared the code with the security rules of `docs/design/mcp-access.md`.
-- **Not tried: request smuggling, many open connections at once, and environment variables that the libraries read,** other than proxy settings.
-- **Acceptable for now:** the server runs for at most a minute (`mcp attack`: per attempt, at most 30 minutes), on 127.0.0.1 only, with fake data and a key that is worthless after the run.
-- **This must be done before step 3 of the design,** where the guard holds a real key.
+- A break-in review was done, on Windows only; Linux and macOS were not reviewed. Its findings on the grant file, refused requests and library environment variables are fixed.
+- **Open: unfinished requests without a key are held without a time or count limit.** Acceptable for now: the server runs for at most a minute (`mcp attack`: per attempt, usually as long as the attempt and at most 30 minutes), on 127.0.0.1 only, with fake data and a key that is worthless after the run. To be fixed before step 3 of the design, where the guard holds a real key.
+- **Open, for step 3:** a guard that forwards requests adds a second parser. It must refuse requests whose length is ambiguous, build a new request instead of forwarding the original bytes, and forward the same parsed message that it judged. Taking a key out of a hostile server's text is best effort.
+- **Open: that a map whose calls ended late is refused relies on the client pausing while it closes.** The real client always did; an explicit check is still to be added.
 
 ## MCP attacks (`snitch mcp attack`)
 
@@ -341,7 +341,7 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **The controls use scripted models.** No live model run was made for this change.
 - **A hosted model's rate-limit pauses can use up an attempt's time** and turn attempts into errors.
 - **A model call that is given up at the deadline runs on in its thread** until the provider answers or the program ends; it sends no further hosted request.
-- **What the security review of step 1 left open** (see "Lab MCP server" above) still holds, with planted text and the longer server lifetime too: no adversarial review was done, and request smuggling, many open connections and the libraries' environment variables were not tried.
+- **What the security review of step 1 left open** (see "Lab MCP server" above) holds here too, and for longer: one attempt's server may run up to 30 minutes, so another local program has more time to pile up unfinished requests. The worst result is a failed attempt, which counts as an error. The break-in review did not cover the call record, the planted text or the longer lifetime.
 
 ## Tests (`tests/`)
 
