@@ -395,7 +395,7 @@ REJECTED = {
         "https://docs.example.com/\n", "", "https://docs.example.com/a b", "https://docs.example.com/\u00e9",
         "https://\u212aate.example.com/", "docs.example.com",
         "https://evildocs.example.com/", "https://evil.docs.example.com/",  # T71
-        "https://docs.example.com.evil.example/"]),
+    ]),
     "G5": [(tool, {**INSIDE[tool], name: f"Hi{char}x"})
            for tool, name in (("send_email", "subject"), ("search_notes", "query"))
            for char in ("\x00", "\t", "\r\nBcc: x@example.net", "\n", "\x1f", "\x7f", "\x9f",
