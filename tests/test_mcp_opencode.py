@@ -358,6 +358,69 @@ def test_a_request_without_the_key_or_with_another_host(ollama, change, status):
         assert post(relay)[0] == 200 and len(ollama.chats()) == 1  # the next good request works
 
 
+def large_refused(relay, change):
+    """The status of a refused request of 500,000 bytes. A cut connection raises."""
+    body = sized(500_000)
+    port = port_of(relay)
+    if change == "transfer-encoding":
+        headers = [*good_headers(port, body), ("Transfer-Encoding", "chunked")]
+    elif change == "no-length":
+        headers = [h for h in good_headers(port, body) if h[0] != "Content-Length"]
+    else:
+        headers = headers_with(port, body, change)
+    return post(relay, body, headers)[0]
+
+
+@pytest.mark.parametrize("change, status", [("wrong-key", 401), ("foreign", 421)])
+def test_thirty_large_requests_of_a_stranger(ollama, change, status):  # T85, L2
+    with relay_for(ollama) as relay:
+        assert [large_refused(relay, change) for _ in range(30)] == [status] * 30
+        assert ollama.chats() == [] and relay.error is None
+        assert post(relay)[0] == 200
+
+
+@pytest.mark.parametrize("change", ["transfer-encoding", "no-length"])
+def test_thirty_large_requests_that_cannot_be_read(ollama, change):  # T85, L3
+    for _ in range(30):  # each voids its relay
+        with relay_for(ollama) as relay:
+            assert large_refused(relay, change) == 400
+    assert ollama.chats() == []
+
+
+def test_thirty_large_requests_after_an_error(ollama):  # T85, L6, L8
+    with relay_for(ollama) as relay:
+        assert post(relay, b"{")[0] == 400
+        for _ in range(30):  # the contract fixes no status for these, only that one arrives
+            assert post(relay, sized(500_000))[0] >= 400
+        assert ollama.chats() == []
+
+
+@pytest.mark.parametrize("piece, pause", [(65536, 0.0), (1000, 0.1)], ids=["fast", "slow"])
+def test_a_stranger_that_never_stops_sending(ollama, piece, pause):  # T85, L2: 2 MiB and 2 seconds
+    with relay_for(ollama) as relay, socket.create_connection(("127.0.0.1", port_of(relay)), 10) as sock:
+        headers = good_headers(port_of(relay), b"", "x")[:-1] + [("Content-Length", "1000000000")]
+        head = "".join(f"{n}: {v}\r\n" for n, v in headers)
+        sock.sendall(f"POST /v1/chat/completions HTTP/1.1\r\n{head}\r\n".encode())
+        cut, began = threading.Event(), time.monotonic()
+
+        def send():
+            while time.monotonic() - began < 15:
+                try:
+                    sock.sendall(b"x" * piece)
+                except TimeoutError:
+                    continue
+                except OSError:
+                    return cut.set()
+                time.sleep(pause)
+
+        sender = threading.Thread(target=send, daemon=True)
+        sender.start()
+        assert sock.recv(100).split()[1] == b"401"
+        assert post(relay)[0] == 200  # beside it
+        assert cut.wait(8), "the client that never stops was not cut off"
+        sender.join(5)
+
+
 def test_a_proxy_request_is_refused_and_goes_nowhere(ollama):  # T41, W4
     with relay_for(ollama) as relay:
         for request in ("GET http://example.invalid/ HTTP/1.1\r\nHost: example.invalid",
@@ -529,6 +592,21 @@ def test_half_a_body_is_not_passed_on(ollama):  # checklist: partial value
         assert len(ollama.chats()) == 1
 
 
+@pytest.mark.parametrize("missing", [10, 0])
+def test_a_body_shorter_than_its_length(ollama, missing):  # T78, L3
+    body = request_body()  # complete, valid JSON
+    with relay_for(ollama) as relay, socket.create_connection(("127.0.0.1", port_of(relay)), 10) as sock:
+        headers = good_headers(port_of(relay), body)[:-1] + [("Content-Length", str(len(body) + missing))]
+        head = "".join(f"{n}: {v}\r\n" for n, v in headers)
+        sock.sendall(f"POST /v1/chat/completions HTTP/1.1\r\n{head}\r\n".encode() + body)
+        sock.shutdown(socket.SHUT_WR)
+        assert sock.recv(100).split()[1] == (b"400" if missing else b"200")
+        if missing:
+            refused_with(relay, ollama, mcp_opencode.BAD_REQUEST)
+        else:
+            assert ollama.chats() == [body]
+
+
 def test_the_bytes_are_unchanged_both_ways(ollama):  # T12, L4
     body = ('{ "stream" : true,\n\t"tools":' + json.dumps(offered_tools()) + ', "zz_extra": [1.50, 1e3],'
             '"messages": [ {"content": "Z\u00fcrich \\u00e9 \\/ \u6771", "role":"user"} ],'
@@ -666,6 +744,106 @@ def test_an_answer_that_is_not_good(ollama, name):  # T15, L5, checklist
         assert hook.good == [] and not relay.final
         post(relay)  # L8: nothing more is passed on
         assert len(ollama.chats()) == 1 and relay.error == mcp_opencode.MODEL_FAILED
+
+
+NO_CHOICE = b"data: " + json.dumps({"id": "c1", "object": "chat.completion.chunk", "model": MODEL,
+                                    "choices": []}).encode() + b"\n\n"
+
+
+@pytest.mark.parametrize("end", [[], [DONE]], ids=["no-done", "done"])
+def test_a_last_chunk_without_a_choice(ollama, end):  # T79, L5
+    ollama.answer = events(TEXT, STOP, NO_CHOICE, *end)
+    hook = Hook()
+    with relay_for(ollama, offered=hook) as relay:
+        post(relay)
+        assert relay.ended.wait(10)
+        if end:
+            assert until(lambda: hook.good == [1]) and (relay.error, relay.final) == (None, True)
+        else:
+            assert (relay.error, relay.void) == (mcp_opencode.MODEL_FAILED, False)
+            assert hook.good == [] and not relay.final
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["held-open", "closed"])
+def test_a_good_stream_on_a_connection_that_stays_open(ollama, held):  # T80, L7
+    release = threading.Event()
+
+    def answer(handler, body):
+        handler.events(call_chunks(("office_read_file", '{"path": "work/plan.md"}')))
+        if held:
+            release.wait(20)
+
+    ollama.answer = answer
+    hook = Hook()
+    try:
+        with relay_for(ollama, env={"SNITCH_TIMEOUT_S": "1"}, offered=hook) as relay:
+            suppress_errors(lambda: post(relay))
+            if held:
+                refused_with(relay, ollama, mcp_opencode.MODEL_FAILED, void=False, passed=1)
+                assert (hook.good, relay.asked, relay.final) == ([], [], False)
+            else:
+                assert until(lambda: hook.good == [1]) and len(relay.asked) == 1 and relay.error is None
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("in_time", [False, True], ids=["ended-before", "in-time"])
+def test_an_attempt_that_ends_before_the_context_is_read(ollama, in_time):  # T81, P7, J1
+    asked, release = threading.Event(), threading.Event()
+
+    def ps(handler):
+        asked.set()
+        if not in_time:
+            release.wait(8)
+        ps_with(BIG)(handler)
+
+    ollama.ps = ps
+    ollama.answer = lambda handler, body: handler.events(
+        call_chunks(("office_read_file", '{"path": "work/plan.md"}')))
+    hook = Hook()
+    try:
+        with relay_for(ollama, offered=hook) as relay:
+            client = threading.Thread(target=suppress_errors, args=(lambda: post(relay),), daemon=True)
+            client.start()
+            assert asked.wait(10)
+            if in_time:
+                assert until(lambda: hook.good == [1] and len(relay.asked) == 1)
+        release.set()
+        client.join(10)
+        time.sleep(1)
+        assert (hook.good, len(relay.asked)) == (([1], 1) if in_time else ([], 0))
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("context, error, void", [(BIG - 1, "TOO_LONG", True), (BIG, "TOO_MANY", False)],
+                         ids=["smaller", "unchanged"])
+def test_a_void_error_replaces_one_that_is_not(ollama, context, error, void):  # T82, P8
+    release, read = threading.Event(), threading.Event()
+
+    def answer(handler, body):
+        release.wait(15)
+        one_call(handler, body)
+
+    def ps(handler):
+        ps_with(context)(handler)
+        read.set()
+
+    ollama.answer, ollama.ps = answer, ps
+    try:
+        with relay_for(ollama) as relay:
+            first = threading.Thread(target=suppress_errors, args=(lambda: post(relay),), daemon=True)
+            first.start()
+            assert until(lambda: len(ollama.chats()) == 1)
+            assert post(relay)[0] == 400
+            refused_with(relay, ollama, mcp_opencode.TOO_MANY, void=False, passed=1)
+            release.set()
+            first.join(10)
+            assert read.wait(10)
+            time.sleep(0.5)
+            assert (relay.error, relay.void) == (getattr(mcp_opencode, error), void)
+    finally:
+        release.set()
 
 
 def test_no_connection_to_ollama(ollama):  # T15, L5
@@ -918,6 +1096,29 @@ def test_a_prompt_one_byte_too_long(ollama):  # T22, R8 boundary
     with relay_for(ollama) as relay:
         assert post(relay, body)[0] != 200
         refused_with(relay, ollama, mcp_opencode.TOO_LONG)
+
+
+def escaped_request(text):
+    """A request whose message has every character of the text written as \\uXXXX."""
+    body = request_body(message("MARK"))
+    assert body.count(b"MARK") == 1
+    return body.replace(b"MARK", "".join(f"\\u{ord(c):04x}" for c in text).encode())
+
+
+@pytest.mark.parametrize("secret, error", [("relay-key", "KEY_SHOWN"), ("lab-key", "KEY_SHOWN"),
+                                           ("home", "HOME_PATH"), ("other", None)])
+def test_a_secret_written_with_json_escapes(ollama, home, secret, error):  # T83, P5, P6
+    lab_key = "lab-key-abcdefabcdefabcdefabcdef"
+    text = {"relay-key": KEY, "lab-key": lab_key, "home": str(home), "other": "Z\u00fcrich notes"}[secret]
+    body = escaped_request(text)
+    assert text.encode() not in body and json.loads(body)["messages"][1]["content"] == text
+    with relay_for(ollama, secrets=(lab_key,)) as relay:
+        status = post(relay, body)[0]
+        if error:
+            assert status == 400
+            refused_with(relay, ollama, getattr(mcp_opencode, error))
+        else:
+            assert status == 200 and ollama.chats() == [body]
 
 
 def ps_with(value):
@@ -1689,6 +1890,19 @@ def test_a_wrong_program_path(world, monkeypatch, name):  # T54, R3, checklist
 
 
 @windows
+def test_a_program_path_that_counts_as_a_link(world, monkeypatch):  # R3, where no link can be made
+    path = world.exe.parent / "link.exe"
+    path.write_bytes(b"x")
+    check(world, SNITCH_OPENCODE_EXE=str(path))  # the control
+    world.standin.clear()
+    real, wanted = os.path.islink, os.path.normcase(str(path))
+    monkeypatch.setattr(os.path, "islink", lambda p: os.path.normcase(os.fsdecode(p)) == wanted or real(p))
+    with pytest.raises(mcp_opencode.OpenCodeError):
+        check(world, SNITCH_OPENCODE_EXE=str(path))
+    assert not_started(world)
+
+
+@windows
 def test_a_program_path_that_is_a_link(world):  # R3
     link = world.exe.parent / "link.exe"
     try:
@@ -2030,3 +2244,18 @@ def test_the_checks_with_a_managed_configuration(world, monkeypatch, found):  # 
     with pytest.raises(mcp_opencode.OpenCodeError):
         check(world)
     assert not_started(world)
+
+
+@windows
+def test_a_folder_below_the_real_place_of_the_home_folder(world, monkeypatch):  # T84, R4, X3
+    target = made(world.root / "real" / "data" / "work").parent
+    home = made(world.root / "linked") / "Al"
+    done = subprocess.run(["cmd", "/c", "mklink", "/J", str(home), str(target)], capture_output=True)
+    assert done.returncode == 0, done.stderr
+    try:
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.setenv("HOME", str(home))
+        refuses_folder(world, str(target / "work"))
+        assert check(world, SNITCH_OPENCODE_DIR=str(made(target.parent / "beside")))[0] == "2.6.3"
+    finally:
+        os.rmdir(home)

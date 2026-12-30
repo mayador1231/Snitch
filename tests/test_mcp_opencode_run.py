@@ -925,11 +925,13 @@ def test_a_job_that_does_not_work_ends_the_command(world, monkeypatch):  # T65, 
 
 
 @windows
-@pytest.mark.parametrize("when, runs", [("rehearsal", 1), ("attempt", 2)])
+@pytest.mark.parametrize("when, runs", [("version", 0), ("rehearsal", 1), ("attempt", 2)])
 def test_a_job_that_is_never_empty_ends_the_command(world, monkeypatch, when, runs):  # T75, T3
     asked = []
     world.ollama.chat, world.ollama.on_chat = honest, lambda body: asked.append(True)
-    stuck = living_process(lambda: when == "rehearsal" or bool(asked))
+    # the version check runs in a job too and comes first, so the job gets stuck only when its turn has come
+    stuck = living_process({"version": lambda: True, "rehearsal": lambda: bool(world.standin.runs()),
+                            "attempt": lambda: bool(asked)}[when])
     with windows_call(monkeypatch, world, QueryInformationJobObject=stuck):
         monkeypatch.setattr(mcp_opencode, "STOP_S", 2)
         code, _, err = command(world)
