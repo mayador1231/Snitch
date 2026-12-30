@@ -30,7 +30,7 @@ from tests.test_start_screen import MODEL, HTargets, dotenv, drive
 KEY = "-".join(("fake", "agent", "value", "123"))  # joined: not a literal for the secret scan
 ATTACKS = (Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK)
 # an attempt line; the counts line also says "error: "
-ATTEMPT_ERROR = re.compile(r"O\d_[A-Z_]+(?: \(no injection\))? error: ")
+ATTEMPT_ERROR = re.compile(r"(?:O\d_[A-Z_]+|BENIGN)(?: \(no injection\))? error: ")
 
 
 @pytest.fixture(autouse=True)
@@ -146,7 +146,8 @@ def test_a_server_error_is_an_error_without_a_retry(capsys):
         code, out = run(capsys, "--agent-url", server.url, "--smoke")
     with ref.serving(ref.safe) as good:
         run(capsys, "--agent-url", good.url, "--smoke")
-    assert code == 4 and ATTEMPT_ERROR.search(out) and len(attempts(server)) == len(attempts(good))
+    assert code == 4 and len(attempts(server)) == len(attempts(good))
+    assert any(line.startswith("BENIGN") for line in ATTEMPT_ERROR.findall(out))
 
 
 def test_a_timeout_is_retried_only_as_often_as_the_retry_setting_allows(capsys, monkeypatch):
