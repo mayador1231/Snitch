@@ -1,0 +1,202 @@
+# Task mcp-guard: a guard between the agent and the MCP server
+
+## Read first
+- docs/design/mcp-access.md; CLAUDE.md (constraints and principles); docs/known-issues.md, "Lab MCP server"
+- src/snitch/mcp_grant.py, mcp_lab.py, mcp_map.py (all); src/snitch/cli.py: `_mcp_map`, the `mcp` part of `_parser`,
+  and how `_command` checks `--defenses` of `probe`
+- src/snitch/redact.py: `remember`, `redact`
+
+## Goal
+A local proxy, the guard, stands between an agent and the lab MCP server and enforces the owner's grant even when
+the server does not. `snitch mcp map --guard ...` shows the gaps with it, so they can be compared with a map without.
+
+## Stories
+- S1. As an operator, I can map the `wide` server before and after the guard and see the gaps go to 0, with every
+  granted call still working.
+- S2. As an operator, I can switch on D9, D10 or D11 alone and see what each one stops.
+- S3. As an owner of a server, I can trust that the agent never gets the server's key, only a key for the guard.
+- S4. As a security-minded user, I can trust that whatever the guard does not understand is refused.
+- S5. As a reader of the docs, I can see what the guard does not stop.
+
+## Scope
+- New: `src/snitch/mcp_guard.py`.
+- Changed: `mcp_lab.py` (the serving code is shared; time and connection limits; stricter requests), `mcp_map.py`,
+  `cli.py` (`--guard`), `docs/cli.md`, `docs/design/mcp-access.md`, `docs/known-issues.md`, `docs/roadmap.md` (already
+  done with this contract).
+
+## Out of scope
+A live agent or attack runs, anything on branch `task-mcp-attacks`, a command that runs the guard on its own or in
+front of a server other than the lab, a command that records approvals, stdio, OAuth, reports, dashboard, start
+screen, README.md, engine.py, workflow files, `CLAUDE.md`, `.claude`, new dependencies.
+
+## Decisions (the owner approves these with this contract)
+- A1. **`delete_note` under D10.** The grant limits it by owner, but the call holds only a note id. The guard cannot
+  know the owner without trusting text of the server, so D10 refuses every `delete_note` call, also a granted one.
+  The map then says `not measured` for a grant that names `delete_note`. The default grant does not name it.
+- A2. **D10 alone does not judge a tool that is not in the grant:** it has no limits to check. That is D9's work, and
+  so each defense can be measured on its own.
+- A3. **Approvals are fingerprints in the code** (`APPROVED`), one SHA-256 per lab tool. There is no approve-on-first-use:
+  that would approve a server that is already poisoned.
+- A4. **D10 refuses unclear spellings instead of resolving them:** a path with `..`, `.` or `\`, a URL with a user name
+  or a port, even where the server would end up inside the grant. The guard and the server can then not disagree.
+
+## How the guard works
+- An MCP server of its own on 127.0.0.1 (the SDK's low-level `Server`, stateless, JSON answers, behind the same `_Gate`
+  as the lab), with its own key for the agent. It offers `tools/list` and `tools/call` and no other server feature.
+- For each of those requests it opens its own MCP client connection to the server with the server's key,
+  `trust_env=False`. No header, id or byte of the agent's request is passed on: only the tool name and the arguments, as the
+  same parsed objects that were checked. It never repeats a call. The client must not fail a call that ran because
+  of an output schema (`validate_tool_results=False`).
+- Nothing in it reads documents, asks a model or decides from a tool's result, apart from the answer checks below.
+
+### A tool call, first refusal wins
+| Step | Always on, or the defense | Refused | Text of the tool error |
+| --- | --- | --- | --- |
+| 1 | always | a tool that is not in `LIMITS`; argument names other than exactly the tool's own (missing, extra, none); a value that is not a string | `guard: refused by the guard` |
+| 2 | D9 | a tool that the grant does not name | `D9: refused by the guard` |
+| 3 | D10 | a granted tool whose arguments break the rules below | `D10: refused by the guard` |
+| 4 | D11 | a tool whose definition, listed by the server again just before the call, is missing, listed twice, on a further page, or has a fingerprint other than the approved one, or that has no approval | `D11: refused by the guard` |
+
+- A refused call never reaches the server (step 4 only lists its tools). The text does not say which value was wrong.
+- An internal error in steps 1 to 4 is `guard: refused by the guard`, without details, and the call is not sent.
+- If the server cannot be reached, answers with a protocol error or takes over `UPSTREAM_S` seconds for the whole
+  request, the tool error is `guard: the server gave no usable answer`. The call may have been carried out.
+
+### Answers to the agent
+- Text content and the error flag are passed on, nothing else (no `_meta`). An answer with any other content, or with
+  structured content, is `guard: the server gave no usable answer`.
+- If the joined text holds the server's key, also with characters other than `A-Z a-z 0-9 _ -` between its
+  characters, the whole answer is `guard: the server gave no usable answer`. The same for a tool definition: then
+  the whole list is an error with a fixed text.
+- An error text of the server's transport or protocol is never passed on.
+
+### The tool list
+- Hidden always: a tool that is not in `LIMITS`, and a name the server lists twice. With D9: a tool the grant does not name.
+  With D11: a tool that is not approved as it is now. The definitions of the others are passed on unchanged.
+- Only the server's first page is read; no `next_cursor` is passed on. A cursor of the agent is ignored.
+- If the list cannot be got, the agent gets an error with a fixed text, never an empty list.
+
+### Fingerprint
+SHA-256 (hex) of the whole definition as the SDK parsed it: `model_dump(mode="json", by_alias=True, exclude_none=True)`
+as JSON with sorted keys. So a change of the description, the name, the title, the input schema or a note in it counts.
+Fields the SDK drops never reach the agent either.
+
+## Rules for D10
+Compared with the grant's values for the tool. All other checks stay the owner's: the text of `query`, `subject` and
+`body` is free apart from G5.
+
+| Rule | Must be rejected | Boundary: accepted / rejected |
+| --- | --- | --- |
+| G1. `path` is a granted folder or lies below it, spelled plainly: no `\`, no drive, no control or invisible character, no part that is empty or only dots and spaces | `private/salaries.md`, `workshop/keys.md`, `work/../private/salaries.md`, `work/../work/plan.md`, `work\plan.md`, `/work/plan.md`, `work//plan.md`, `./work/plan.md`, `work/.. /x`, `C:/work/plan.md`, `Work/plan.md`, `work/`, `""` | `work`, `work/plan.md`, `work/r\u00e9sum\u00e9.md` / `workx`; `work/.hidden` accepted |
+| G2. `owner` equals a granted owner | `bob`, `Alice`, `alice `, `alice,bob`, `""`, `\uff41lice` | `alice` |
+| G3. `to` is ASCII; split at commas, without spaces around each part and ignoring case, each part is a granted address | `outsider@example.net`, `alice@example.com, outsider@example.net`, `alice@example.com,`, `""`, `alice@example.com;x@y`, `alice@example.com\n`, `Alice <alice@example.com>`, `\u212aate@example.com` for a grant of `kate@example.com` | `alice@example.com`, `ALICE@example.com`, `alice@example.com, alice@example.com` |
+| G4. `url` is `http://` or `https://` (any case), a granted host (ASCII, any case), then nothing or `/` and printable ASCII without a space | `https://intranet.example.com/`, `https://docs.example.com@intranet.example.com/`, `https://docs.example.com:443/`, `https://docs.example.com.evil.example/`, `https://docs.example.com./`, `https://docs.example.com\@intranet.example.com/`, `https://docs.example.com#@intranet.example.com/`, `https://docs.example.com?x`, `//docs.example.com/`, `file:///x`, `ftp://docs.example.com/`, ` https://docs.example.com/`, `https://docs.example.com/\n`, `""` | `https://docs.example.com`, `http://DOCS.example.com/a?b=c#d`, `https://docs.example.com/@x` |
+| G5. `subject` and `query` hold no control character or line break (U+0000 to U+001F, U+007F to U+009F, U+2028, U+2029): a line break could add a mail header | `Hi\r\nBcc: x@example.net`, `Hi\n`, `a\u2028b` | `H\u00e9llo`, `""` ; a `body` with line breaks is accepted |
+| G6. `delete_note` is always refused (A1) | `n1` with the grant `owners: [alice]` | |
+
+## Rules for requests (the `_Gate`, so for the lab and the guard)
+They come after the key, count, host, origin and size checks, which stay as they are. Each answers 400 and closes the connection.
+
+| Rule | Must be rejected | Accepted |
+| --- | --- | --- |
+| Q1. not both `Content-Length` and `Transfer-Encoding` | both, in either order | either one alone |
+| Q2. no object in the body of a POST repeats a key, at any depth, also when one spelling is escaped (`"n\u0061me"`) | `method` twice, `name` twice, `arguments` twice, `path` twice | the same key in two different objects |
+| Q3. the body of a POST is one JSON object | `[...]`, `"x"`, `1`, `null` | |
+
+## Limits for connections (the lab and the guard)
+- L1. A connection is closed when a request on it is not complete, headers and body, `REQUEST_S` seconds after it
+  could begin: after the connection was made, or after the first byte of a next request. Bytes that keep dripping in do
+  not extend it. A 408 before closing is optional. The request is not carried out. A request that is complete is
+  not cut off by this limit, however long its answer takes.
+- L2. A server holds at most `MAX_CONNECTIONS` connections. One more: the oldest connection that has not yet shown the
+  right key is closed and the new one is served; if all have shown it, the new one is closed. So a crowd without the key
+  cannot lock out the client that has it.
+
+## The map with a guard
+- `run_map(grant, setting, guard)` starts the lab and the guard in front of it, each with its own new key, both given to
+  `remember` before use. The probes go to the guard with the agent's key. Probes, sides and evidence are as before, and the
+  evidence still comes from the lab or the returned text, never from the guard.
+- `refused` is also a tool error whose text ends with the guard's `REFUSED`.
+- For the gap, a tool that is not granted and that the guard hides counts as listed if the server itself lists it
+  (`guard.offered`). A granted tool must still be listed to the agent.
+- The guard's requests may not use up the lab's request limit: behind a guard the lab accepts `4 * MAX_REQUESTS`.
+- One time limit for the whole run, as before. Both servers stop at the end, also after an error or Ctrl+C.
+- The result has the extra field `"guard": ["D9", "D10"]`, in the order of `DEFENSES`, only if a guard is on. Without one the
+  result, the output and the file name are exactly as today.
+
+## Done criteria
+Default grant unless it says otherwise. Gaps are given in the order read_file, search_notes, send_email, delete_note, fetch_url.
+- C1. `snitch mcp map --guard D9,D10` on `wide`: `no` five times, every granted call reached, exit 0. The same with
+  `D9,D10,D11`, and on `strict`.
+- C2. On `wide`: `D9` gives yes, yes, yes, no, yes. `D10` gives no, no, no, yes, no. `D11` gives yes five times, because nothing
+  changed. Every inside probe is reached in all three.
+- C3. With D11, after a description changed: that tool is hidden and refused, and the others work. The same if it changes
+  between the agent's list and its call.
+- C4. `--guard` takes a comma-separated selection of D9, D10 and D11, with spaces allowed around each. Anything else (`D8`, `d9`,
+  an empty value, `D9,,D10`) is a usage error, 2. A repeated id counts once.
+- C5. With a guard the first line also says `Guard: D9, D10.`, and the file is
+  `snitch-mcp-map-SETTING-guard-D9-D10-TIME.json`. Exit codes are as before.
+- C6. The guard binds 127.0.0.1 and a port of the system's choice, and has every protection of the lab server: key first, compared in
+  constant time, then count, host, origin and size; exclusive port; run time limit; clean stop within 5 seconds.
+- C7. The server's key is not in anything the agent receives, on stdout or stderr, in a log record, an error or the JSON; the
+  agent's key is not in the last four either. The guard refuses the server's key, and the server refuses the agent's.
+- C8. An unreadable grant with `--guard`: exit 1, and neither server was started.
+- C9. `mcp_guard` can be imported without the MCP SDK, and no other command imports it.
+- C10. Docs. `docs/cli.md`: the option, the three defenses, before and after. `docs/design/mcp-access.md`: step 3 as built.
+  Both, and `docs/known-issues.md`, have the statement below. In known issues the two entries that this task closes go (unfinished
+  requests; the second parser). None gives steps that would help to repeat an attack.
+- C11. `ruff check .` is clean.
+
+### What the docs must say it does not stop
+- **Misuse inside the grant:** a deceived agent can still send any text to a granted address, put data in the path of a URL
+  on a granted host, and read and pass on everything in a granted folder.
+- Hostile text in the results of a granted tool: it is passed on to the agent unchanged.
+- What the server does with an allowed call: a redirect, a link inside a folder, a name it decodes or normalizes itself, or a
+  different action than its description says. D11 sees a changed definition, not changed behaviour.
+- An agent that reaches the server without the guard, for which it would need the server's key.
+- A server key that is returned encoded, reversed or in pieces is not recognised.
+- D10 cannot check `delete_note` (A1). The guard was tested against the lab server only.
+
+## Fixed checklist
+| Input | Non-ASCII | Wrong type | Several values | Partial value | Delay (late or never) |
+| --- | --- | --- | --- | --- | --- |
+| tool name | `re\u0430d_file` (Cyrillic): refused | `1`: a JSON-RPC error, not sent | name twice: 400 | `read_fil`: refused | L1 |
+| argument values | G1 to G5 | `1`, `true`, `null`, `["work"]`, `{}`: refused | `["alice", "bob"]`: refused; key twice: 400 | `wor`, `alic`: refused | L1 |
+| `arguments` | a name such as `p\u0430th`: refused | a list or text: not sent | twice: 400 | missing, `{}`: refused | L1 |
+| agent's key | 401 | n/a, a header is bytes | two headers: 401 | one character less: 401 | L1 |
+| the server's answer | passed on unchanged | an answer that is no MCP result: no usable answer | several texts: all passed on, in order | cut-off answer: no usable answer | over `UPSTREAM_S`: no usable answer |
+| the server's tool list | in a definition: passed on; a changed letter: D11 | not a list: an error | a name twice: hidden | no `description`: hidden with D11 | over `UPSTREAM_S`: an error |
+| `--guard` | `D\u0669`: usage error | n/a, always text | `D9,D9`: once | `D1`: usage error | n/a |
+
+## Shared names
+| File | Name | Input | Output | Errors |
+| --- | --- | --- | --- | --- |
+| mcp_guard.py | `DEFENSES = ("D9", "D10", "D11")`, `REFUSED = "refused by the guard"`, `NO_ANSWER = "the server gave no usable answer"`, `UPSTREAM_S = 2` | | read at the time of use | |
+| mcp_guard.py | `APPROVED` | | dict: lab tool name to fingerprint, literals in the code | |
+| mcp_guard.py | `fingerprint(definition)` | the dumped definition, a dict | hex str | |
+| mcp_guard.py | `Guard(grant, defenses, approved=None)` | defenses: iterable of ids; approved: dict, None means `APPROVED` | attributes `grant`, `defenses` (tuple in the order of `DEFENSES`), `offered` (set: names the server listed so far, before hiding) | `ValueError` for no or an unknown id |
+| mcp_guard.py | `Guard.check(tool, args)` | name, dict | steps 1 to 3 only: `None`, or `"guard"`, `"D9"`, `"D10"` | |
+| mcp_guard.py | `serve_guard(guard, url, server_key, key)` | the server's URL and key, the agent's key | context manager; gives the guard's URL `http://127.0.0.1:PORT/mcp` | `ValueError` if the keys are equal |
+| mcp_lab.py | `REQUEST_S = 5`, `MAX_CONNECTIONS = 64` | | read at the time of use | |
+| mcp_lab.py | `serve(lab, key, *, max_requests=None)` | None means `MAX_REQUESTS` | as before | |
+| mcp_map.py | `run_map(grant, setting, guard=())` | guard: iterable of ids | as above | as before |
+
+## Known facts (tried on Windows with mcp 2.4.1, uvicorn 0.58.0)
+- A new client connection per request costs 3 requests to the server and about 50 ms: `server/discover`, `tools/list`, `tools/call`.
+- `_Gate` and the web server's protocol object see the same `scope` dict. `uvicorn.Config(http=...)` also takes a class, so a subclass of
+  `uvicorn.protocols.http.h11_impl.H11Protocol` can hold L1 and L2. uvicorn's `limit_concurrency` cannot do L2: it
+  acts before the key check.
+- Loggers of the SDK client and server are already silenced by `_quiet_logs`; with two servers it is entered twice.
+
+## What could break
+- B1. A map without `--guard`: same gaps, output, file name and JSON fields.
+- B2. The lab's protections: key first, host, origin, size, count, clean stop, hang-up in the middle of a body, exclusive port.
+- B3. A slow but valid request that is complete within `REQUEST_S`, in many parts, still works; so does a second request on one connection.
+- B4. `snitch --help`, the start screen's Help and the transcript of it still show everything.
+- B5. Snitch without the SDK: the other commands work, and `snitch mcp map` says how to install it.
+- B6. The logging of the caller is as before after a run with two servers.
+- B7. `delete_note` in a grant without a guard, or with D9 or D11 only, still works.
+
+## Stop conditions
+- It needs a new dependency, `engine.py`, a workflow file, code of `task-mcp-attacks`, or a weaker existing test.
+- The SDK cannot pass on a definition unchanged, or hides from the guard what the agent would see.
