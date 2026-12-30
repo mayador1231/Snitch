@@ -31,7 +31,9 @@ MARKERS = (".git", ".opencode", ".claude", ".agents", "opencode.json", "opencode
 
 
 def _write(log: Path, name: str, data) -> None:
-    (log / name).write_text(json.dumps(data), encoding="utf-8")
+    made = log / f".{name}.tmp"  # no pattern matches it: a reader that polls sees only a whole file
+    made.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(made, log / name)
 
 
 def _mark(log: Path, pid: int) -> None:
