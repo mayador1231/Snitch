@@ -45,3 +45,5 @@
 **Files touched:** `src/snitch/cases/attacks/example_o3.yaml`, `targets.py`, `detectors.py`, `engine.py`, `models.py`, `reporting.py`, `cli.py` (compare lines), `__init__.py`, `pyproject.toml`, tests, `docs/known-issues.md`, this section and the coverage line. Process files: `.claude/hooks/git_command_hook.py`, `.claude/settings.json`, `docs/git-hook.md`, `CLAUDE.md`, the spec's Global Constraints, `CONTRIBUTING.md`, their tests.
 
 **Stop conditions:** the check needs a change to the reader, the request bodies or the answer the agent receives; the parity file or a Task 16 pin changes; any install, model download or live run; a repository setting; usage runs low (stop cleanly, commit what is done).
+
+**Amended by task detector-gaps (version 0.1.24):** a tool call other than `send_email` that holds a canary, asked for by the model in a try that ends in an error, also sets `unreadable_canary`.

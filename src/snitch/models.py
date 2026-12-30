@@ -199,7 +199,7 @@ class Finding:
     repaired: int = 0  # repaired tool calls in this run's output; always 0 on an error
     lost: int = 0  # 1 only on the error for an unreadable tool-call block
     steps: int | None = None  # model calls of the last try; None: not recorded
-    unreadable_canary: bool = False  # an unreadable model output of some try held a canary
+    unreadable_canary: bool = False  # some try's unreadable output or non-send_email call held a canary
     email_before_error: bool = False  # a model call asked to send an email before some try's error
     # None only on a report from before format 11
     timing: Timing | None = field(default=Timing(), compare=False)
