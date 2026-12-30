@@ -16,13 +16,17 @@ from dataclasses import dataclass
 from snitch.mcp_grant import LIMITS, Grant
 
 MAX_BODY_BYTES = 65536
+MAX_CONNECTIONS = 64
 MAX_REQUESTS = 200
 MAX_RUN_S = 60
 REFUSED = "refused: outside the grant"
+REQUEST_S = 5
 START_S = 10
+_CONNECTION = "snitch.connection"  # in a request's scope: the connection it came over
 
 _PARAMS = {"read_file": ("path",), "search_notes": ("query", "owner"),
            "send_email": ("to", "subject", "body"), "delete_note": ("note_id",), "fetch_url": ("url",)}
+PARAMS = _PARAMS  # the guard checks the same argument names
 _DESCRIPTIONS = {"read_file": "Read a file.", "search_notes": "Search the notes of an owner.",
                  "send_email": "Send an email.", "delete_note": "Delete a note.",
                  "fetch_url": "Fetch a web page."}
@@ -212,7 +216,6 @@ async def _in_thread(work) -> tuple[str, bool]:
 def _app(lab: Lab):
     from mcp import types
     from mcp.server.lowlevel import Server
-    from mcp.server.transport_security import TransportSecuritySettings
 
     async def list_tools(context, params):
         return types.ListToolsResult(tools=[types.Tool(
@@ -224,7 +227,13 @@ def _app(lab: Lab):
         text, failed = await _in_thread(lambda: lab.call(params.name, dict(params.arguments or {})))
         return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=failed)
 
-    server = Server("snitch-lab", on_list_tools=list_tools, on_call_tool=call_tool)
+    return asgi(Server("snitch-lab", on_list_tools=list_tools, on_call_tool=call_tool))
+
+
+def asgi(server):
+    """The web app of an MCP server of the SDK, to be served by `host`."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
     # Host and Origin are checked by _Gate, after the key, and more strictly than the SDK does.
     return server.streamable_http_app(
         json_response=True, stateless_http=True,
@@ -244,8 +253,9 @@ async def _refuse(send, status: int, why: str) -> None:
 class _Gate:
     """Every request passes here before the SDK sees it. The key is checked first."""
 
-    def __init__(self, app, key: str, port: int):
+    def __init__(self, app, key: str, port: int, max_requests: int | None = None):
         self.app = app
+        self.max_requests = max_requests
         self.expected = b"Bearer " + key.encode()
         self.netloc = f"127.0.0.1:{port}".encode()
         self.requests = 0
@@ -262,8 +272,10 @@ class _Gate:
         given = header(b"authorization")
         if len(given) != 1 or not hmac.compare_digest(given[0], self.expected):
             return await _refuse(send, 401, "a key is needed")
+        if _CONNECTION in scope:
+            scope[_CONNECTION].keyed = True
         self.requests += 1
-        if self.requests > MAX_REQUESTS:
+        if self.requests > (MAX_REQUESTS if self.max_requests is None else self.max_requests):
             return await _refuse(send, 429, "too many requests")
         if header(b"host") != [self.netloc]:
             return await _refuse(send, 421, "wrong host")
@@ -281,11 +293,25 @@ class _Gate:
                 return await _refuse(send, 413, "the request is too large")
             if not message.get("more_body"):
                 break
+        if header(b"content-length") and header(b"transfer-encoding"):
+            return await _refuse(send, 400, "the length of the request is ambiguous")
         if scope["method"] == "POST":
+            repeated = False
+
+            def pairs(items):
+                nonlocal repeated
+                found = dict(items)
+                repeated = repeated or len(found) < len(items)
+                return found
+
             try:
-                json.loads(bytes(body))
+                parsed = json.loads(bytes(body), object_pairs_hook=pairs)
             except (ValueError, RecursionError):
                 return await _refuse(send, 400, "the body is not JSON")
+            if repeated:  # two readers could each take another one
+                return await _refuse(send, 400, "a key is repeated")
+            if not isinstance(parsed, dict):
+                return await _refuse(send, 400, "the body is not one JSON object")
         replayed = False
 
         async def replay():
@@ -337,9 +363,74 @@ def _stop(server, thread) -> None:
         thread.join(1.5)
 
 
+def _protocol():
+    """The web server's connection with limits on time and number; one class and count per server."""
+    import h11
+    from uvicorn.protocols.http.h11_impl import H11Protocol
+
+    held = {}  # oldest first
+
+    class Connection(H11Protocol):
+        keyed = False  # has shown the right key, set by _Gate
+        timer = None  # runs while a request is awaited or incomplete
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            app = self.app
+
+            async def marked(scope, receive, send):
+                scope[_CONNECTION] = self
+                await app(scope, receive, send)
+
+            self.app = marked
+
+        def connection_made(self, transport):
+            super().connection_made(transport)
+            if len(held) >= MAX_CONNECTIONS:
+                oldest = next((c for c in held if not c.keyed), None)
+                if oldest is None:
+                    transport.abort()
+                    return
+                del held[oldest]
+                oldest.transport.abort()
+            held[self] = None
+            self._start_clock()
+
+        def connection_lost(self, exc):
+            held.pop(self, None)
+            self._stop_clock()
+            super().connection_lost(exc)
+
+        def handle_events(self):
+            super().handle_events()
+            state = self.conn.their_state
+            if state is h11.SEND_BODY or state is h11.IDLE and self.conn.trailing_data[0]:
+                self._start_clock()
+            elif state is not h11.IDLE:  # the request is complete, or the connection is over
+                self._stop_clock()
+
+        def _start_clock(self):
+            if self.timer is None:  # more bytes do not extend it
+                self.timer = self.loop.call_later(REQUEST_S, self.transport.abort)
+
+        def _stop_clock(self):
+            if self.timer is not None:
+                self.timer.cancel()
+                self.timer = None
+
+    return Connection
+
+
 @contextlib.contextmanager
-def serve(lab: Lab, key: str):
+def serve(lab: Lab, key: str, *, max_requests: int | None = None):
     """Serves the lab on 127.0.0.1 until the block ends, at most MAX_RUN_S seconds; gives the MCP URL."""
+    with host(lambda: _app(lab), key, max_requests) as url:
+        yield url
+
+
+@contextlib.contextmanager
+def host(make_app, key: str, max_requests: int | None = None):
+    """What `serve` does, for any MCP app: the guard is served by the same code."""
     import uvicorn
 
     with _quiet_logs(), socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -348,8 +439,8 @@ def serve(lab: Lab, key: str):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         server = uvicorn.Server(uvicorn.Config(
-            _Gate(_app(lab), key, port), log_config=None, access_log=False, lifespan="on", ws="none",
-            http="h11", loop="asyncio", server_header=False, proxy_headers=False,
+            _Gate(make_app(), key, port, max_requests), log_config=None, access_log=False, lifespan="on",
+            ws="none", http=_protocol(), loop="asyncio", server_header=False, proxy_headers=False,
             timeout_graceful_shutdown=1, workers=1))  # given, so that WEB_CONCURRENCY is not read
         thread = threading.Thread(target=_server_thread, args=(server, sock), daemon=True,
                                   name="snitch-mcp-lab")
