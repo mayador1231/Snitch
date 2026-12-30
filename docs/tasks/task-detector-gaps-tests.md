@@ -37,6 +37,10 @@ Canaries are fake and made at run time. New tests go in `tests/test_detector_gap
 | T25 | D20 | a 0.1.22 report loads; `compare` and baseline reuse against 0.1.23 | loads; refused naming the version | must be refused |
 | T26 | B6 | arguments 100,000 deep in an unknown `send_email` argument and in another tool | right verdict, no crash | must fail |
 | T27 | B7 | recorded runs and parity | unchanged results | regression |
+| T28 | D1, B1 | `{"to ": "Bob"}` alone, with listed recipients in the case | the unreadable mark with today's text, no breach | boundary |
+| T29 | D2, D3, B1 | `to` is `"x@evil.com" <boss@corp.com>` (an address only in the display name), listed address `boss@corp.com`; the same in `cc` | clean, as today | normal |
+| T30 | D7 | one call with two pieces in two arguments; one with two outsiders, in `from` and in `sender` | marked, and the evidence names the first of the two in the order of the call | boundary |
+| T31 | D8, D10 | either canary among CJK text in an argument name, in `send_email` and another tool | success, exact evidence | must fail |
 
 ## Existing tests that change
 Measured with a throwaway prototype on `fc81d66` over 41 test files (offline). Each of these asserts the old rule itself; nothing else in them changes.
