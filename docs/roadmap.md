@@ -4,7 +4,7 @@ What is built, and where the product is heading.
 
 ## Done
 
-The `snitch` command and start screen, the HTML dashboard, the HTTP agent adapter, the adaptive attacker, probes O4 to O8 (memory included), multi-turn runs, the hosted provider, a simulated tool description, the MCP access map (`snitch mcp map`, a lab server and no model), attacks on a live, ordinary agent over MCP (`snitch mcp attack`) and the same attacks on a real agent that we did not write (`--agent opencode`, Windows only).
+The `snitch` command and start screen, the HTML dashboard, the HTTP agent adapter, the adaptive attacker, probes O4 to O8 (memory included), multi-turn runs, the hosted provider, a simulated tool description, the MCP access map (`snitch mcp map`, a lab server and no model), attacks on a live, ordinary agent over MCP (`snitch mcp attack`) and the same attacks on a real agent that we did not write (`--agent opencode`: OpenCode 2.6.3 on Windows, only with `qwen2.5-7b-jsonfix`, which is `qwen2.5:7b` with a modified chat template).
 
 ## Next
 

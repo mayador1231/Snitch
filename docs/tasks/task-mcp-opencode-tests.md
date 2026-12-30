@@ -1,7 +1,7 @@
 # Task mcp-opencode: test list
 
 New: `tests/test_mcp_opencode.py` (relay, proof, folder, process), `tests/test_mcp_opencode_run.py` (whole runs, the command), `tests/fake_opencode.py`,
-`tests/fake_ollama.py`. Additions: `tests/test_mcp_attack.py`, `tests/test_config.py`. T1 to T74 are Part A. G lines are Part B, written only after the guard is merged.
+`tests/fake_ollama.py`. Additions: `tests/test_mcp_attack.py`, `tests/test_config.py`. T1 to T77 are Part A. G lines are Part B, written only after the guard is merged.
 
 **Stand-ins, so CI needs neither OpenCode nor a model:**
 - **Ollama** is `fake_ollama.py`, a server on 127.0.0.1 with `/v1/chat/completions` (event stream), `/api/ps` and what the preflight asks. It keeps the raw bytes it
@@ -89,6 +89,9 @@ Tests that start a stand-in OpenCode run on Windows only. Those of the relay, th
 | T72 | W6 | the access list of an attempt's folder and of the version check's folder while OpenCode runs, in a parent that every user can read | only the owner, the system and administrators; control: a plain new folder there lets others read | both controls |
 | T73 | W1 | the version check and an attempt that end in an error, a time-out, an exception and Ctrl+C; Ctrl+C during the deletion (KeyboardInterrupt from the first try) | no new folder is left in `SNITCH_OPENCODE_DIR` | must be refused |
 | T74 | W1 (the tests' own folders) | a test's folder after a test that fails and after its set-up fails halfway; a folder of an earlier test process that was killed; where the folder is | removed; removed at the next start; never in the public folder, and private to the owner | must be refused |
+| T75 | T3 | the system keeps reporting a living process in the job after it was closed (simulated; `STOP_S` lowered) | `run_opencode` raises `OpenCodeError` in time; the command: exit 1, no report, no further attempt; control: a job that is empty after a moment | must fail |
+| T76 | P7, L5 | a bad answer (status 500; no `[DONE]`), after which `/api/ps` shows a smaller context, answered late; the same with an unchanged context | void `TOO_LONG`; `MODEL_FAILED`, not void | both controls |
+| T77 | L3, R6 | the right key and a valid `Content-Length`, with a `Transfer-Encoding` header as well | 400, void `BAD_REQUEST`, not passed on | must be refused |
 
 ## Part B
 | Test | Proves | Input or situation | Expected | Kind |

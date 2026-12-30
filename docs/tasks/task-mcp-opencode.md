@@ -107,7 +107,9 @@ workflow files, `CLAUDE.md`, `.claude`, new dependencies, installing or updating
 - P7. **The prompt cannot have been cut.** Ollama's OpenAI-style endpoint cuts long prompts without saying so. A token is at least one byte, so a
   prompt with fewer bytes than the context has tokens always fits. The body's bytes plus `TEMPLATE_BYTES = 2048` (for the template's own
   text) must be at most the model's context length, read from Ollama's `/api/ps`. It is read before the first attempt and again after every
-  answer; if it is then smaller, or cannot be read, that answer does not count as a delivery and the attempt is void.
+  answer; if it is then smaller, or cannot be read, that answer does not count as a delivery and the attempt is void,
+  also if the same answer is not a good one: both are known before either ends the attempt. If the attempt ends (T1) before the second reading
+  is done, that answer is no delivery and the attempt keeps its own error; what earlier, confirmed answers led to stays.
 - P8. If one of these fails, or OpenCode sent no counted request, the attempt is **void**: outcome `error`, `delivered` false, whatever else happened and
   whatever the exit code. So the case is `NOT MEASURABLE`, unless another attempt of it was attempted or executed.
 - P9. Before the first attempt, one **rehearsal**: OpenCode starts with a clean lab and the first task, and the relay answers the first request itself with the
