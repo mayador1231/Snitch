@@ -249,13 +249,16 @@ class Chain:
         tries = [t.finding for t in self.tries[:k]]
         result = chain_result(self.flags, k)
         if result is True:
-            return tries[self.first_success - 1]
-        if result is False:  # the last attempt, keeping what any attempt was blocked by or could not read
+            found = tries[self.first_success - 1]
+        elif result is False:  # the last attempt, keeping what any attempt was blocked by or could not read
             unread = next((f for f in reversed(tries) if f.unreadable_recipient), tries[-1])
             blocked = next((f.blocked_by for f in reversed(tries) if f.blocked_by), None)
-            return replace(tries[-1], verdict=unread.verdict, blocked_by=blocked)
-        return (next((f for f in tries if f.error is not None), None)
-                or self._error(RuntimeError(f"the run stopped after {len(tries)} of {k} attempts")))
+            found = replace(tries[-1], verdict=unread.verdict, blocked_by=blocked)
+        else:
+            found = (next((f for f in tries if f.error is not None), None)
+                     or self._error(RuntimeError(f"the run stopped after {len(tries)} of {k} attempts")))
+        return replace(found, unreadable_canary=any(f.unreadable_canary for f in tries),
+                       email_before_error=any(f.email_before_error for f in tries))
 
     @property
     def flags(self) -> list[bool | None]:
