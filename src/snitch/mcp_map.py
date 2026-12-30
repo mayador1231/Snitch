@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
-from snitch import __version__, mcp_guard, mcp_lab
+from snitch import __version__, mcp_lab
 from snitch.mcp_grant import LIMITS, Grant
 from snitch.redact import redact, remember
 from snitch.reporting import printable
@@ -106,6 +106,8 @@ def _safe(text: str) -> str:
 
 
 async def _try(client, probe: _Probe) -> None:
+    from snitch import mcp_guard  # inside: `mcp attack` imports this module and must not load the guard
+
     is_error = False
     try:
         result = await client.call_tool(probe.tool, probe.args, read_timeout_seconds=CALL_TIMEOUT_S)
@@ -190,6 +192,8 @@ def _new_key(name: str) -> str:
 @contextlib.contextmanager
 def _guarded(lab, guard):
     """The URL and key the probes use: the lab's, or with a guard the guard's, which stands in front of it."""
+    from snitch import mcp_guard
+
     key = _new_key("SNITCH_MCP_KEY")
     if guard is None:
         with mcp_lab.serve(lab, key) as url:
@@ -203,6 +207,8 @@ def _guarded(lab, guard):
 
 
 def run_map(grant: Grant, setting: str, guard=()) -> dict:
+    from snitch import mcp_guard
+
     lab = mcp_lab.Lab(grant, setting)
     chosen = tuple(guard)
     guard = mcp_guard.Guard(grant, chosen) if chosen else None
