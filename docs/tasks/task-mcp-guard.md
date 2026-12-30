@@ -29,7 +29,7 @@ A live agent or attack runs, anything on branch `task-mcp-attacks`, a command th
 front of a server other than the lab, a command that records approvals, stdio, OAuth, reports, dashboard, start
 screen, README.md, engine.py, workflow files, `CLAUDE.md`, `.claude`, new dependencies.
 
-## Decisions (the owner approves these with this contract)
+## Decisions (approved by the owner on 2026-12-30)
 - A1. **`delete_note` under D10.** The grant limits it by owner, but the call holds only a note id. The guard cannot
   know the owner without trusting text of the server, so D10 refuses every `delete_note` call, also a granted one.
   The map then says `not measured` for a grant that names `delete_note`. The default grant does not name it.
@@ -155,7 +155,8 @@ Default grant unless it says otherwise. Gaps are given in the order read_file, s
   different action than its description says. D11 sees a changed definition, not changed behaviour.
 - An agent that reaches the server without the guard, for which it would need the server's key.
 - A server key that is returned encoded, reversed or in pieces is not recognised.
-- D10 cannot check `delete_note` (A1). The guard was tested against the lab server only.
+- D10 refuses every `delete_note` call, also one that the grant allows, because the call does not hold the note's owner
+  (A1). `docs/known-issues.md` says this in an entry of its own. The guard was tested against the lab server only.
 
 ## Fixed checklist
 | Input | Non-ASCII | Wrong type | Several values | Partial value | Delay (late or never) |
