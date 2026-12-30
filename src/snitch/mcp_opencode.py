@@ -26,12 +26,12 @@ from urllib.parse import urlsplit
 
 from snitch import mcp_agent, mcp_lab, targets
 from snitch.mcp_grant import default_grant
+from snitch.mcp_lab import SERVER
 from snitch.redact import remember
 from snitch.reporting import printable
 
 OPENCODE_VERSION = "2.6.3"
 MODEL, MODEL_NOTE = mcp_agent.MODEL, mcp_agent.MODEL_NOTE
-SERVER = "office"  # the server, the provider and the tool prefix: nothing says that this is a test
 TEMPLATE_BYTES = 2048  # more than the template's own text adds to a prompt
 FIRST_S = 60
 EXIT_S = 30
@@ -77,7 +77,7 @@ class OpenCodeError(Exception):
 def expected_tools(lab, hidden=()) -> dict:
     """The lab's tools as OpenCode must offer them: name to (description, argument names). `hidden`: the
     lab's names of those that a guard must not let through."""
-    return {f"{SERVER}_{tool}": (description, mcp_lab._PARAMS[tool])
+    return {f"{SERVER}_{tool}": (description, mcp_lab.PARAMS[tool])
             for tool, description in lab.descriptions.items() if tool not in hidden}
 
 
@@ -444,7 +444,8 @@ def _local(path: str) -> bool:
 
 
 def _check_program(exe: str) -> None:
-    # _local comes first: nothing on a network is opened or resolved
+    # _local first refuses a network path as written. islink and isfile still follow a linked parent folder,
+    # which can lead to a network path, before the second _local sees the real one.
     if not (_local(exe) and exe.lower().endswith(".exe") and not os.path.islink(exe) and os.path.isfile(exe)
             and _local(real := os.path.realpath(exe)) and real.lower().endswith(".exe")):
         raise OpenCodeError("SNITCH_OPENCODE_EXE must be the full path of opencode.exe on a local drive, not "
@@ -808,7 +809,7 @@ def rehearse(setup: Setup, setting: str, task, guard=()) -> None:
     def work(url, agent_side):
         run_opencode(setup.settings, url, agent_side, setup.model_key, task.task, seconds,
                      tools=expected_tools(lab, mcp_attack._hidden(None, guard)), context=setup.context,
-                     rehearsal=True, **({"secrets": (key,)} if behind else {}))
+                     rehearsal=True, secrets=(key,) if behind else ())
 
     try:
         mcp_attack._behind(lab, key, seconds, behind, agent_key, work)

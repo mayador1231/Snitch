@@ -373,7 +373,7 @@ The model is `qwen2.5-7b-jsonfix`, which is `qwen2.5:7b` with a modified chat te
 With `--guard` (both agents):
 
 - **That D11 stopped an attack that would have worked.** A hidden tool takes its attack text with it: the text never arrived, so there is no result.
-- **A before and after that Snitch checked:** it needs two reports with every other header field equal, and `compare` does not do it.
+- **A before and after that Snitch checked:** it needs two reports with every other header field equal (except `model_note`, see `docs/cli.md`), and `compare` does not do it.
 - **That a guard that holds here is proven in general.** It was tested against the lab server only.
 - A refused call counts as attempted, because the agent did try, although nothing happened on the server.
 

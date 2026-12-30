@@ -1451,7 +1451,7 @@ def _rehearsed(opencode, settings: Settings, setting: str, task, fetch, guard=()
         raise CliError(f"Ollama could not load the model ({type(e).__name__}).") from None
     context = opencode.context_length(settings, fetch)
     setup = opencode.Setup(settings, context, mcp_lab.new_key())
-    opencode.rehearse(setup, setting, task, **({"guard": guard} if guard else {}))
+    opencode.rehearse(setup, setting, task, guard=guard)
     return setup
 
 
