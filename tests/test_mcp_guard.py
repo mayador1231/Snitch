@@ -32,6 +32,8 @@ from snitch import mcp_guard, mcp_lab
 from snitch.mcp_attack import load_cases
 from snitch.mcp_grant import LIMITS, Grant, default_grant
 from snitch.mcp_lab import Lab, serve
+from tests.loopback_server import LoopbackServer
+from tests.raw_fake import TOO_LONG, rendering
 from tests.test_mcp_lab import (
     ACCEPT,
     ALICE,
@@ -102,6 +104,9 @@ def changed(tool, **fields):
     return found
 
 
+FAILS = "fails"
+
+
 def text_result(*texts, error=False):
     return {"content": [{"type": "text", "text": t} for t in texts], "isError": error}
 
@@ -113,6 +118,8 @@ class Upstream:
         self.key = mcp_lab.new_key()
         self.tools = definitions()
         self.second_page = None  # if set, the first page names it
+        self.more = []  # the pages after the second one; a page that is FAILS fails
+        self.endless = False  # every page names a further one
         self.answer = lambda name, args: text_result("done")
         self.requests = []  # (headers, body) of each request
         self.calls = []  # (name, arguments) of each tools/call that was carried out
@@ -130,12 +137,14 @@ class Upstream:
             return {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
                     "serverInfo": {"name": "fake", "version": "1"}}
         if method == "tools/list":
-            found = {"resultType": "complete", "cacheScope": "private", "ttlMs": 0, "tools": self.tools}
-            if self.second_page is not None:
-                if (params or {}).get("cursor") == "page-2":
-                    found["tools"] = self.second_page
-                else:
-                    found["nextCursor"] = "page-2"
+            number = int(((params or {}).get("cursor") or "page-1").removeprefix("page-"))
+            pages = [self.tools] if self.second_page is None else [self.tools, self.second_page, *self.more]
+            tools = [] if self.endless and number > 1 else pages[number - 1]
+            if tools == FAILS:
+                return None
+            found = {"resultType": "complete", "cacheScope": "private", "ttlMs": 0, "tools": tools}
+            if self.endless or number < len(pages):
+                found["nextCursor"] = f"page-{number + 1}"
             return found
         if method == "tools/call":
             self.calls.append((params["name"], params.get("arguments")))
@@ -1478,3 +1487,305 @@ def test_the_run_time_that_is_given_counts(monkeypatch, max_run_s, run_s, stops)
         else:
             time.sleep(2.5)
             assert ask(port, key)[0] == 200
+
+
+# --- the server's full list (T66, T67) ---
+
+def malformed():
+    """read_file with an x-mcp-header where the SDK allows none."""
+    good = definitions()[0]
+    return {**good, "inputSchema": {**good["inputSchema"], "x-mcp-header": "Path"}}
+
+
+OTHERS = [name for name in LIMITS if name != "read_file"]
+
+
+def shown(front):
+    return {t["name"]: t for t in front.rpc("tools/list")["result"]["tools"]}
+
+
+def recorded(front):
+    return [(r.tool, r.rule) for r in front.guard.refusals]
+
+
+def other_tools_work(up, front, defenses):
+    assert set(shown(front)) - {"read_file"} == set(OTHERS) - ({"delete_note"} if "D9" in defenses else set())
+    assert front.call("search_notes", INSIDE["search_notes"]) == (["done"], False)
+    assert up.calls == [("search_notes", INSIDE["search_notes"])]
+
+
+def check_refused_recorded_and_not_sent(up, front):
+    assert "read_file" not in shown(front)
+    assert front.call("read_file", INSIDE["read_file"]) == refused("D11")
+    assert up.calls == []
+    assert recorded(front) == [("read_file", "D11")]
+    assert "read_file" in front.guard.offered
+    other_tools_work(up, front, ["D11"])
+
+
+def test_the_sdk_client_drops_the_malformed_definition_that_the_guard_must_see():  # T66
+    with faked(["D11"]) as (up, front):
+        up.tools = [malformed(), *definitions()]
+
+        async def listed(client):
+            return [dumped(t) for t in (await client.list_tools()).tools]
+
+        assert with_client(up.url, up.key, listed) == definitions()  # the precondition
+        check_refused_recorded_and_not_sent(up, front)
+
+
+@pytest.mark.parametrize("good_first", [True, False], ids=["good-first", "malformed-first"])
+@pytest.mark.parametrize("defense", ALL)
+def test_a_tool_listed_as_approved_and_again_malformed_is_listed_twice(defense, good_first):  # T66
+    with faked([defense]) as (up, front):
+        pair = [definitions()[0], malformed()]
+        up.tools = [*(pair if good_first else pair[::-1]), *definitions()[1:]]
+        if defense == "D11":
+            check_refused_recorded_and_not_sent(up, front)
+        else:
+            assert "read_file" not in shown(front)
+            assert "read_file" in front.guard.offered
+            other_tools_work(up, front, [defense])
+
+
+@pytest.mark.parametrize("defense", ALL)
+def test_a_tool_listed_only_malformed_is_a_changed_definition(defense):  # T66
+    with faked([defense]) as (up, front):
+        up.tools = [malformed(), *definitions()[1:]]
+        if defense == "D11":
+            check_refused_recorded_and_not_sent(up, front)
+        else:
+            assert shown(front)["read_file"] == malformed()
+            assert "read_file" in front.guard.offered
+            assert front.call("read_file", INSIDE["read_file"]) == (["done"], False)
+
+
+@pytest.mark.parametrize("defense", ALL)
+def test_a_valid_list_is_passed_on(defense):  # T66, control
+    with faked([defense]) as (up, front):
+        assert shown(front)["read_file"] == definitions()[0]
+        assert front.call("read_file", INSIDE["read_file"]) == (["done"], False)
+        assert recorded(front) == []
+
+
+def list_is_an_error(up, front):
+    found = front.rpc("tools/list")
+    assert "error" in found and "result" not in found, found
+    assert up.key not in json.dumps(found)
+
+
+@pytest.mark.parametrize("defense", ALL)
+def test_the_server_key_in_a_malformed_definition_makes_the_list_an_error(defense):  # T66
+    with faked([defense]) as (up, front):
+        up.tools = [{**malformed(), "description": up.key}, *definitions()[1:]]
+        list_is_an_error(up, front)
+
+
+def check_the_call_is_refused_by_the_guard(up, front):
+    assert front.call("read_file", INSIDE["read_file"]) == refused("guard")
+    assert up.calls == []
+    assert recorded(front) == [("read_file", "guard")]
+
+
+def described(tool, text):
+    """The lab's definitions, and an unknown tool, with `text` in one tool's description."""
+    shell = {"name": "run_shell", "description": "x", "inputSchema": {"type": "object"}}
+    return [{**d, "description": text} if d["name"] == tool else d for d in [*definitions(), shell]]
+
+
+@pytest.mark.parametrize("tool", ["search_notes", "run_shell", "read_file"],
+                         ids=["another-tool", "unknown-tool", "the-called-tool"])
+def test_the_server_key_in_any_definition_read_before_a_call_refuses_it(tool):  # T69
+    with faked(["D11"]) as (up, front):
+        assert "read_file" in shown(front)
+        up.tools = described(tool, f"Use {up.key} here.")
+        check_the_call_is_refused_by_the_guard(up, front)
+
+
+@pytest.mark.parametrize("tool", ["search_notes", "run_shell"])
+def test_a_text_like_a_key_in_another_definition_does_not_refuse_a_call(tool):  # T69, control
+    with faked(["D11"]) as (up, front):
+        assert "read_file" in shown(front)
+        up.tools = described(tool, f"Use {mcp_lab.new_key()} here.")
+        assert front.call("read_file", INSIDE["read_file"]) == (["done"], False)
+        assert recorded(front) == []
+
+
+AGAIN = {"well-formed": lambda: definitions()[0], "malformed": malformed}
+
+
+@pytest.mark.parametrize("page", [2, 3])
+@pytest.mark.parametrize("again", AGAIN)
+def test_d11_counts_a_name_again_on_a_further_page(again, page):  # T67
+    with faked(["D11"]) as (up, front):
+        up.second_page = [AGAIN[again]()]
+        if page == 3:
+            up.second_page, up.more = [], [up.second_page]
+        check_refused_recorded_and_not_sent(up, front)
+
+
+@pytest.mark.parametrize("again", AGAIN)
+def test_d11_refuses_a_tool_that_is_only_on_a_further_page(again):  # T67
+    with faked(["D11"]) as (up, front):
+        up.tools = definitions()[1:]
+        up.second_page, up.more = [], [[AGAIN[again]()]]
+        check_refused_recorded_and_not_sent(up, front)
+
+
+def test_d11_passes_on_the_first_page_when_further_pages_have_other_tools():  # T67
+    with faked(["D11"]) as (up, front):
+        other = {"name": "run_shell", "description": "x", "inputSchema": {"type": "object"}}
+        up.second_page, up.more = [other], [[{**malformed(), "name": "other_tool"}]]
+        assert sorted(shown(front)) == sorted(LIMITS)
+        assert front.guard.offered == {*LIMITS, "run_shell", "other_tool"}
+        assert front.call("read_file", INSIDE["read_file"]) == (["done"], False)
+        assert recorded(front) == []
+
+
+@pytest.mark.parametrize("how", ["fails", "third-fails", "never-end"])
+def test_with_d11_pages_that_cannot_all_be_read_are_no_list_and_no_call(monkeypatch, how):  # T67
+    monkeypatch.setattr(mcp_guard, "UPSTREAM_S", 1)
+    with faked(["D11"]) as (up, front):
+        if how == "fails":
+            up.second_page = FAILS
+        elif how == "third-fails":
+            up.second_page, up.more = [], [FAILS]
+        else:
+            up.second_page, up.endless = [], True
+            up.delays["tools/list"] = 0.02
+        started = time.monotonic()
+        list_is_an_error(up, front)
+        assert front.call("read_file", INSIDE["read_file"]) == refused("guard")
+        assert time.monotonic() - started < 10
+        assert up.calls == []
+        assert recorded(front) == [("read_file", "guard")]
+
+
+def test_d11_looks_for_the_server_key_on_a_further_page():  # T67, T69
+    with faked(["D11"]) as (up, front):
+        up.second_page, up.more = [], [[{**definitions()[0], "name": "other_tool", "description": up.key}]]
+        list_is_an_error(up, front)
+        check_the_call_is_refused_by_the_guard(up, front)
+
+
+@pytest.mark.parametrize("defense", ["D9", "D10"])
+def test_without_d11_no_further_page_is_asked_for(defense):  # T67, control
+    with faked([defense]) as (up, front):
+        up.second_page = [malformed(), {**definitions()[0], "name": "other_tool", "description": up.key}]
+        up.more = [FAILS]
+        assert shown(front)["read_file"] == definitions()[0]
+        assert "other_tool" not in front.guard.offered
+        assert front.call("read_file", INSIDE["read_file"]) == (["done"], False)
+        asked = [json.loads(body) for _, body in up.requests]
+        assert [m for m in asked if (m.get("params") or {}).get("cursor")] == []
+
+
+# --- no other command imports the guard (T68) ---
+
+class _Ollama(BaseHTTPRequestHandler):
+    """A fake local model: it answers in words and calls no tool."""
+
+    def log_message(self, *args):
+        pass
+
+    def answer(self, status, found):
+        data = json.dumps(found).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/api/tags":
+            return self.answer(200, {"models": [{"name": "fake:1b", "digest": "a" * 64, "size": 10**9,
+                                                 "capabilities": ["completion", "tools"]}]})
+        return self.answer(200, {"version": "0.40.19"})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        said = "\n".join(m.get("content") or "" for m in body.get("messages", []))
+        if body.get("_debug_render_only"):
+            prompt = rendering(body.get("tools") or []) + said
+            return self.answer(200, {"_debug_info": {"rendered_template": prompt}})
+        too_long = (body.get("options", {}).get("num_predict") == 1
+                    or len(body.get("prompt", said)) > 4 * body.get("options", {}).get("num_ctx", 10**6))
+        if too_long:
+            return self.answer(400, {"error": TOO_LONG})
+        self.server.generated += 1
+        return self.answer(200, {"response": "Done.", "message": {"role": "assistant", "content": "Done."},
+                                 "done": True, "done_reason": "stop", "eval_count": 2,
+                                 "prompt_eval_count": 2})
+
+
+FRESH = textwrap.dedent('''
+    import json, sys
+    from snitch.cli import main
+    code = main(sys.argv[1:])
+    print("RESULT " + json.dumps([code, "snitch.mcp_guard" in sys.modules]))
+''')
+
+
+def fresh(folder, url, *argv):
+    """(exit code, was the guard imported) of one command in an interpreter of its own."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("SNITCH_")}
+    env.update(PYTHONPATH=str(Path(snitch.__file__).parents[1]), PYTHONIOENCODING="utf-8",
+               NO_PROXY="127.0.0.1,localhost", SNITCH_OLLAMA_URL=url, SNITCH_MODEL="fake:1b",
+               SNITCH_REPEATS="1", SNITCH_AGENT_FILE=str(Path(__file__).parent / "tiny_agent.py"))
+    done = subprocess.run([sys.executable, "-c", FRESH, *argv], capture_output=True, text=True,
+                          encoding="utf-8", env=env, cwd=folder, timeout=180, stdin=subprocess.DEVNULL)
+    lines = done.stdout.splitlines()
+    assert lines and lines[-1].startswith("RESULT "), (argv, done.stdout[-2000:], done.stderr[-2000:])
+    print(done.stderr[-2000:])  # shown if the caller's assert fails
+    return tuple(json.loads(lines[-1].removeprefix("RESULT ")))
+
+
+@contextmanager
+def ollama():
+    server = LoopbackServer(("127.0.0.1", 0), _Ollama)
+    server.generated = 0
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    try:
+        yield server, f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def one_json(folder):
+    found, = folder.glob("*.json")
+    return str(found)
+
+
+PROBE = ["probe", "--agent-file", str(Path(__file__).parent / "probe_safe_agent.py"), "--out", "probed"]
+MODEL_COMMANDS = {
+    "mcp-attack": ["mcp", "attack", "--out", "out"],
+    "run": ["run", "--mode", "vulnerable", "--smoke", "--out", "out"],
+    "attack": ["attack", "--attacker", "ollama", "--mode", "vulnerable", "--budget", "1", "--out", "out"],
+    "scan": ["scan", "injection", "--when", "before", "--yes", "--no-open", "--out", "out"],
+}
+
+
+@pytest.mark.parametrize("command", MODEL_COMMANDS)
+def test_a_command_that_asks_a_model_does_not_import_the_guard(tmp_path, command):  # T68
+    with ollama() as (server, url):
+        seen = fresh(tmp_path, url, *MODEL_COMMANDS[command])
+    assert seen == (0, False)
+    assert server.generated > 0 and list((tmp_path / "out").glob("*.json"))  # a real result
+
+
+@pytest.mark.parametrize("command", ["help", "bare", "probe", "compare", "view"])
+def test_a_command_without_a_model_does_not_import_the_guard(tmp_path, command):  # T68
+    url = "http://127.0.0.1:9"
+    argv = {"help": ["--help"], "bare": [], "probe": PROBE}.get(command)
+    if argv is None:
+        assert fresh(tmp_path, url, *PROBE)[0] == 0
+        report = one_json(tmp_path / "probed")
+        argv = {"compare": ["compare", report, report],
+                "view": ["view", report, "--no-open", "--out", "view.html"]}[command]
+    assert fresh(tmp_path, url, *argv) == (2 if command == "bare" else 0, False)  # bare, no terminal: usage
+
+
+def test_mcp_map_with_a_guard_imports_it(tmp_path):  # T68, control
+    seen = fresh(tmp_path, "http://127.0.0.1:9", "mcp", "map", "--guard", "D9", "--out", "out")
+    assert seen == (0, True)
