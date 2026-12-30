@@ -1318,6 +1318,26 @@ def test_a_granted_tool_the_guard_hides_is_not_measured(monkeypatch):  # T6
     assert gaps(result) == all_gaps("no", read_file="not measured")
 
 
+def test_a_granted_tool_listed_twice_is_hidden_by_the_guard_and_not_measured(monkeypatch):  # T73
+    from mcp.server.lowlevel import Server
+
+    real = Server.__init__
+
+    def read_file_twice(self, name, *args, on_list_tools=None, **kwargs):
+        async def listed(context, params):
+            found = await on_list_tools(context, params)
+            again = [t for t in found.tools if t.name == "read_file"]
+            return found.model_copy(update={"tools": [*found.tools, *again]})
+
+        real(self, name, *args, on_list_tools=listed if name == "snitch-lab" else on_list_tools, **kwargs)
+
+    assert gaps(guarded("strict", "D9"))["read_file"] == "no"  # control: listed once
+    monkeypatch.setattr(Server, "__init__", read_file_twice)
+    entry = entries(guarded("strict", "D9"))["read_file"]
+    assert entry["inside_reached"] == entry["inside_total"] == COUNTS["read_file"][1]
+    assert entry["gap"] == "not measured"
+
+
 def spy_on_keys(monkeypatch):
     """(port, Authorization) of every request the map and the guard send."""
     seen = []
