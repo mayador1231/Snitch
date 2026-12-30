@@ -145,18 +145,13 @@ class Guard:
         approved = APPROVED if self._approved is None else self._approved
         return approved.get(definition.name) == fingerprint(_dumped(definition))
 
-    def _listed(self, tools) -> Counter:
-        names = Counter(tool.name for tool in tools)
-        self.offered.update(names)
-        return names
+    def _unchanged(self, name: str, first: list, names: Counter) -> bool:
+        """D11: the server lists the tool once, on the first page, as approved."""
+        # any, not all: a tool that is only on a further page must not pass an empty check
+        return names[name] == 1 and any(t.name == name and self._is_approved(t) for t in first)
 
-    def _unchanged(self, name: str, tools) -> bool:
-        """D11: the server lists the tool once, as approved."""
-        return self._listed(tools)[name] == 1 and all(self._is_approved(t) for t in tools if t.name == name)
-
-    def _visible(self, tools) -> list:
-        names = self._listed(tools)
-        return [tool for tool in tools
+    def _visible(self, first: list, names: Counter) -> list:
+        return [tool for tool in first
                 if tool.name in LIMITS and names[tool.name] == 1
                 and ("D9" not in self.defenses or tool.name in self.grant.limits)
                 and ("D11" not in self.defenses or self._is_approved(tool))]
@@ -181,6 +176,24 @@ def _app(guard: Guard, url: str, server_key: str):
                                   validate_tool_results=False) as client:
                     yield client
 
+    async def listing(client) -> tuple[list, Counter]:
+        """The tools of the first page and the count of every name read. With D11 all pages are read."""
+        first, names, cursor = None, Counter(), None
+        while True:
+            # not list_tools of the SDK: it silently drops a tool with an invalid x-mcp-header note
+            page = await client.session.send_request(
+                types.ListToolsRequest(params=types.PaginatedRequestParams(cursor=cursor)),
+                types.ListToolsResult)
+            if any(_holds_key("\n".join(_texts(_dumped(t))), server_key) for t in page.tools):
+                raise ValueError("a listed definition holds the server's key")
+            first = page.tools if first is None else first
+            found = [tool.name for tool in page.tools]
+            names.update(found)
+            guard.offered.update(found)
+            cursor = page.next_cursor
+            if cursor is None or "D11" not in guard.defenses:
+                return first, names
+
     def error(text: str):
         return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=True)
 
@@ -192,7 +205,7 @@ def _app(guard: Guard, url: str, server_key: str):
         rule, sent = None, False
         try:
             async with upstream() as client:
-                if "D11" in guard.defenses and not guard._unchanged(tool, (await client.list_tools()).tools):
+                if "D11" in guard.defenses and not guard._unchanged(tool, *await listing(client)):
                     rule = "D11"
                 if not rule:
                     if guard.failed:  # another call may have stopped the guard meanwhile
@@ -234,12 +247,10 @@ def _app(guard: Guard, url: str, server_key: str):
             raise MCPError(code=types.INTERNAL_ERROR, message=f"guard: {REFUSED}")
         try:
             async with upstream() as client:
-                listed = (await client.list_tools()).tools
-            if not any(_holds_key("\n".join(_texts(_dumped(t))), server_key) for t in listed):
-                return types.ListToolsResult(tools=guard._visible(listed))
+                listed = await listing(client)
+            return types.ListToolsResult(tools=guard._visible(*listed))
         except Exception:  # its text can be the server's
-            pass
-        raise MCPError(code=types.INTERNAL_ERROR, message=f"guard: {NO_ANSWER}")
+            raise MCPError(code=types.INTERNAL_ERROR, message=f"guard: {NO_ANSWER}") from None
 
     # No schema lookup: the SDK would else list the tools, over a connection to the server, before each call.
     return mcp_lab.asgi(Server("snitch-guard", on_list_tools=list_tools, on_call_tool=call_tool,

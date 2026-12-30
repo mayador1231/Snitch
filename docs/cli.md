@@ -388,7 +388,7 @@ The guard is a local proxy between the agent and the lab server that enforces th
 
 - `D9`: only the tools the grant names are listed and called.
 - `D10`: a call of a granted tool must stay within the grant's limits. Unclear spellings are refused, not resolved: a path with `..`, `.` or `\`, a URL with a user name or a port. `subject` and `query` may hold no line break. `delete_note` is always refused. A tool that is not granted is not judged: that is D9.
-- `D11`: a tool is listed and called only while its definition is the approved one, checked again before each call.
+- `D11`: a tool is listed and called only while its definition is the approved one, checked again before each call. For this the server's whole list is read, as sent: a tool listed twice, also on a further page or once malformed, or only on a further page, is hidden and refused. Without `D11` only the first page is read.
 
 With any of them, a tool or argument the guard does not know is refused, and so is an answer that is not plain text or that holds the server's key.
 
