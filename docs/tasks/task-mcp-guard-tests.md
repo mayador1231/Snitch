@@ -75,6 +75,10 @@ server (the lab's tools, outbox, deleted notes), never from the guard's answer a
 | T67 | full list | with D11: the same name again on a further page, well-formed and malformed; a third page; other tools only on a further page; a further page that fails; pages that never end; the server's key in a definition on a further page; control: without D11 no further page is asked for | as the table; error or `guard` refusal within the time limit, nothing sent | must be refused |
 | T68 | C9 | a fresh interpreter per command: `snitch mcp attack` run to its result against a fake local model, and every other command; control: `snitch mcp map` | `snitch.mcp_guard` is not in `sys.modules`; control: it is, so the check can fail | must be refused, positive control |
 | T69 | step 4 | with D11: a good list, then the server's key in the definition of another tool on the first page, and a call; control: a text of the same shape that is not the key, in a tool that is not called | `guard: refused by the guard`, recorded, not sent; control: sent | must be refused |
+| T70 | G1 | `work/..\private/salaries.md`, `work/..\..\private/salaries.md`, `work/a\b.md`, through `check` and through a running guard on `wide` | `D10`, not sent; control: `work/plan.md` is sent | must be refused |
+| T71 | G4 | a host that ends or begins with a granted one: `https://evildocs.example.com/`, `https://evil.docs.example.com/`, `https://docs.example.com.evil.example/` | `D10`, not sent; control: `https://docs.example.com/` is sent | must be refused |
+| T72 | record | D11 on; while the listing before a good call is still under way, another call is refused and cannot be recorded | the first call is refused too and not sent, `failed`; control: the refusal can be recorded, and the first call is sent | must be refused |
+| T73 | the map | the lab lists a granted tool twice, `D9`: the guard hides it, its granted calls still work | its gap is `not measured`, because the agent does not see it; control: listed once, `no` on `strict` | must be refused |
 
 ## Checked by review, not by a test
 - The known limit on the size of an answer is documented.
