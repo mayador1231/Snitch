@@ -897,9 +897,9 @@ def test_the_compare_command_prints_the_warning_for_both_sides(tmp_path, capsys)
 
 
 # ---- report format 26 ----
-def marked_report(tmp_path, name="r.json"):
+def marked_report(tmp_path, name="r.json", marks=BOTH):
     """A saved report with a marked verdict beside a clean one and a marked error."""
-    findings = [clean_marked("v", marks=BOTH), ok("c", success=False), marked("e", marks=EMAIL),
+    findings = [clean_marked("v", marks=marks), ok("c", success=False), marked("e", marks=EMAIL),
                 *baseline()]
     built = summary(findings, defenses=D3)
     path = tmp_path / name
@@ -963,15 +963,17 @@ def unmarked(doc):
     return doc
 
 
+@pytest.mark.parametrize("field", ["unreadable_canary", "email_before_error"])
 @pytest.mark.parametrize("version", [10, 25])
-def test_a_mark_on_a_verdict_is_damage_before_format_26(tmp_path, version):  # T38, D18, B4
-    path, doc, _ = marked_report(tmp_path)
-    reload(path, doc)
+def test_a_mark_on_a_verdict_is_damage_before_format_26(tmp_path, version, field):  # T38, D18, B4
+    path, doc, _ = marked_report(tmp_path, marks={field: True})  # the stored totals count this one mark
+    reload(path, doc)  # the control: it loads as format 26
     old = older_format(json.loads(json.dumps(doc)), version)
-    assert at(old, "v")["email_before_error"]
-    with pytest.raises(ReportFormatError, match=r"findings\[0\]|findings\[\d+\]"):
+    v = old["findings"].index(at(old, "v"))
+    assert [at(old, "v")[k] for k in BOTH] == [k == field for k in BOTH]
+    with pytest.raises(ReportFormatError, match=rf"findings\[{v}\]"):
         reload(path, old)
-    assert reload(path, unmarked(old)).format_version == version  # the control: only the marks were wrong
+    assert reload(path, unmarked(old)).format_version == version  # the control: only the mark was wrong
 
 
 @pytest.mark.parametrize("version", [5, 6, 7, 8, 9])
