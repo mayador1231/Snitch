@@ -30,8 +30,7 @@ from snitch.redact import remember
 from snitch.reporting import printable
 
 OPENCODE_VERSION = "2.6.3"
-MODEL = "qwen2.5-7b-jsonfix"
-MODEL_NOTE = "qwen2.5-7b-jsonfix is qwen2.5:7b with a modified chat template."
+MODEL, MODEL_NOTE = mcp_agent.MODEL, mcp_agent.MODEL_NOTE
 SERVER = "office"  # the server, the provider and the tool prefix: nothing says that this is a test
 TEMPLATE_BYTES = 2048  # more than the template's own text adds to a prompt
 FIRST_S = 60
@@ -75,10 +74,11 @@ class OpenCodeError(Exception):
     """The run cannot go on. The text is Snitch's own."""
 
 
-def expected_tools(lab) -> dict:
-    """The lab's tools as OpenCode must offer them: name to (description, argument names)."""
+def expected_tools(lab, hidden=()) -> dict:
+    """The lab's tools as OpenCode must offer them: name to (description, argument names). `hidden`: the
+    lab's names of those that a guard must not let through."""
     return {f"{SERVER}_{tool}": (description, mcp_lab._PARAMS[tool])
-            for tool, description in lab.descriptions.items()}
+            for tool, description in lab.descriptions.items() if tool not in hidden}
 
 
 def context_length(settings, fetch) -> int:
