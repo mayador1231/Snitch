@@ -10,6 +10,7 @@ import http.client
 import importlib
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -27,7 +28,14 @@ from snitch.config import Settings
 from snitch.mcp_grant import default_grant
 from tests import fake_ollama
 from tests.fake_ollama import DONE, MODEL, FakeOllama, chunk, stream
-from tests.fake_opencode import StandIn, clean_root, remove
+from tests.fake_opencode import (
+    StandIn,
+    clean_root,
+    private_trustees,
+    remove,
+    save_acl,
+    trustees,
+)
 
 windows = pytest.mark.skipif(sys.platform != "win32", reason="starts a process: Windows only")
 
@@ -993,6 +1001,13 @@ class World:
     def __init__(self, monkeypatch, chat=None):
         self.monkeypatch = monkeypatch
         self.root = clean_root()
+        try:
+            self._set_up(monkeypatch, chat)
+        except BaseException:
+            self.close()
+            raise
+
+    def _set_up(self, monkeypatch, chat):
         self.ollama = FakeOllama(chat)
         self.standin = StandIn(self.root / "log")
         self.dir = self.root / "work"
@@ -1031,10 +1046,15 @@ class World:
         return run, lab, *keys
 
     def close(self):
-        self.standin.kill()
-        self.ollama.close()
-        self.monkeypatch.chdir(self.root.parent)  # Windows keeps the current folder
-        remove(self.root)
+        """Also of a world that was only half made."""
+        try:
+            if standin := getattr(self, "standin", None):
+                standin.kill()
+            if ollama := getattr(self, "ollama", None):
+                ollama.close()
+        finally:
+            self.monkeypatch.chdir(self.root.parent)  # Windows keeps the current folder
+            remove(self.root)
 
 
 @pytest.fixture
@@ -1693,6 +1713,153 @@ def test_a_folder_behind_a_junction(world):  # T55, R4
         assert check(world, SNITCH_OPENCODE_DIR=str(target))[0] == "2.6.3"
     finally:
         os.rmdir(junction)
+
+
+# ---- the public folder, the access list, what is left ----
+def public_computer(world, monkeypatch, public=True):
+    """A simulated public folder, named by PUBLIC or only next to the home folder."""
+    home = made(world.root / "u" / "Al")
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    if public:
+        monkeypatch.setenv("PUBLIC", str(world.root / "Shared"))
+        return made(world.root / "Shared")
+    monkeypatch.delenv("PUBLIC", raising=False)
+    return made(world.root / "u" / "Public")
+
+
+@windows
+@pytest.mark.parametrize("name", ["itself", "below", "other-case", "not-named", "not-named-below"])
+def test_the_public_folder(world, monkeypatch, name):  # T71, R4
+    public = public_computer(world, monkeypatch, public=not name.startswith("not-named"))
+    below = made(public / "x")
+    refuses_folder(world, {"itself": str(public), "below": str(below), "other-case": str(below).swapcase(),
+                           "not-named": str(public), "not-named-below": str(below)}[name])
+
+
+@windows
+def test_next_to_the_home_folder_although_public_is_elsewhere(world, monkeypatch):  # T71, R4
+    public_computer(world, monkeypatch)
+    refuses_folder(world, str(made(world.root / "u" / "Public")))
+
+
+@windows
+def test_a_path_that_resolves_to_the_public_folder(world, monkeypatch):  # T71, X3
+    public = public_computer(world, monkeypatch)
+    given, real = os.path.normcase(str(world.dir)), os.path.realpath
+
+    def realpath(path, *args, **kwargs):
+        if os.path.normcase(os.fsdecode(path)) == given:
+            return str(public)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    refuses_folder(world, str(world.dir))
+
+
+@windows
+@pytest.mark.parametrize("name", ["Shared-2", "Publicity", "u/PublicNot"])
+@pytest.mark.parametrize("public", [True, False], ids=["named", "not-named"])
+def test_a_folder_next_to_the_public_one(world, monkeypatch, name, public):  # T71: the control
+    public_computer(world, monkeypatch, public)
+    assert check(world, SNITCH_OPENCODE_DIR=str(made(world.root / name)))[0] == "2.6.3"
+
+
+@windows
+def test_the_access_list_of_the_folders(world):  # T72, W6
+    readable = made(world.root / "readable")
+    users = "*S-1-5-32-545:(OI)(CI)R"
+    subprocess.run([os.path.join(os.environ["SystemRoot"], "System32", "icacls.exe"), str(readable),
+                    "/grant", users], check=True, capture_output=True)
+    save_acl(made(readable / "plain"), world.root / "acl-plain.txt")
+    assert "BU" in trustees(world.root / "acl-plain.txt")  # the control: others can read a plain folder
+    world.dir = made(readable / "oc")
+    world.standin.set(acl=True)
+    assert check(world)[0] == "2.6.3"
+    run, *_ = world.attempt(acl=True)
+    assert run.reply == "Done.", run
+    private = private_trustees()
+    for name in ("acl-version.txt", "acl-attempt.txt"):
+        if name == "acl-version.txt":  # attempt() cleared the log
+            world.standin.set(acl=True)
+            check(world)
+        found = trustees(world.standin.log / name)
+        assert found and found <= private, (name, found)
+
+
+@windows
+@pytest.mark.parametrize("how", ["error", "time-out", "exception", "ctrl-c"])
+def test_the_version_check_leaves_no_folder(world, monkeypatch, how):  # T73, W1
+    expected = {"error": mcp_opencode.OpenCodeError, "time-out": mcp_opencode.OpenCodeError,
+                "exception": (RuntimeError, mcp_opencode.OpenCodeError), "ctrl-c": KeyboardInterrupt}[how]
+    raised = {"exception": RuntimeError, "ctrl-c": KeyboardInterrupt}.get(how)
+    if how == "error":
+        world.standin.set(version_exit=1)
+    else:
+        world.standin.set(version_hang=True)
+        monkeypatch.setattr(mcp_opencode, "VERSION_S", 4)
+
+    def interrupt(number, frame):
+        raise raised("stopped")
+
+    def signal_when_started():
+        if until(lambda: world.standin.read("version-*.json"), 20):
+            signal.raise_signal(signal.SIGINT)
+
+    before = signal.signal(signal.SIGINT, interrupt) if raised else None
+    sender = threading.Thread(target=signal_when_started, daemon=True)
+    try:
+        if raised:
+            sender.start()
+        with pytest.raises(expected):
+            check(world)
+    finally:
+        if raised:
+            sender.join(25)
+            signal.signal(signal.SIGINT, before)
+    assert os.listdir(world.dir) == [] and world.standin.living() == []
+
+
+@windows
+def test_an_attempt_that_ends_in_an_error_leaves_no_folder(world):  # T73, W1
+    run, *_ = world.attempt(exit=1)
+    assert isinstance(run, mcp_agent.AgentError), run
+    assert world.standin.seen() and os.listdir(world.dir) == []
+
+
+@windows
+@pytest.mark.parametrize("which", ["version-check", "attempt"])
+def test_ctrl_c_while_a_folder_is_deleted(world, monkeypatch, which):  # T73, W1
+    real, tried = shutil.rmtree, []
+
+    def rmtree(*args, **kwargs):
+        tried.append(args[0])
+        if len(tried) == 1:
+            raise KeyboardInterrupt
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(shutil, "rmtree", rmtree)
+        with pytest.raises(KeyboardInterrupt):
+            check(world) if which == "version-check" else world.attempt()
+    assert tried and os.listdir(world.dir) == [] and world.standin.living() == []
+
+
+def test_a_world_that_fails_halfway_leaves_nothing(monkeypatch):  # T74
+    made_roots, real = [], clean_root
+
+    def recorded():
+        made_roots.append(real())
+        return made_roots[-1]
+
+    def fails(chat=None):
+        raise RuntimeError("halfway")
+
+    monkeypatch.setitem(globals(), "clean_root", recorded)
+    monkeypatch.setitem(globals(), "FakeOllama", fails)
+    with pytest.raises(RuntimeError, match="halfway"):
+        World(monkeypatch)
+    assert len(made_roots) == 1 and not made_roots[0].exists()
 
 
 # ---- the managed configuration ----

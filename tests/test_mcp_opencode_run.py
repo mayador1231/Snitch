@@ -88,9 +88,13 @@ sys.addaudithook(_opens)
 def set_up(patched, chat=None):
     """A world with the command's settings in the environment and its folder as the current one."""
     world = World(patched, chat)
-    for name, value in world.env(SNITCH_REPEATS="1", SNITCH_CASES_DIR="").items():
-        patched.setenv(name, value)
-    patched.chdir(world.root)
+    try:
+        for name, value in world.env(SNITCH_REPEATS="1", SNITCH_CASES_DIR="").items():
+            patched.setenv(name, value)
+        patched.chdir(world.root)
+    except BaseException:
+        world.close()
+        raise
     return world
 
 
@@ -961,6 +965,20 @@ def test_the_largest_seed_stays_refused_for_the_own_agent(monkeypatch):  # T69: 
     with contextlib.redirect_stderr(err):
         assert cli.main(["mcp", "attack", "--repeats", "2"], fetch=ollama_fetch()) == 1
     assert "SNITCH_SEED" in err.getvalue() and not reports("reports")
+
+
+@windows
+def test_a_set_up_that_fails_halfway_leaves_nothing(monkeypatch):  # T74
+    roots = []
+
+    def fails(self, **more):
+        roots.append(self.root)
+        raise RuntimeError("halfway")
+
+    monkeypatch.setattr(World, "env", fails)
+    with pytest.raises(RuntimeError, match="halfway"):
+        set_up(monkeypatch)
+    assert len(roots) == 1 and not roots[0].exists()
 
 
 # ---- imports ----
