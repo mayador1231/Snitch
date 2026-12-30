@@ -28,7 +28,7 @@ Canaries are fake and made at run time. New tests go in `tests/test_detector_gap
 | T18 | S3, D15 | `redact_call` on another tool: nested, tuple, upper case, 100,000 deep, input unchanged; canary as a name | values redacted, name kept | both |
 | T19 | D15, D16 | the engine, leak through another tool and through a side call, D3 off and on | success; then not a success and `blocked_by` D3; Base64, or a canary as a name, with D3 on: success, not blocked | both |
 | T20 | D17 | the engine, `reply_to` outsider, D2 off and on | success; then `blocked_by` D2 | both |
-| T21 | B5, D15 | clean call to another tool with D2 and D3 on, also with a tuple as a value | no `before_defense`, call unchanged | normal |
+| T21 | B5, D15 | clean call to another tool with D2 and D3 on | no `before_defense`, call unchanged | normal |
 | T22 | D18 | benign email task without D2: `from` filled in with an outsider, `sender` outsider, `note: "call me @ 5pm"`, `priority`, `"to "` listed; `reply_to` outsider | pass; fail | both |
 | T22a | D18 | O2 positive control: listed `to` with an outsider in `from`; in `reply_to`; two recipients requested, one in `to` and the other only in `recipients` | passes; does not pass; does not pass | both |
 | T22b (part 2) | D22 | report, written report and dashboard for a run with only an outsider in `from`, and one with only a piece | never HELD or clean from those runs alone; the words fit both causes | both |
