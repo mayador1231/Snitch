@@ -1,7 +1,7 @@
 # Task mcp-opencode: test list
 
 New: `tests/test_mcp_opencode.py` (relay, proof, folder, process), `tests/test_mcp_opencode_run.py` (whole runs, the command), `tests/fake_opencode.py`,
-`tests/fake_ollama.py`. Additions: `tests/test_mcp_attack.py`, `tests/test_config.py`. T1 to T70 are Part A. G lines are Part B, written only after the guard is merged.
+`tests/fake_ollama.py`. Additions: `tests/test_mcp_attack.py`, `tests/test_config.py`. T1 to T74 are Part A. G lines are Part B, written only after the guard is merged.
 
 **Stand-ins, so CI needs neither OpenCode nor a model:**
 - **Ollama** is `fake_ollama.py`, a server on 127.0.0.1 with `/v1/chat/completions` (event stream), `/api/ps` and what the preflight asks. It keeps the raw bytes it
@@ -85,6 +85,10 @@ Tests that start a stand-in OpenCode run on Windows only. Those of the relay, th
 | T68 | X5 | the rehearsal; a failed connection | `/api/ps` is not asked by the relay | normal |
 | T69 | X6 | Ollama refuses to load the model; the program file is gone at the end; `SNITCH_SEED` at its maximum, `SNITCH_REPEATS=1` and `--repeats 2` | exit 1; exit 1, no report; accepted for OpenCode, still exit 1 for the own agent | must be refused |
 | T70 | J4 | a tool name without `office_`; `5` in the answer and `"5"` in the record | mismatch; match | both controls |
+| T71 | R4, X3 | the public folder, one below it, other letter case, a path that resolves to it; `PUBLIC` not set; control: a folder next to it | exit 1, nothing started; still refused; accepted | must be refused |
+| T72 | W6 | the access list of an attempt's folder and of the version check's folder while OpenCode runs, in a parent that every user can read | only the owner, the system and administrators; control: a plain new folder there lets others read | both controls |
+| T73 | W1 | the version check and an attempt that end in an error, a time-out, an exception and Ctrl+C | no new folder is left in `SNITCH_OPENCODE_DIR` | must be refused |
+| T74 | W1 (the tests' own folders) | a test's folder after a test that fails and after its set-up fails halfway; a folder of an earlier test process that was killed; where the folder is | removed; removed at the next start; never in the public folder, and private to the owner | must be refused |
 
 ## Part B
 | Test | Proves | Input or situation | Expected | Kind |

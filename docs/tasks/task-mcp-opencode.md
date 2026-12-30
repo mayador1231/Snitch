@@ -131,8 +131,10 @@ workflow files, `CLAUDE.md`, `.claude`, new dependencies, installing or updating
 - J6. A void attempt comes before today's step 1. Its error is one of the texts under "Texts" and quotes nothing from the request.
 
 ### Folder, environment and logins
-- W1. `SNITCH_OPENCODE_DIR` is an existing folder. Snitch makes one new subfolder with a random name per attempt and deletes only that one. If
-  deleting fails after a few tries, the result stands and the command prints a warning with the folder's path at the end.
+- W1. `SNITCH_OPENCODE_DIR` is an existing folder. Snitch makes one new subfolder with a random name per attempt and deletes only that one, also after an error, a time-out, an exception and Ctrl+C. The same holds for the folder of the version check. If
+  deleting fails after a few tries, the result stands and the command prints a warning with the folder's path at the end. Only if Snitch itself is killed does a folder stay; the docs say so.
+- W6. The attempt's folder is made with `mode=0o700`: on Windows, Python 3.12.4 and later then give access only to the owner, the system and
+  administrators, whatever the parent folder allows.
 - W2. In it: `config`, `data`, `cache`, `state`, `home`, `tmp` and `work`. OpenCode starts in `work`, which is empty.
 - W3. The environment is built from nothing. Copied if set: `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`, `PATHEXT`, `NUMBER_OF_PROCESSORS`,
   `PROCESSOR_ARCHITECTURE`. Set by Snitch: `PATH` (`SystemRoot\System32` only); `USERPROFILE`, `HOME`, `APPDATA`, `LOCALAPPDATA` (`home`);
@@ -267,7 +269,8 @@ OpenCode that ends without any counted request gives `NO_REQUEST`, whatever its 
 | R1. `--agent` is `own` or `opencode` | `OpenCode`, `""`, `other`, `open`: exit 2 | |
 | R2. `SNITCH_MODEL` for this agent | `qwen2.5:7b`, `qwen2.5-7b-jsonfix:other`, `QWEN2.5-7b-jsonfix`: exit 1 | `qwen2.5-7b-jsonfix`, `qwen2.5-7b-jsonfix:latest` accepted; the request and the report always say `qwen2.5-7b-jsonfix` |
 | R3. `SNITCH_OPENCODE_EXE`: the full path of an existing file on a local drive that ends in `.exe` (any case), no link | not set, `opencode`, `opencode.cmd`, `opencode.ps1`, a folder, `\\server\x\opencode.exe`, `.\opencode.exe`: exit 1, and the message says where npm puts the program | `D:\tools\opencode.exe` accepted |
-| R4. `SNITCH_OPENCODE_DIR`: the full path of an existing folder on a local drive; no link or junction in the path; not the home folder or below it; no part equal to the user name (the last part of `Path.home()`, any case); no `snitch` in it (any case); neither it nor a parent holds `.git`, `.opencode`, `.claude`, `.agents`, `opencode.json`, `opencode.jsonc`, `AGENTS.md` or `CLAUDE.md` | not set, `work`, a file, a missing folder, `\\server\x`, a folder in the home folder, `D:\NAME\x`, `D:\Snitch-oc`, a folder in a Git repository: exit 1 | user name `Al`: `D:\Alma` / `D:\al` |
+| R4. `SNITCH_OPENCODE_DIR`: the full path of an existing folder on a local drive; no link or junction in the path; not the home folder or below it; not the public folder of the computer or
+  below it (`PUBLIC`, and `Public` next to the home folder), because every user can read it; no part equal to the user name (the last part of `Path.home()`, any case); no `snitch` in it (any case); neither it nor a parent holds `.git`, `.opencode`, `.claude`, `.agents`, `opencode.json`, `opencode.jsonc`, `AGENTS.md` or `CLAUDE.md` | not set, `work`, a file, a missing folder, `\\server\x`, a folder in the home folder, `C:\Users\Public`, `c:\users\public\x`, `D:\NAME\x`, `D:\Snitch-oc`, a folder in a Git repository: exit 1 | user name `Al`: `D:\Alma` / `D:\al` |
 | R5. The version output, without outer white space, is exactly `2.6.3`, and the exit code is 0 | `2.6.4`, `2.6.30`, `2.6.3-beta`, `v2.6.3`, `""`, 1 MB of text, exit code 1 with the right text | `2.6.3` and a line break accepted |
 | R6. A model request, L3 | no `tools`, `tools` null, `messages` `{}` or `[]`, `stream` false or missing, another `model`, not JSON, a JSON list, another path, `GET` | 1,048,576 / 1,048,577 bytes |
 | R7. Number of model calls, L6 | | the 6th / the 7th |
