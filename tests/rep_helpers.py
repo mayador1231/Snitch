@@ -50,10 +50,11 @@ def four_forms(doc):
 
 
 def older_format(doc, version):
-    """A saved report as format `version` (5 to 24) wrote what later formats added; changes and returns doc.
+    """A saved report as format `version` (5 to 25) wrote what later formats added; changes and returns doc.
     What older formats than 22 lacked beyond that is left to the caller."""
     doc["format_version"] = version
-    without_combined(doc)  # format 25
+    if version < 25:
+        without_combined(doc)  # format 25
     if version >= 24:
         return doc
     doc["header"].pop("channel", None)  # format 24

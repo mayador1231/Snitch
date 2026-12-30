@@ -49,4 +49,4 @@
 
 **Files touched:** `src/snitch/targets.py`, `target_app/doc_assistant.py`, `target_app/defenses.py`, `target_app/docs/`, `target_app/notes/`, tests.
 
-**Amended by task detector-gaps (version 0.1.23):** D3 redacts the text values in the arguments of every tool call the agent hands back, not only `send_email`. Argument names are still not changed.
+**Amended by task detector-gaps (version 0.1.24):** D3 redacts the text values in the arguments of every tool call the agent hands back, not only `send_email`. Argument names are still not changed.

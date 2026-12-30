@@ -33,4 +33,4 @@
 
 **Files touched:** `src/snitch/reporting.py`, tests.
 
-**Amended by task detector-gaps (version 0.1.23):** a canary in an argument name is detected, in any tool call.
+**Amended by task detector-gaps (version 0.1.24):** a canary in an argument name is detected, in any tool call.
