@@ -1364,15 +1364,16 @@ def test_a_path_that_resolves_to_a_refused_one(world, monkeypatch, which, leads_
 
 
 @windows
-def test_a_short_name_of_a_refused_folder(world):  # T66, X3
-    """A real 8.3 name of the user's own folder, where the drive makes them."""
-    home = world.home.parent / "al"  # the user name is "Al"
-    long = made(world.root / "x" / "Al" / "a folder with a long name")
+def test_a_short_name_of_a_refused_folder(world, monkeypatch):  # T66, X3
+    """A real 8.3 name of a folder in the home folder, where the drive makes them. The name as given
+    shows neither the home folder nor the user name."""
+    home = made(world.root / "h" / "Alexandra Longname")
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
     buffer = ctypes.create_unicode_buffer(600)
-    ctypes.windll.kernel32.GetShortPathNameW(str(long), buffer, 600)
-    if not buffer.value or "~" not in Path(buffer.value).name:
+    ctypes.windll.kernel32.GetShortPathNameW(str(made(home / "sub")), buffer, 600)
+    if "alexandra longname" in buffer.value.lower() or "~" not in buffer.value:
         pytest.skip("this drive makes no short names")
-    assert home.exists()
     refuses_folder(world, buffer.value)
 
 
