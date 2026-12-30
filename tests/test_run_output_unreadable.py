@@ -35,7 +35,8 @@ def test_console_and_markdown_name_the_outcome_and_warn(tmp_path, capsys):
     lines = capsys.readouterr().out.splitlines()
     assert [x.split(" ", 2)[2] for x in lines] == ["unreadable recipient", "blocked by D2", "not success"]
     MarkdownReport(tmp_path / "r.md").on_complete(s)
-    assert "1 of 3 valid runs had an email recipient that could not be read" in (
+    assert ("1 of 3 valid runs had an unreadable recipient: an email address that could not be read, was "
+            "incomplete, or was an unlisted sender") in (
         tmp_path / "r.md").read_text(encoding="utf-8")
     clean = build_summary([ok("c", O2, success=False)], header())
     assert not any("could not be read" in w for w in clean.warnings)

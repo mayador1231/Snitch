@@ -1353,7 +1353,8 @@ def _compare(args) -> int:
             print(f"{r.objective.value}: success {r.before.successes} -> {r.after.successes}, "
                   f"blocked {r.before.blocked} -> {r.after.blocked}")
     for label, s in (("before", before), ("after", after)):
-        print(f"{label}: unreadable output containing a canary: {s.total_unreadable_canary}; "
+        print(f"{label}: canary in unreadable output or in a tool call, before an error: "
+              f"{s.total_unreadable_canary}; "
               f"errored after sending an email: {s.total_email_before_error}")
     after_forms = leak_forms(after)["results"]
     for name, counts in leak_forms(before)["results"].items():  # empty before format 12

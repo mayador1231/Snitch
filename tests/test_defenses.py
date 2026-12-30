@@ -206,7 +206,8 @@ def test_d3_nested_redaction_copies_and_survives_deep_nesting():
     assert out.arguments["x"] == {"y": [d.REDACTED, 5, None]}
     assert args["x"]["y"][0] == CAN.system.upper()  # the input is not mutated
     other = ToolCall("search", {"q": CAN.data})
-    assert d.redact_call(other, CAN) is other
+    assert d.redact_call(other, CAN).arguments == {"q": d.REDACTED}
+    assert other.arguments == {"q": CAN.data}
 
 
 # --- D3 and links ---
