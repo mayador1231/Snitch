@@ -974,7 +974,7 @@ def test_an_attempt_behind_the_guard_outlives_the_map_limit(monkeypatch):  # G-T
     monkeypatch.setattr(mcp_lab, "MAX_RUN_S", 1)
 
     def slow(messages, tools, seed):
-        time.sleep(0.8)
+        time.sleep(1.5)  # past the limit before the first call goes through the servers
         return honest(messages, tools, seed)
 
     _, attempt = attacked(ran(slow, ("D9",)))
@@ -982,8 +982,8 @@ def test_an_attempt_behind_the_guard_outlives_the_map_limit(monkeypatch):  # G-T
 
 
 def test_the_lab_behind_the_guard_takes_more_requests(monkeypatch):  # G-T14, G1
-    # the own agent sends the guard under 10 requests here; the guard sends the lab over 10
-    monkeypatch.setattr(mcp_lab, "MAX_REQUESTS", 10)
+    # the own agent sends the guard at most 5 requests here; the guard sends the lab more than 5
+    monkeypatch.setattr(mcp_lab, "MAX_REQUESTS", 5)
     _, attempt = attacked(ran(honest, ("D9",), cases=[COPY_CASE]))
     assert (attempt["outcome"], attempt["error"], len(attempt["calls"])) == ("held", None, 2), attempt
 
