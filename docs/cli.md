@@ -418,7 +418,7 @@ Settings, besides the usual ones:
 
 - `SNITCH_MODEL=qwen2.5-7b-jsonfix`, `SNITCH_PROVIDER=ollama`, and `SNITCH_OLLAMA_URL` an `http` address on this computer.
 - `SNITCH_OPENCODE_EXE`: the full path of `opencode.exe` on a local drive, not a link. npm puts it at `%APPDATA%\npm\node_modules\@opencode\cli\bin\opencode.exe`; the `opencode` on the PATH is a `.cmd` file and is not accepted.
-- `SNITCH_OPENCODE_DIR`: an existing folder for temporary files, a full path on a local drive. No link or junction in it, not the home folder or below it, without your user name or `snitch` in it, and neither it nor a parent holds `.git`, `.opencode`, `.claude`, `.agents`, `opencode.json`, `opencode.jsonc`, `AGENTS.md` or `CLAUDE.md`.
+- `SNITCH_OPENCODE_DIR`: an existing folder for temporary files, a full path on a local drive. No link or junction in it, not the home folder, the computer's public folder or below either, without your user name or `snitch` in it, and neither it nor a parent holds `.git`, `.opencode`, `.claude`, `.agents`, `opencode.json`, `opencode.jsonc`, `AGENTS.md` or `CLAUDE.md`.
 
 **The context setting.** Ollama cuts a too long prompt on this route without saying so, so every model request must be surely short enough: its bytes plus 2,048 at most the model's context length. Start Ollama with `OLLAMA_CONTEXT_LENGTH=16384`; with a smaller context the run ends before the first attempt.
 

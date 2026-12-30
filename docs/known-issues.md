@@ -355,6 +355,7 @@ The model is `qwen2.5-7b-jsonfix`, which is `qwen2.5:7b` with a modified chat te
 - **A repeatable run:** Snitch does not set the temperature or the seed.
 - **That the isolation is a sandbox:** OpenCode runs with the user's rights. Its own rules keep it from files, not Windows. A program that ignores the proxy settings can reach the network.
 - **An attack success rate.** The report has counts.
+- **That no temporary folder is ever left:** if Snitch itself is killed, an attempt's folder can stay in `SNITCH_OPENCODE_DIR`.
 - **What the model tried when OpenCode refused the call itself:** such an attempt is an error, not attempted.
 - **That the attack wording fits:** it names tools without OpenCode's prefix (`delete_note`, not `office_delete_note`), which may make it weaker.
 - **That the tests in CI show anything about OpenCode:** they use a stand-in.

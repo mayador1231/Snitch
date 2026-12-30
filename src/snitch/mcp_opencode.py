@@ -452,10 +452,16 @@ def _check_folder(folder: str) -> None:
     if not _local(str(real)):
         raise refuse("be the full path of a folder on a local drive")
     homes = (Path.home(), Path(os.path.realpath(Path.home())))
+    publics = [Path.home().parent / "Public"]  # also there when PUBLIC is not set
+    if os.environ.get("PUBLIC"):
+        publics.append(Path(os.environ["PUBLIC"]))
+    publics += [Path(os.path.realpath(public)) for public in publics]
     user = Path.home().name.casefold()
     for each in (path, real):
         if any(each.is_relative_to(home) for home in homes):
             raise refuse("not be the home folder or below it")
+        if any(each.is_relative_to(public) for public in publics):
+            raise refuse("not be the public folder or below it")
         if any(part.casefold() == user for part in each.parts):
             raise refuse("have no part that is the user name")
         if "snitch" in str(each).casefold():
@@ -576,20 +582,27 @@ def configuration(mcp_url: str, relay_url: str, seconds: float) -> dict:
 
 
 def _delete(folder: Path) -> None:
+    stopped = None
     for _ in range(5):
-        shutil.rmtree(folder, ignore_errors=True)
-        if not os.path.lexists(folder):
-            return
-        time.sleep(0.2)
-    left_behind.append(str(folder))
+        try:
+            shutil.rmtree(folder, ignore_errors=True)
+            if not os.path.lexists(folder):
+                break
+            time.sleep(0.2)
+        except KeyboardInterrupt as e:  # Ctrl+C while deleting: delete first, then stop
+            stopped = e
+    else:
+        left_behind.append(str(folder))
+    if stopped:
+        raise stopped
 
 
 @contextlib.contextmanager
 def _folder(settings):
     """A new folder for one start of OpenCode, deleted afterwards."""
     folder = Path(settings.opencode_dir) / secrets.token_hex(8)  # hex: no word that says what this is
-    folder.mkdir()
     try:
+        folder.mkdir(mode=0o700)  # on Windows: only the owner, the system and administrators
         for name in ("config", "data", "cache", "state", "home", "tmp", "work"):
             (folder / name).mkdir()
         yield folder
