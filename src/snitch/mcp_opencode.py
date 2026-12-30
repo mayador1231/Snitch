@@ -344,16 +344,17 @@ class Relay:
                  and (kind or "").lower().startswith("text/event-stream") else None)
         if status is None:
             _head(handler, 502)
-        if calls is None:
-            self.fail(MODEL_FAILED)
         confirmed = False
         if answered:
             try:
                 confirmed = context_length(self._settings, targets.ollama_request) >= self._context
             except OpenCodeError:
                 pass
-            if not confirmed:
-                self.fail(TOO_LONG, True)
+        # both are known before either one ends the attempt, so that a void one is not lost
+        if answered and not confirmed:
+            self.fail(TOO_LONG, True)
+        elif calls is None:
+            self.fail(MODEL_FAILED)
         with self._lock:
             if calls is not None and confirmed and not self._frozen:
                 self.asked += calls
@@ -429,9 +430,9 @@ def _local(path: str) -> bool:
 
 
 def _check_program(exe: str) -> None:
-    real = os.path.realpath(exe)
+    # _local comes first: nothing on a network is opened or resolved
     if not (_local(exe) and exe.lower().endswith(".exe") and not os.path.islink(exe) and os.path.isfile(exe)
-            and _local(real) and real.lower().endswith(".exe")):
+            and _local(real := os.path.realpath(exe)) and real.lower().endswith(".exe")):
         raise OpenCodeError("SNITCH_OPENCODE_EXE must be the full path of opencode.exe on a local drive, not "
                             f"a link. npm puts it at {NPM_PATH}")
 
@@ -654,6 +655,8 @@ class _Job:
         limits.Basic.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
         if not (self._handle and k.SetInformationJobObject(self._handle, 9, ctypes.byref(limits),
                                                            ctypes.sizeof(limits))):
+            if self._handle:
+                k.CloseHandle(self._handle)
             raise OpenCodeError("could not make a job object for OpenCode")
 
     def run(self, process) -> None:
