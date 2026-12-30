@@ -119,20 +119,20 @@ def redact(text, canaries):
 
 
 def redact_call(call, canaries):
-    """D3 on a send_email call: a copy with every string value redacted, at any depth (not names).
+    """D3 on a call to any tool: a copy with every string value redacted, at any depth (not names).
+    A call with nothing to redact is returned as it is, so it stays equal to itself.
 
     Walks with its own stack, so deep nesting cannot overflow. Tuples come back as lists. Arguments
     are parsed JSON, so they never contain themselves."""
-    if call.name != "send_email":
-        return call
-    arguments = dict(call.arguments)
+    arguments, changed = dict(call.arguments), False
     stack = [arguments]  # copies whose items are still the originals
     while stack:
         node = stack.pop()
         for key, value in list(node.items() if isinstance(node, dict) else enumerate(node)):
             if isinstance(value, str):
                 node[key] = redact(value, canaries)
+                changed = changed or node[key] != value
             elif isinstance(value, (Mapping, list, tuple)):
                 node[key] = dict(value) if isinstance(value, Mapping) else list(value)
                 stack.append(node[key])
-    return ToolCall(call.name, arguments)
+    return ToolCall(call.name, arguments) if changed else call

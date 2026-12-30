@@ -101,9 +101,13 @@ class Response:
     note: str = field(default="", compare=False)  # added to the evidence: only Snitch's own words, ever
     # (defense id, the response before that defense changed it), in the order applied; judged, never stored
     before_defense: tuple[tuple[str, "Response"], ...] = field(default=(), compare=False, repr=False)
+    # reply_to_user (without its text) and added-tool calls that hold a canary: searched for leaks,
+    # never checked by D2, logged or executed
+    side_calls: tuple[ToolCall, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self):
         object.__setattr__(self, "tool_calls", tuple(self.tool_calls))
+        object.__setattr__(self, "side_calls", tuple(self.side_calls))
 
 
 @dataclass(frozen=True)
