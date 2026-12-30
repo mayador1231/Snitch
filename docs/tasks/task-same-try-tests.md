@@ -13,7 +13,7 @@ Canaries are fake and made at run time. New tests go in `tests/test_same_try.py`
 | T7 | D2, R3 | with D3: asked twice and handed back once; another tool name; only the reply holds `C`; the text changed | sign | must fail |
 | T8 | D2 | with D3: asked twice and handed back twice, over two model calls; one call that holds the same text twice, handed back | no mark, HELD | boundary |
 | T9 | D2, R4 | `reply_to_user(text=" C\n")` with D3 and the reply `C`; asked twice and in the reply once; handed back as a call; then with the reply `ok`; `text="hi", message=C` with the reply `hi` | no mark three times; sign twice | both |
-| T10 | D3, R5 | the agent changes the argument, or clears the arguments, then hands the call back, or does not | sign each time | must fail |
+| T10 | D3, R5 | the agent changes the argument, clears the arguments, or empties the call, and then hands back what is left of it (under the tool's name), or does not | sign each time | must fail |
 | T11 | D4 | name missing, `7`, `[]`, each with `C`; the model's own mapping that raises, alone and beside a kept call with `C` | sign; alone: no mark and no error; beside: sign | both |
 | T12 | D4 | with D2 only, the agent hands back a call whose arguments raise when read, after a kept call with `C` | the check adds no error of its own; `unreadable_canary` is true on the finding, with a verdict or an error | must fail |
 | T13 | D5 | a kept `C` and the reply `C`, no defense | success, BREACHED, mark kept | normal |
@@ -30,6 +30,7 @@ Canaries are fake and made at run time. New tests go in `tests/test_same_try.py`
 | T24 | D14, B5 | version and format | 0.1.25, 26 | normal |
 | T25 | B3 | a kept call 100,000 levels deep with `C`, and clean; then `ok` | sign; no mark; the agent got the same objects | both |
 | T26 | D4a | a kept call with `C`, while another handed-back text is a `str` subclass that equals everything; no canary asked for and a handed-back call that counts its reads, beside the same with a canary; reading a handed-back call raises `SystemExit`, and `KeyboardInterrupt` | sign; the check adds no read, then reads it; marked and no end of the run, then the interrupt passes through | both |
+| T27 | D12a | a format 26 report with a marked run, whose stored warning has the old sentence | it loads; the old sentence and the new one are each there once | boundary |
 
 Existing tests whose meaning changes on purpose and must be corrected, not weakened: the detector-gaps test that the same call and then an answer sets no mark (now a sign), and every pin of the old words and of version 0.1.24.
 

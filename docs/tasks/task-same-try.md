@@ -55,6 +55,7 @@ A canary in unreadable model output, or in a tool call that the agent keeps to i
 - D11. `reporting.py` and `cli.py`, the counts line and the line of `compare`: `canary in unreadable output or in a tool call that was not judged: {n}` in place of `canary in unreadable output or in a tool call, before an error: {n}`. The rest of the line stays.
 - D12. `reporting.py`, `KNOWN_LIMITATIONS`, the entry on unreadable output becomes: `An unreadable output that holds a canary is counted on its own and is never a success by itself. Since Snitch 0.1.24 a tool call other than send_email that held a canary before an error is counted with it. Since Snitch 0.1.25 a try that still answered is counted too: for unreadable output, and for a tool call with a canary that the agent did not hand back.`
 - D13. Comments and docstrings that say a mark comes only from an error are corrected (`models.py`, `engine.py`, `targets.py`).
+- D12a. A report saved by 0.1.23 or 0.1.24 keeps its stored warning as it was, and the new sentence is added when it is loaded, so both are shown. Both are true; no code matches old sentences.
 
 **Docs and version**
 - D14. Version 0.1.25 in `pyproject.toml` and `src/snitch/__init__.py`. `FORMAT_VERSION` stays 26.
