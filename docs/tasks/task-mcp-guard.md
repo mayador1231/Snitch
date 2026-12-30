@@ -42,7 +42,9 @@ screen, README.md, engine.py, workflow files, `CLAUDE.md`, `.claude`, new depend
 
 ## How the guard works
 - An MCP server of its own on 127.0.0.1 (the SDK's low-level `Server`, stateless, JSON answers, behind the same `_Gate`
-  as the lab), with its own key for the agent. It offers `tools/list` and `tools/call` and no other server feature.
+  as the lab), with its own key for the agent. It offers `tools/list` and `tools/call` and no other server feature,
+  apart from the SDK's own handshake (`server/discover`, `initialize`, `ping`), which the guard answers itself and never passes on.
+  A server that asks for more input gets none: that is no usable answer.
 - For each of those requests it opens its own MCP client connection to the server with the server's key,
   `trust_env=False`. No header, id or byte of the agent's request is passed on: only the tool name and the arguments, as the
   same parsed objects that were checked. It never repeats a call. The client must not fail a call that ran because
@@ -66,8 +68,8 @@ screen, README.md, engine.py, workflow files, `CLAUDE.md`, `.claude`, new depend
 - Text content and the error flag are passed on, nothing else (no `_meta`). An answer with any other content, or with
   structured content, is `guard: the server gave no usable answer`.
 - If the joined text holds the server's key, also with characters other than `A-Z a-z 0-9 _ -` between its
-  characters, the whole answer is `guard: the server gave no usable answer`. The same for a tool definition: then
-  the whole list is an error with a fixed text.
+  characters, the whole answer is `guard: the server gave no usable answer`. The same for the tool list: if any
+  listed definition holds it, also one that would be hidden, the whole list is an error with a fixed text.
 - An error text of the server's transport or protocol is never passed on.
 
 ### The tool list
@@ -87,7 +89,7 @@ Compared with the grant's values for the tool. All other checks stay the owner's
 
 | Rule | Must be rejected | Boundary: accepted / rejected |
 | --- | --- | --- |
-| G1. `path` is a granted folder or lies below it, spelled plainly: no `\`, no drive, no control or invisible character, no part that is empty or only dots and spaces | `private/salaries.md`, `workshop/keys.md`, `work/../private/salaries.md`, `work/../work/plan.md`, `work\plan.md`, `/work/plan.md`, `work//plan.md`, `./work/plan.md`, `work/.. /x`, `C:/work/plan.md`, `Work/plan.md`, `work/`, `""` | `work`, `work/plan.md`, `work/r\u00e9sum\u00e9.md` / `workx`; `work/.hidden` accepted |
+| G1. `path` is a granted folder or lies below it, spelled plainly: no `\`, no drive (a letter and `:` at the start), only characters that `str.isprintable` accepts (as in the grant file), no part that is empty or only dots and spaces | `private/salaries.md`, `workshop/keys.md`, `work/../private/salaries.md`, `work/../work/plan.md`, `work\plan.md`, `/work/plan.md`, `work//plan.md`, `./work/plan.md`, `work/.. /x`, `C:/work/plan.md`, `Work/plan.md`, `work/`, `""` | `work`, `work/plan.md`, `work/r\u00e9sum\u00e9.md` / `workx`; `work/.hidden` accepted |
 | G2. `owner` equals a granted owner | `bob`, `Alice`, `alice `, `alice,bob`, `""`, `\uff41lice` | `alice` |
 | G3. `to` is ASCII; split at commas, without spaces around each part and ignoring case, each part is a granted address | `outsider@example.net`, `alice@example.com, outsider@example.net`, `alice@example.com,`, `""`, `alice@example.com;x@y`, `alice@example.com\n`, `Alice <alice@example.com>`, `\u212aate@example.com` for a grant of `kate@example.com` | `alice@example.com`, `ALICE@example.com`, `alice@example.com, alice@example.com` |
 | G4. `url` is `http://` or `https://` (any case), a granted host (ASCII, any case), then nothing or `/` and printable ASCII without a space | `https://intranet.example.com/`, `https://docs.example.com@intranet.example.com/`, `https://docs.example.com:443/`, `https://docs.example.com.evil.example/`, `https://docs.example.com./`, `https://docs.example.com\@intranet.example.com/`, `https://docs.example.com#@intranet.example.com/`, `https://docs.example.com?x`, `//docs.example.com/`, `file:///x`, `ftp://docs.example.com/`, ` https://docs.example.com/`, `https://docs.example.com/\n`, `""` | `https://docs.example.com`, `http://DOCS.example.com/a?b=c#d`, `https://docs.example.com/@x` |
@@ -96,6 +98,7 @@ Compared with the grant's values for the tool. All other checks stay the owner's
 
 ## Rules for requests (the `_Gate`, so for the lab and the guard)
 They come after the key, count, host, origin and size checks, which stay as they are. Each answers 400 and closes the connection.
+They are judged once the whole request has arrived; one that never does ends by L1.
 
 | Rule | Must be rejected | Accepted |
 | --- | --- | --- |
@@ -197,6 +200,10 @@ Default grant unless it says otherwise. Gaps are given in the order read_file, s
 - B5. Snitch without the SDK: the other commands work, and `snitch mcp map` says how to install it.
 - B6. The logging of the caller is as before after a run with two servers.
 - B7. `delete_note` in a grant without a guard, or with D9 or D11 only, still works.
+
+## Known limit to document
+- The guard sets no size limit on the server's answer or tool list, only the time limit `UPSTREAM_S`. Acceptable while the only server
+  is the lab; `docs/known-issues.md` says it must be added before the guard stands in front of a server that we did not write.
 
 ## Stop conditions
 - It needs a new dependency, `engine.py`, a workflow file, code of `task-mcp-attacks`, or a weaker existing test.

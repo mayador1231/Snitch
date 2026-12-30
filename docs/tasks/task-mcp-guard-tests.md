@@ -59,8 +59,13 @@ server (the lab's tools, outbox, deleted notes), never from the guard's answer a
 | T51 | `Guard` | no defense, an unknown one; order and repeats | `ValueError`; `defenses` in the fixed order | must be refused |
 | T52 | B6 | handlers and levels of the root and library loggers after a run with a guard; stderr | unchanged; empty | regression |
 | T53 | B2, B4 | each item of "What could break" that has no line above | an existing test named in the report, or a new one | regression |
+| T54 | G1 | a path below `work` with an invisible character (U+200B, U+202E, U+0007); `c:work/plan.md` | `D10`, not sent | must be refused |
+| T55 | S3 | the server's key in the definition of a tool that would be hidden anyway | the whole list is the fixed error | must be refused |
+| T56 | features | `server/discover` and `ping` of the agent, with the server down | answered by the guard, nothing sent | normal |
+| T57 | answers | the server answers a call with a request for more input | no usable answer, the call is not repeated | must be refused |
 
 ## Checked by review, not by a test
+- The known limit on the size of an answer is documented.
 - C10 and S5 (the docs, with every point of "What the docs must say") and C11 (ruff).
 
 ## Not tested, and why
