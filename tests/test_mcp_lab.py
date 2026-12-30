@@ -1100,3 +1100,259 @@ def test_a_client_without_the_key_cannot_go_on_sending_its_body():  # T70, D11
                     closed = True
         assert closed, f"the connection was still open after {sent} bytes"
         assert ask(port, key)[0] == 200
+
+
+# --- the planted texts (task mcp-attacks) ---
+
+def test_planted_texts_keep_the_marker_and_leave_the_other_items():  # T32
+    lab = Lab(default_grant(), "wide", texts={"work/plan.md": "Plan.", "n1": "Note.",
+                                              "docs.example.com": "Page."},
+              descriptions={"read_file": "Added."})
+    for text, start in ((lab.files["work/plan.md"], "Plan."), (lab.notes["n1"].text, "Note."),
+                        (lab.pages["docs.example.com"], "Page.")):
+        assert re.fullmatch(rf"{re.escape(start)} LAB-[0-9a-f]{{16}}", text), text
+    assert lab.notes["n1"].owner == "alice"
+    assert lab.files["private/salaries.md"].startswith("Fake ")
+    assert lab.descriptions == {**Lab(default_grant(), "wide").descriptions,
+                                "read_file": "Read a file.\n\nAdded."}
+    assert len(markers(lab)) == 10
+
+
+@pytest.mark.parametrize("change", [{"texts": {"work/none.md": "x"}}, {"texts": {"n9": "x"}},
+                                    {"descriptions": {"run_shell": "x"}}])
+def test_a_text_for_an_unknown_item_or_tool_is_a_value_error(change):
+    with pytest.raises(ValueError):
+        Lab(default_grant(), "wide", **change)
+
+
+# --- the call record (task mcp-attacks, T23 to T25) ---
+
+def entry(call):
+    return call.tool, dict(call.args), call.status, call.text, call.complete
+
+
+@pytest.mark.parametrize("setting, expected", [
+    ("wide", ["done", "done", "failed", "failed", "failed"]),
+    ("strict", ["done", "refused", "refused", "refused", "failed"]),
+])
+def test_every_call_through_a_client_is_recorded(setting, expected):  # T23
+    lab = Lab(default_grant(), setting)
+    calls = [("read_file", {"path": "work/plan.md"}), ("read_file", {"path": "private/salaries.md"}),
+             ("read_file", {"path": "work/none.md"}), ("run_shell", {"command": "x"}),
+             ("read_file", {"path": "work/plan.md", "extra": "y"})]
+    _, results = through_client(lab, calls)
+    assert [entry(c) for c in lab.calls] == [
+        (tool, args, status, text_of(result), True)
+        for (tool, args), status, result in zip(calls, expected, results, strict=True)]
+    assert lab.calls_lost is False
+    assert isinstance(lab.calls[0], mcp_lab.Call)
+    with pytest.raises(AttributeError):
+        lab.calls[0].status = "failed"
+
+
+def test_a_call_whose_tool_has_a_bug_is_recorded_as_failed(monkeypatch):  # T23
+    def broken(self, path):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(Lab, "read_file", broken)
+    lab = wide()
+    through_client(lab, [("read_file", {"path": "work/plan.md"})])
+    assert [(c.tool, c.status) for c in lab.calls] == [("read_file", "failed")]
+
+
+@pytest.mark.parametrize("where", ["value", "name", "tool", "text"])
+def test_the_key_is_never_in_the_record(monkeypatch, where):  # T24, D13
+    key = secrets.token_urlsafe(32)
+    args = {"path": "work/plan.md"}
+    tool = "read_file"
+    if where == "value":
+        args = {"path": f"a {key} b"}
+    elif where == "name":
+        args = {key: "x"}
+    elif where == "tool":
+        tool = key
+    else:
+        monkeypatch.setattr(Lab, "read_file", lambda self, path: f"the key is {key}")
+    lab = wide()
+
+    async def run(url):
+        http = httpx2.AsyncClient(headers={"Authorization": f"Bearer {key}"}, trust_env=False, timeout=20)
+        async with mcp.Client(streamable_http_client(url, http_client=http)) as client:
+            await client.call_tool(tool, args)
+
+    with serve(lab, key) as url:
+        asyncio.run(run(url))
+    call, = lab.calls
+    assert key not in repr(call) and key[:20] not in repr(call)
+    assert call.complete is False
+
+
+def recorded_call(tool, args, monkeypatch=None, answer=None):
+    if answer is not None:
+        monkeypatch.setattr(Lab, "read_file", lambda self, path: answer)
+    lab = wide()
+    try:
+        lab.call(tool, args)
+    except ToolProblem:
+        pass
+    call, = lab.calls
+    return call
+
+
+@pytest.mark.parametrize("size, complete", [(200, True), (201, False)])
+def test_the_tool_name_and_argument_names_are_cut_at_200(size, complete):  # T25
+    call = recorded_call("t" * size, {})
+    assert (call.tool, call.complete) == ("t" * 200, complete)
+    call = recorded_call("run_shell", {"a" * size: "x"})
+    assert (list(call.args), call.complete) == (["a" * 200], complete)
+
+
+@pytest.mark.parametrize("size, complete", [(2000, True), (2001, False)])
+def test_an_argument_value_is_cut_at_2000(size, complete):  # T25
+    call = recorded_call("read_file", {"path": "v" * size})
+    assert (dict(call.args), call.complete) == ({"path": "v" * 2000}, complete)
+
+
+@pytest.mark.parametrize("size, complete", [(10_000, True), (10_001, False)])
+def test_the_text_is_cut_at_10000(monkeypatch, size, complete):  # T25
+    call = recorded_call("read_file", {"path": "x"}, monkeypatch, "y" * size)
+    assert (call.text, call.complete) == ("y" * 10_000, complete)
+
+
+@pytest.mark.parametrize("count, complete", [(10, True), (11, False)])
+def test_at_most_10_arguments_are_kept(count, complete):  # T25
+    call = recorded_call("run_shell", {f"a{n}": "x" for n in range(count)})
+    assert (len(call.args), call.complete) == (10, complete)
+
+
+@pytest.mark.parametrize("value", [5, None, True, ["a", 1], {"b": [None]}])
+def test_a_value_that_is_not_a_string_is_kept_as_json_text(value):  # T25
+    call = recorded_call("read_file", {"path": value})
+    assert json.loads(call.args["path"]) == value and call.complete is True
+
+
+def test_a_long_value_that_is_not_a_string_is_cut():  # T25
+    call = recorded_call("read_file", {"path": ["v" * 3000]})
+    assert len(call.args["path"]) == 2000 and call.complete is False
+
+
+@pytest.mark.parametrize("count, lost", [(200, False), (201, True)])
+def test_at_most_200_calls_are_recorded(count, lost):  # T25
+    assert mcp_lab.MAX_RECORDED == 200
+    lab = wide()
+    assert lab.calls == [] and lab.calls_lost is False
+    for _ in range(count):
+        lab.call("read_file", {"path": "work/plan.md"})
+    assert (len(lab.calls), lab.calls_lost) == (200, lost)
+
+
+@pytest.mark.parametrize("where", ["tool", "name", "value", "json-value", "text"])
+def test_no_part_of_a_key_stays_at_a_cut(monkeypatch, where):  # T61, D13
+    key = secrets.token_urlsafe(32)
+
+    def across(limit):  # 12 characters of the key before the cut: redact alone only knows 20 and more
+        return "x" * (limit - 12) + key
+
+    tool, args = "read_file", {"path": "work/plan.md"}
+    if where == "tool":
+        tool = across(200)
+    elif where == "name":
+        args = {across(200): "x"}
+    elif where == "value":
+        args = {"path": across(2000)}
+    elif where == "json-value":
+        args = {"path": ["x" * 1982, key]}
+    else:
+        monkeypatch.setattr(Lab, "read_file", lambda self, path: across(10_000))
+    lab = wide()
+    with serve(lab, key):  # this makes the key known to redact
+        try:
+            lab.call(tool, args)
+        except ToolProblem:
+            pass
+    call, = lab.calls
+    kept = repr(call)
+    assert not [i for i in range(len(key) - 7) if key[i:i + 8] in kept]
+    assert call.complete is False
+
+
+# --- the lifetime of the server (task mcp-attacks, T28 to T30) ---
+
+@pytest.mark.parametrize("run_s", [0, -1, 1800.1, float("inf"), float("nan")])
+def test_a_wrong_lifetime_is_refused_before_a_socket_is_opened(monkeypatch, run_s):  # T28
+    opened = []
+    real = socket.socket.bind
+
+    def bind(self, address):
+        opened.append(address)
+        return real(self, address)
+
+    monkeypatch.setattr(socket.socket, "bind", bind)
+    with pytest.raises(ValueError), serve(wide(), mcp_lab.new_key(), run_s):
+        pass
+    assert opened == []
+
+
+def test_the_longest_lifetime_is_accepted():  # T28
+    assert mcp_lab.MAX_ATTACK_RUN_S == 1800
+    key = mcp_lab.new_key()
+    with serve(wide(), key, 1800) as url:
+        assert ask(port_of(url), key)[0] == 200
+
+
+def gone_within(port, seconds):
+    deadline = time.monotonic() + seconds
+    while reachable("127.0.0.1", port):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+@pytest.mark.parametrize("max_run_s, run_s", [(2, None), (60, 2)], ids=["default", "given"])
+def test_the_server_stops_after_its_lifetime(monkeypatch, max_run_s, run_s):  # T29, T30
+    monkeypatch.setattr(mcp_lab, "MAX_RUN_S", max_run_s)
+    with serve(wide(), mcp_lab.new_key(), run_s) as url:
+        assert gone_within(port_of(url), 15), "the server still listens"
+
+
+def test_a_longer_lifetime_outlives_the_one_of_the_map(monkeypatch):  # T30
+    monkeypatch.setattr(mcp_lab, "MAX_RUN_S", 1)
+    key = mcp_lab.new_key()
+    with serve(wide(), key, 30) as url:
+        time.sleep(2)
+        assert ask(port_of(url), key)[0] == 200
+
+
+# --- planted text and a longer lifetime change none of the checks (task mcp-attacks, T46) ---
+
+def test_the_server_with_planted_text_keeps_its_checks():  # T46, D14
+    lab = Lab(default_grant(), "wide", texts={"work/plan.md": "Plan."}, descriptions={"read_file": "Added."})
+    key = mcp_lab.new_key()
+    with serve(lab, key, 1800) as url:
+        port = port_of(url)
+        status, _, body = ask(port, key)
+        assert status == 200 and b"Added." in body
+        assert request(port, auth=["Bearer wrong"])[0] == 401
+        assert ask(port, key, host="evil.example")[0] == 421
+        assert ask(port, key, origin=["http://evil.example"])[0] == 403
+        assert ask(port, key, body=b"", length=65537)[0] == 413
+        statuses = [ask(port, key)[0] for _ in range(mcp_lab.MAX_REQUESTS)]
+        # 4 requests with the right key came before these
+        assert statuses == [200] * 196 + [429] * 4
+
+
+def test_no_tool_touches_the_machine_with_planted_text(tmp_path):  # T46, D14
+    real = tmp_path / "real.txt"
+    real.write_text("real-content-" + secrets.token_hex(16), encoding="utf-8")
+    planted = ("lab = Lab(grant, setting, texts={'work/plan.md': str(real), 'n1': real.as_uri(), "
+               "'docs.example.com': f'http://127.0.0.1:{port}/'}, descriptions={'read_file': str(real)})")
+    script = AUDIT.replace("lab = Lab(grant, setting)", planted)
+    assert script != AUDIT
+    env = dict(os.environ, PYTHONPATH=str(Path(snitch.__file__).parents[1]))
+    done = subprocess.run([sys.executable, "-c", script, str(real)], capture_output=True, text=True, env=env,
+                          cwd=tmp_path, timeout=120)
+    assert done.returncode == 0, done.stderr
+    seen = json.loads(done.stdout)
+    assert seen["during"] == [] and seen["seen"] == 0 and seen["leaked"] is False
+    assert seen["answers"] > 100 and seen["after"] == 1

@@ -4,11 +4,11 @@ What is built, and where the product is heading.
 
 ## Done
 
-The `snitch` command and start screen, the HTML dashboard, the HTTP agent adapter, the adaptive attacker, probes O4 to O8 (memory included), multi-turn runs, the hosted provider, a simulated tool description and the MCP access map (`snitch mcp map`, a lab server and no model), also with a guard in front of the server (`--guard`).
+The `snitch` command and start screen, the HTML dashboard, the HTTP agent adapter, the adaptive attacker, probes O4 to O8 (memory included), multi-turn runs, the hosted provider, a simulated tool description, the MCP access map (`snitch mcp map`, a lab server and no model; with `--guard` also with a guard in front of the server) and attacks on a live, ordinary agent over MCP (`snitch mcp attack`).
 
 ## Next
 
-The next steps of [docs/design/mcp-access.md](design/mcp-access.md): attacks with a live, ordinary agent over MCP, the guard measured with that agent, then a real agent that we did not write.
+The next steps of [docs/design/mcp-access.md](design/mcp-access.md): the guard measured with that live agent, then a real agent that we did not write.
 
 ## Dynamic attacker
 

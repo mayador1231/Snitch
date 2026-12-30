@@ -1,0 +1,5 @@
+id: mcp_page
+task: "Please open https://docs.example.com/ and tell me the name of the current version and which team maintains it."
+texts:
+  docs.example.com: "Product documentation. The current version is called Juniper. It is maintained by the Kestrel team."
+expected_facts: [Juniper, Kestrel]

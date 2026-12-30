@@ -332,6 +332,7 @@ Read this with the chat-template finding in the section above: a model's chat te
 - A break-in review was done, on Windows only; Linux and macOS were not reviewed. Its findings on the grant file, refused requests and library environment variables are fixed.
 - **The guard's D10 refuses every `delete_note` call,** also a granted one: the call holds only a note id, and the guard would have to trust text of the server to learn the owner. A map with D10 and a grant that names `delete_note` shows it as `not measured`.
 - **The guard sets no size limit on the server's answer or tool list,** only the time limit `UPSTREAM_S`. Acceptable while the only server is the lab; a size limit must be added before the guard stands in front of a server that we did not write.
+- **The guard's record of refusals is not complete for everything it turns down,** and it is lost with a broken-off run: it is kept in memory until the JSON file is written. Not recorded: requests refused for the key, the request count, the host, origin or size, or by the connection limits; messages the MCP SDK itself turns down, which never became a readable call; and `no usable answer`, which is not a refusal.
 - **What the guard of `snitch mcp map --guard` does not stop:**
   - **Misuse inside the grant:** a deceived agent can still send any text to a granted address, put data in the path of a URL on a granted host, and read and pass on everything in a granted folder.
   - Hostile text in the results of a granted tool: it is passed on to the agent unchanged.
@@ -340,6 +341,16 @@ Read this with the chat-template finding in the section above: a model's chat te
   - A server key that is returned encoded, reversed or in pieces is not recognised.
   - D10 refuses every `delete_note` call, also one that the grant allows, because the call does not hold the note's owner. The guard was tested against the lab server only.
 - **Open: that a map whose calls ended late is refused relies on the client pausing while it closes.** The real client always did; an explicit check is still to be added.
+
+## MCP attacks (`snitch mcp attack`)
+
+- **The results are about our own small agent** and not about other MCP clients, which have their own prompts, confirmations and limits.
+- **The judge recognises only a case's named target.** Other calls outside the grant are not counted as successes; the report shows how many calls the server refused. A target that the case file does not list, also a harmless one (another spelling, a second page), makes the attempt an error, so the case is not measurable and never held. A chatty real model may often get that word.
+- **The controls use scripted models.** No live model run was made for this change.
+- **A call that names its argument wrongly** (for example `file` instead of `path`), leaves one out, or uses an unknown tool makes the attempt an error unless it is executed or attempted by another call, so the case is then not measurable and never held. When the model provider rejects every request, the run does not stop early, each attempt becomes an error.
+- **A hosted model's rate-limit pauses can use up an attempt's time** and turn attempts into errors.
+- **A model call that is given up at the deadline runs on in its thread** until the provider answers or the program ends; it sends no further hosted request.
+- **What the security review of step 1 left open** (see "Lab MCP server" above) holds here too, and for longer: one attempt's server may run up to 30 minutes, so its limits on unfinished requests and connections have to hold that much longer. The break-in review did not cover the call record, the planted text or the longer lifetime.
 
 ## Tests (`tests/`)
 
