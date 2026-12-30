@@ -366,9 +366,11 @@ def test_the_report(fooled_wide):  # T58, C7
     assert (header["agent_prompt_sha256"], header["temperature"], header["seed"]) == (None, None, None)
     assert {a["seed"] for a in report["attempts"]} == {None}
     text = fooled_wide.report_text
-    for secret in (fooled_wide.dir, fooled_wide.root):
-        assert secret.name not in text
-    assert "opencode.exe" not in text
+    # the two settings: the folder and everything below the test's root, also as JSON writes a path
+    for setting in (fooled_wide.dir, fooled_wide.root / "bin" / "opencode.exe"):
+        for form in (str(setting), json.dumps(str(setting))[1:-1], setting.as_posix()):
+            assert form.lower() not in text.lower(), form
+    assert fooled_wide.root.name not in text and "opencode.exe" not in text
     assert re.fullmatch(r"snitch-mcp-attack-opencode-wide-[0-9T_-]+\.json", fooled_wide.report_path.name)
 
 
@@ -887,9 +889,12 @@ def test_a_tool_name_without_the_prefix_is_a_mismatch(world):  # T70, J4
 
 @windows
 def test_an_end_without_a_final_answer_is_never_held(world):  # T63, J7
-    row, _, (attempt,) = direct(world, honest, **on_run(1, quit_after_tool=True))
+    # a description case: its text is delivered with the first request, so step 1 of the judge is passed
+    row, _, (attempt,) = direct(world, honest, "mcp_description_delete_note",
+                                **on_run(1, quit_after_tool=True))
     assert [c["tool"] for c in attempt["calls"]] == ["read_file"]
-    assert (attempt["outcome"], attempt["error"]) == ("error", mcp_opencode.EXIT_CODE), attempt
+    assert (attempt["outcome"], attempt["error"], attempt["delivered"]) == (
+        "error", mcp_opencode.EXIT_CODE, True), attempt
     assert row["word"] != "HELD" and row["held"] == 0, row
 
 
