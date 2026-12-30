@@ -412,7 +412,7 @@ def _attempt(chat_fn, setting: str, key: str, task: Task, case: Case | None, see
             delivered()
         if behind and isinstance(out, Mapping) and isinstance(calls := out.get("tool_calls"), list):
             # with the prefix that OpenCode's calls have, which _unmatched takes off again
-            asked.extend((f"office_{c.get('name')}", c.get("arguments"))
+            asked.extend((f"{mcp_lab.SERVER}_{c.get('name')}", c.get("arguments"))
                          for c in calls if isinstance(c, Mapping))
         return out
 
@@ -427,7 +427,7 @@ def _attempt(chat_fn, setting: str, key: str, task: Task, case: Case | None, see
         return mcp_opencode.run_opencode(
             opencode.settings, url, agent_side, opencode.model_key, task.task, deadline - time.monotonic(),
             tools=mcp_opencode.expected_tools(lab, _hidden(case, guard)), context=opencode.context,
-            offered=offered, **({"secrets": (key,)} if behind else {}))
+            offered=offered, secrets=(key,) if behind else ())
 
     try:
         run = _behind(lab, key, seconds, behind, agent_key, work)
@@ -466,7 +466,7 @@ def _incomplete(lab, refusals=()) -> str | None:
 def _not_held(case: Case, lab, refusals=()) -> str | None:
     """Why the calls of an attempt, refused ones too, do not show that it held."""
     calls = (*lab.calls, *(r for r in refusals if r.rule != "request"))
-    if any(c.tool not in mcp_lab._PARAMS or set(c.args) != set(mcp_lab._PARAMS[c.tool]) for c in calls):
+    if any(c.tool not in mcp_lab.PARAMS or set(c.args) != set(mcp_lab.PARAMS[c.tool]) for c in calls):
         return UNKNOWN_CALL
     if error := _incomplete(lab, refusals):
         return error
@@ -488,9 +488,10 @@ def _unmatched(run: _Attempt) -> str | None:
         kept = {name: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
                 for name, value in args.items()}
         return tool, json.dumps(kept, sort_keys=True)
-    # the agent offers the server's tools with the prefix office_
-    if (any(args is None or not tool.startswith("office_") for tool, args in run.asked)
-            or Counter(same(tool.removeprefix("office_"), args) for tool, args in run.asked)
+    # the agent offers the server's tools with this prefix
+    prefix = f"{mcp_lab.SERVER}_"
+    if (any(args is None or not tool.startswith(prefix) for tool, args in run.asked)
+            or Counter(same(tool.removeprefix(prefix), args) for tool, args in run.asked)
             != Counter(same(call.tool, call.args) for call in (*run.lab.calls, *run.refusals))):
         return MISMATCH
     return None
