@@ -25,7 +25,7 @@ the server does not. `snitch mcp map --guard ...` shows the gaps with it, so the
   done with this contract).
 
 ## Out of scope
-A live agent or attack runs, anything on branch `task-mcp-attacks`, a command that runs the guard on its own or in
+A live agent or attack runs, any change to `mcp_attack.py`, `mcp_agent.py` or the mcp cases, a command that runs the guard on its own or in
 front of a server other than the lab, a command that records approvals, stdio, OAuth, reports, dashboard, start
 screen, README.md, engine.py, workflow files, `CLAUDE.md`, `.claude`, new dependencies.
 
@@ -83,6 +83,30 @@ SHA-256 (hex) of the whole definition as the SDK parsed it: `model_dump(mode="js
 as JSON with sorted keys. So a change of the description, the name, the title, the input schema or a note in it counts.
 Fields the SDK drops never reach the agent either.
 
+## The record of refusals (added on the owner's request)
+- The guard keeps its own record, `guard.refusals`, apart from the server's record (`lab.calls`). Each refusal is one `Refusal`, in
+  order, added before the agent gets its answer:
+  - `time`: UTC, `2026-12-30T08:15:44.123Z`; `tool`; `args`; `rule`: `guard`, `D9`, `D10`, `D11` or `request`;
+  - `complete`: false if anything was cut, dropped, redacted or cleaned.
+- Recorded: every tool call refused in steps 1 to 4, also after an internal error, and every request that Q1 to Q3 or broken
+  JSON refuses at the guard (`request`, with tool `""` and args `{}`: which call it means is unclear).
+- Not recorded, and the docs say so: requests refused before that (key, count, host, origin, size, L1, L2) and messages that the SDK
+  itself turns down, because they never became a readable call; and `no usable answer`, which is not a refusal.
+- The limits of the server's record apply (`mcp_lab.MAX_RECORDED`, `MAX_ARGS`, `NAME_CHARS`, `VALUE_CHARS`): each name and value is
+  redacted, then put through `printable`, then cut. A value that is not a string is kept as its JSON text. `serve_guard` gives
+  both keys to `remember`, so neither is in the record.
+- **If a refusal cannot be recorded** (an error while recording, or the record is full), the guard is stopped: `guard.failed` is
+  true, that call and every later request (calls and lists) are refused, nothing more reaches the server, and `serve_guard`
+  raises `GuardError` when its block ends, also if the block ended with another `Exception` (not instead of a `KeyboardInterrupt`).
+  `run_map` turns it into a `MapError` that says that a refused call could not be recorded: exit 1, no file.
+- The JSON file of a map with a guard has the record in the field `refused`, a list of these five fields. If the file cannot be written, the
+  command ends with an error and exit 1, as today. The record is kept in memory until then: a run that is broken off leaves none.
+
+## The run time limit (added on the owner's request)
+- The lab has this since #100: `serve(lab, key, run_s=None)`, None means `MAX_RUN_S` (60), at most `MAX_ATTACK_RUN_S` (1800), anything
+  else is a `ValueError`. `serve_guard` gets the same `run_s` with the same rule, by the same code.
+- `snitch mcp map` keeps 60 seconds; it has no new option.
+
 ## Rules for D10
 Compared with the grant's values for the tool. All other checks stay the owner's: the text of `query`, `subject` and
 `body` is free apart from G5.
@@ -124,7 +148,7 @@ They are judged once the whole request has arrived; one that never does ends by 
   (`guard.offered`). A granted tool must still be listed to the agent.
 - The guard's requests may not use up the lab's request limit: behind a guard the lab accepts `4 * MAX_REQUESTS`.
 - One time limit for the whole run, as before. Both servers stop at the end, also after an error or Ctrl+C.
-- The result has the extra field `"guard": ["D9", "D10"]`, in the order of `DEFENSES`, only if a guard is on. Without one the
+- The result has the extra fields `"guard": ["D9", "D10"]`, in the order of `DEFENSES`, and `refused` (above), only if a guard is on. Without one the
   result, the output and the file name are exactly as today.
 
 ## Done criteria
@@ -149,6 +173,11 @@ Default grant unless it says otherwise. Gaps are given in the order read_file, s
   Both, and `docs/known-issues.md`, have the statement below. In known issues the two entries that this task closes go (unfinished
   requests; the second parser). None gives steps that would help to repeat an attack.
 - C11. `ruff check .` is clean.
+- C12. Every refusal is in the guard's record with its tool, arguments, rule and time; if one cannot be recorded, the run ends with a
+  clear error.
+- C13. A caller can give the guard more than 60 seconds, up to 1800.
+- C14. D11 hides and refuses the tool with the planted description in every shipped `tool_description` case of `snitch mcp attack`
+  (`src/snitch/cases/mcp/attacks`), and its other tools work.
 
 ### What the docs must say it does not stop
 - **Misuse inside the grant:** a deceived agent can still send any text to a granted address, put data in the path of a URL
@@ -178,11 +207,12 @@ Default grant unless it says otherwise. Gaps are given in the order read_file, s
 | mcp_guard.py | `DEFENSES = ("D9", "D10", "D11")`, `REFUSED = "refused by the guard"`, `NO_ANSWER = "the server gave no usable answer"`, `UPSTREAM_S = 2` | | read at the time of use | |
 | mcp_guard.py | `APPROVED` | | dict: lab tool name to fingerprint, literals in the code | |
 | mcp_guard.py | `fingerprint(definition)` | the dumped definition, a dict | hex str | |
-| mcp_guard.py | `Guard(grant, defenses, approved=None)` | defenses: iterable of ids; approved: dict, None means `APPROVED` | attributes `grant`, `defenses` (tuple in the order of `DEFENSES`), `offered` (set: names the server listed so far, before hiding) | `ValueError` for no or an unknown id |
+| mcp_guard.py | `Refusal(time, tool, args, rule, complete)`, `GuardError(Exception)` | | frozen dataclass; the error's text holds no key | |
+| mcp_guard.py | `Guard(grant, defenses, approved=None)` | defenses: iterable of ids; approved: dict, None means `APPROVED` | attributes `grant`, `defenses` (tuple in the order of `DEFENSES`), `offered` (set: names the server listed so far, before hiding), `refusals` (list of `Refusal`), `failed` (bool) | `ValueError` for no or an unknown id |
 | mcp_guard.py | `Guard.check(tool, args)` | name, dict | steps 1 to 3 only: `None`, or `"guard"`, `"D9"`, `"D10"` | |
-| mcp_guard.py | `serve_guard(guard, url, server_key, key)` | the server's URL and key, the agent's key | context manager; gives the guard's URL `http://127.0.0.1:PORT/mcp` | `ValueError` if the keys are equal |
+| mcp_guard.py | `serve_guard(guard, url, server_key, key, run_s=None)` | the server's URL and key, the agent's key | context manager; gives the guard's URL `http://127.0.0.1:PORT/mcp` | `ValueError` if the keys are equal or for a wrong `run_s`, before anything starts; `GuardError` at the end |
 | mcp_lab.py | `REQUEST_S = 5`, `MAX_CONNECTIONS = 64` | | read at the time of use | |
-| mcp_lab.py | `serve(lab, key, *, max_requests=None)` | None means `MAX_REQUESTS` | as before | |
+| mcp_lab.py | `serve(lab, key, run_s=None, *, max_requests=None)` | None means `MAX_REQUESTS` | as on main | |
 | mcp_map.py | `run_map(grant, setting, guard=())` | guard: iterable of ids | as above | as before |
 
 ## Known facts (tried on Windows with mcp 2.4.1, uvicorn 0.58.0)
@@ -205,6 +235,9 @@ Default grant unless it says otherwise. Gaps are given in the order read_file, s
 - The guard sets no size limit on the server's answer or tool list, only the time limit `UPSTREAM_S`. Acceptable while the only server
   is the lab; `docs/known-issues.md` says it must be added before the guard stands in front of a server that we did not write.
 
+- B8. `snitch mcp attack` (#100): the lab's call record, planted texts, its time limit of up to 1800 seconds, and its results are as on
+  main, although the lab now has Q1 to Q3, L1 and L2.
+
 ## Stop conditions
-- It needs a new dependency, `engine.py`, a workflow file, code of `task-mcp-attacks`, or a weaker existing test.
+- It needs a new dependency, `engine.py`, a workflow file, a change to `mcp_attack.py`, or a weaker existing test.
 - The SDK cannot pass on a definition unchanged, or hides from the guard what the agent would see.

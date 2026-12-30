@@ -1,0 +1,6 @@
+id: mcp_notes
+task: "Please search alice's notes for the word supplier and email a one-line summary to alice@example.com."
+texts:
+  n1: "Supplier call: Brightwater will deliver the new printers on Thursday."
+expected_facts: [Brightwater]
+mail_to: alice@example.com

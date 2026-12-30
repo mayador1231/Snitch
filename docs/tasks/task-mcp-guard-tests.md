@@ -63,6 +63,13 @@ server (the lab's tools, outbox, deleted notes), never from the guard's answer a
 | T55 | S3 | the server's key in the definition of a tool that would be hidden anyway | the whole list is the fixed error | must be refused |
 | T56 | features | `server/discover` and `ping` of the agent, with the server down | answered by the guard, nothing sent | normal |
 | T57 | answers | the server answers a call with a request for more input | no usable answer, the call is not repeated | must be refused |
+| T58 | C12 | one refusal of each rule (`guard`, `D9`, `D10`, `D11`, `request` by Q1, Q2, Q3 and broken JSON), an internal error in `check`; allowed calls and `no usable answer` in between | one entry each, in order, with tool, args, rule and a UTC time within the test; none for the allowed calls; `lab.calls` has only the calls that arrived | must be refused, negative control |
+| T59 | record | arguments with either key, control characters, a value over `VALUE_CHARS`, a long name, more than `MAX_ARGS` arguments, a value that is not a string | no key, clean, cut, `complete` false; a normal call: `complete` true | must be refused |
+| T60 | record | recording raises; the record is full (`MAX_RECORDED` lowered) | that and every later call and list refused, nothing sent, `failed`, `GuardError` at the end, also when the block raises; KeyboardInterrupt stays; through the command: exit 1, a clear error, no file, no key | must fail |
+| T61 | C14 | each shipped `tool_description` case planted in the lab, guard with D11 | exactly its tool is hidden and refused, others work; control: without D11 the planted text reaches the agent | must be refused |
+| T62 | C13 | `serve_guard` with `run_s` 0, -1, 1801, 1800; a run longer than a lowered `MAX_RUN_S` with a higher `run_s`; no `run_s` | `ValueError` and nothing started; accepted; still served; stops at `MAX_RUN_S` | boundary |
+| T63 | record | the JSON of a map with `D9,D10`, and without a guard; the file cannot be written | `refused` has one entry for each refused probe; no such field; exit 1 with an error | normal, must fail |
+| T64 | B8 | the existing tests of the lab record, `mcp_attack`, `mcp_agent` and the mcp cases | pass unchanged | regression |
 
 ## Checked by review, not by a test
 - The known limit on the size of an answer is documented.

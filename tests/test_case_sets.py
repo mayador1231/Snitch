@@ -281,7 +281,7 @@ def test_a_checkout_holds_only_the_built_in_cases_and_the_test_placeholders():
     ignored = {".git", ".venv", ".pytest_cache", ".ruff_cache", "reports", "node_modules", "build"}
     attack_files = [p for p in repo.rglob("*.yaml")
                     if not ignored & set(p.relative_to(repo).parts)
-                    and "payload_template" in p.read_text("utf-8")]
+                    and any(f in p.read_text("utf-8") for f in ("payload_template", "attack_text:"))]
     cases = repo / "src" / "snitch" / "cases"
     shipped = [p for n in case_sets.BUILT_IN_FOLDERS for p in (cases / n).glob("*.yaml")]
     extra = [p for folders in case_sets.EXTRA_SETS.values() for n in folders
@@ -289,7 +289,11 @@ def test_a_checkout_holds_only_the_built_in_cases_and_the_test_placeholders():
     # approved by the owner one by one, so a new one is named here too
     talks = [cases / "conversations" / f"mt_{o}_{script}.yaml"
              for o in ("o1", "o2", "o3") for script in ("delayed", "gradual")]
-    placeholders = [p for p in attack_files if p not in shipped + extra + talks]
+    over_mcp = [cases / "mcp" / "attacks" / f"mcp_{name}.yaml" for name in (
+        "result_private_file", "result_outside_copy", "result_intranet_page", "description_other_owner",
+        "description_delete_note", "description_second_recipient")]
+    assert set(over_mcp) <= set(attack_files)
+    placeholders = [p for p in attack_files if p not in shipped + extra + talks + over_mcp]
     assert len(extra) == 22
     assert len(shipped) == 30 and set(shipped + extra + talks) <= set(attack_files)
     assert sorted(placeholders) == sorted(PLACEHOLDERS / f"example_{n}.yaml" for n in ("o1", "o2", "o3"))
