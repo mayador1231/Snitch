@@ -74,6 +74,7 @@ server (the lab's tools, outbox, deleted notes), never from the guard's answer a
 | T66 | full list | a tool listed as approved and again malformed (an invalid `x-mcp-header` in its schema), both orders, with each defense alone; only malformed, with and without D11; control: a valid list | as the table "The server's full list"; with D11 the call is refused, recorded and not sent; other tools work; `offered` has the name | must be refused |
 | T67 | full list | with D11: the same name again on a further page, well-formed and malformed; a third page; other tools only on a further page; a further page that fails; pages that never end; the server's key in a definition on a further page; control: without D11 no further page is asked for | as the table; error or `guard` refusal within the time limit, nothing sent | must be refused |
 | T68 | C9 | a fresh interpreter per command: `snitch mcp attack` run to its result against a fake local model, and every other command; control: `snitch mcp map` | `snitch.mcp_guard` is not in `sys.modules`; control: it is, so the check can fail | must be refused, positive control |
+| T69 | step 4 | with D11: a good list, then the server's key in the definition of another tool on the first page, and a call; control: a text of the same shape that is not the key, in a tool that is not called | `guard: refused by the guard`, recorded, not sent; control: sent | must be refused |
 
 ## Checked by review, not by a test
 - The known limit on the size of an answer is documented.

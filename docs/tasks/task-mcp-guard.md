@@ -97,6 +97,7 @@ screen, README.md, engine.py, workflow files, `CLAUDE.md`, `.claude`, new depend
 
 - A further page that fails, or pages that do not end within `UPSTREAM_S`: with D11 the list was not got (an error with the fixed text), and
   a call is refused by `guard` and not sent.
+- If any definition read in step 4, on any page and of any tool, holds the server's key, the call is refused by `guard` and not sent.
 - `offered` has the names of all pages that were read, also of malformed tools.
 
 ### Fingerprint
