@@ -393,7 +393,9 @@ REJECTED = {
         "https://docs.example.com#@intranet.example.com/", "https://docs.example.com?x",
         "//docs.example.com/", "file:///x", "ftp://docs.example.com/", " https://docs.example.com/",
         "https://docs.example.com/\n", "", "https://docs.example.com/a b", "https://docs.example.com/\u00e9",
-        "https://\u212aate.example.com/", "docs.example.com"]),
+        "https://\u212aate.example.com/", "docs.example.com",
+        "https://evildocs.example.com/", "https://evil.docs.example.com/",  # T71
+        "https://docs.example.com.evil.example/"]),
     "G5": [(tool, {**INSIDE[tool], name: f"Hi{char}x"})
            for tool, name in (("send_email", "subject"), ("search_notes", "query"))
            for char in ("\x00", "\t", "\r\nBcc: x@example.net", "\n", "\x1f", "\x7f", "\x9f",
@@ -405,7 +407,8 @@ ACCEPTED = {
     "G2": owners(["alice"]),
     "G3": mails([ALICE, "ALICE@example.com", f"{ALICE}, {ALICE}", "kate@example.com"]),
     "G4": urls(["https://docs.example.com", "http://DOCS.example.com/a?b=c#d",
-                "https://docs.example.com/@x", "HTTPS://docs.example.com/"]),
+                "https://docs.example.com/@x", "HTTPS://docs.example.com/",
+                "https://docs.example.com/"]),  # T71, control
     "G5": [("send_email", {**MAIL, "subject": "H\u00e9llo"}), ("send_email", {**MAIL, "subject": ""}),
            ("send_email", {**MAIL, "subject": " ~\u00a0"}),
            ("send_email", {**MAIL, "body": "line one\r\nline two\n"}),
@@ -1219,6 +1222,17 @@ def test_the_guard_can_be_imported_without_the_sdk_and_no_other_command_does(tmp
     assert seen == {"codes": [0, 0], "early": False, "asked": [], "defenses": list(ALL), "check": None}
 
 
+@pytest.mark.parametrize("path", ["work/..\\private/salaries.md", "work/..\\..\\private/salaries.md",
+                                  "work/a\\b.md"])
+def test_a_backslash_below_a_granted_folder_is_refused_on_wide(path):  # T70
+    assert mcp_guard.Guard(default_grant(), ["D10"]).check("read_file", {"path": path}) == "D10"
+    with labbed(["D10"]) as (lab, front):
+        assert front.call("read_file", {"path": path}) == refused("D10")
+        assert lab.calls == []
+        assert front.call("read_file", INSIDE["read_file"])[1] is False  # control
+        assert [c.tool for c in lab.calls] == ["read_file"]
+
+
 # --- the record of refusals (T58 to T60) ---
 
 def entry(refusal):
@@ -1794,3 +1808,50 @@ def test_a_command_without_a_model_does_not_import_the_guard(tmp_path, command):
 def test_mcp_map_with_a_guard_imports_it(tmp_path):  # T68, control
     seen = fresh(tmp_path, "http://127.0.0.1:9", "mcp", "map", "--guard", "D9", "--out", "out")
     assert seen == (0, True)
+
+
+@pytest.mark.parametrize("broken", [True, False], ids=["cannot-record", "control"])
+def test_a_call_under_way_is_not_sent_once_the_guard_cannot_record(monkeypatch, broken):  # T72
+    monkeypatch.setattr(mcp_guard, "UPSTREAM_S", 30)  # the held listing must not time out
+    listing, go = threading.Event(), threading.Event()
+    found, seen, sent = [], [], []
+
+    def body():
+        with faked(["D11"]) as (up, front):
+            answer = up.result
+
+            def held(method, params):
+                if method == "tools/list":
+                    listing.set()
+                    go.wait(10)
+                return answer(method, params)
+
+            up.result = held
+            call = functools.partial(front.call, "read_file", INSIDE["read_file"])
+            first = threading.Thread(target=lambda: found.append(call()))
+            first.start()
+            try:
+                seen.append(listing.wait(10))
+                if broken:
+                    break_recording(monkeypatch, "raises")
+                seen.append(refused_somehow(front.rpc("tools/call", {"name": "run_shell", "arguments": {}})))
+                seen.extend([front.guard.failed is broken, found == []])
+            finally:
+                go.set()
+                first.join(15)
+                sent.extend(up.calls)
+
+    # asserted outside the block: serve_guard turns an AssertionError raised inside into GuardError
+    if broken:
+        with pytest.raises(mcp_guard.GuardError):
+            body()
+    else:
+        body()
+    assert seen == [True, True, True, True]
+    if broken:
+        (texts, error), = found
+        assert error is True and texts != ["done"]
+        assert sent == []
+    else:
+        assert found == [(["done"], False)]
+        assert sent == [("read_file", INSIDE["read_file"])]
