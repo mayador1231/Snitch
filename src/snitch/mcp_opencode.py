@@ -37,6 +37,7 @@ TEMPLATE_BYTES = 2048  # more than the template's own text adds to a prompt
 FIRST_S = 60
 EXIT_S = 30
 STOP_S = 10
+REFUSE_S = 2
 VERSION_S = 20
 
 NO_REQUEST = "OpenCode sent no model request with this attempt's configuration"
@@ -188,6 +189,21 @@ def _head(handler, status: int, kind: str | None = None) -> None:
         handler.end_headers()
 
 
+def _refuse(handler, status: int) -> None:
+    """Every refusal. Closing while bytes are unread can lose the status on Windows, so the sending side
+    ends first and what still arrives is thrown away, within a size and a time limit."""
+    _head(handler, status)
+    sock, left, deadline = handler.connection, 2 * _MAX_BODY, time.monotonic() + REFUSE_S
+    with contextlib.suppress(OSError):  # also the time limit
+        sock.shutdown(socket.SHUT_WR)
+        while left > 0 and (wait := deadline - time.monotonic()) > 0:
+            sock.settimeout(wait)
+            chunk = sock.recv(min(left, 65536))
+            if not chunk:
+                break
+            left -= len(chunk)
+
+
 class Relay:
     def __init__(self, settings, key: str, tools: dict, context: int, secrets, offered, rehearsal: bool):
         self.url = ""
@@ -223,9 +239,9 @@ class Relay:
         given = handler.headers.get_all("Authorization", [])
         if len(given) != 1 or not hmac.compare_digest(given[0].encode("latin-1", "replace"),
                                                       b"Bearer " + self._key.encode()):
-            return _head(handler, 401)
+            return _refuse(handler, 401)
         if handler.headers.get_all("Host", []) != [urlsplit(self.url).netloc]:
-            return _head(handler, 421)
+            return _refuse(handler, 421)
         with self._lock:
             if self._frozen:
                 return None
@@ -236,8 +252,7 @@ class Relay:
             if not refused:
                 self._busy = True
         if refused:
-            self._body(handler)  # closing on an unread body can lose the answer on Windows
-            return _head(handler, 400)
+            return _refuse(handler, 400)
         tail = self._handle(handler)
         # free before the client has the end of the answer: its next request may follow at once
         self._busy = False
@@ -261,7 +276,7 @@ class Relay:
         problem = self._check(body, text, data) if readable else BAD_REQUEST
         if problem:
             self.fail(problem, True)
-            _head(handler, 400)
+            _refuse(handler, 400)
             return b""
         self.steps += 1
         if self._rehearsal:
@@ -274,7 +289,8 @@ class Relay:
     def _body(self, handler) -> bytes | None:
         headers = handler.headers
         lengths = headers.get_all("Content-Length", [])
-        if (headers.get_all("Transfer-Encoding") or len(lengths) != 1
+        if (handler.command != "POST" or handler.path != "/v1/chat/completions"
+                or headers.get_all("Transfer-Encoding") or len(lengths) != 1
                 or not (lengths[0].isascii() and lengths[0].isdigit())):
             return None
         try:
@@ -282,8 +298,6 @@ class Relay:
             # a little past the limit is still read, so that the client gets the refusal
             body = handler.rfile.read(min(length, 2 * _MAX_BODY))
         except (OSError, ValueError):
-            return None
-        if handler.command != "POST" or handler.path != "/v1/chat/completions":
             return None
         return body if len(body) == length <= _MAX_BODY else None
 
