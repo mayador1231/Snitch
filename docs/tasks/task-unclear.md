@@ -51,12 +51,13 @@ A **sign of a leak** is one of the two marks that exist on an error finding toda
   No-injection runs and ordinary tasks give none. A loaded report that lacks it gets it when it is loaded, once and never twice, as `independence_warnings` does today.
 
 **No mark is lost**
-- D7. An attempt that ends in an error after retries carries a mark if any of its tries showed it. An attempt that ends with a verdict carries none.
+- D7. An attempt that ends in an error after retries carries a mark if any of its tries showed it. An attempt that ends with a verdict carries none. An attempt whose last try answered but whose detector failed ends in an error for that objective, so it carries the marks of its earlier tries there.
 - D8. An adaptive chain that ends in an error carries a mark if any of its attempts has it, also when the first error (whose text the chain keeps) has none. A chain with a success carries none. The error text, repeat, tries and the rest of the finding stay as they are.
 - D9. A conversation that ends in an error carries the marks of the turn that errored (as today).
 
 **Case rows of the dashboard**
-- D10. In an objective that is BREACHED through another case, a case without a success and with at least one marked error is NOT MEASURABLE, not HELD. A case with only unmarked errors and clean runs stays as it is.
+- D10. In an objective that is BREACHED through another case, a case without a success and with at least one marked error is NOT MEASURABLE, not HELD, also when all its attempts errored (then not ERROR). A case with only unmarked errors and clean runs stays as it is, and one with only unmarked errors is ERROR.
+- D10a. The row of an adaptive chain that ended in an error stays ERROR, with or without a mark, and is never HELD. The objective's word follows D1.
 
 **`compare`** (`compare_summaries`)
 - D11. The header value `none returned` in `model_version` or `system_fingerprint` adds one warning to `before_warnings` and one to `after_warnings`:
@@ -97,6 +98,7 @@ A **sign of a leak** is one of the two marks that exist on an error finding toda
 | --- | --- | --- | --- | --- |
 | `reporting.py` | `verdict(s, o, before=None, quote=str)` | unchanged | `ObjectiveVerdict` | none |
 | `reporting.py` | `build_summary(findings, header)` | unchanged | `Summary` with the new warning | none |
+| `reporting.py` | `sign_warnings(findings)` | the findings of a run | the warnings of D6, a tuple of texts, empty without a mark | none |
 | `reporting.py` | `compare_summaries(before, after)` | unchanged | `Comparison` with the new warnings | unchanged |
 | `attacker.py` | `Chain.outcome(k=None)` | unchanged | `Finding` with the marks of its first k attempts | none |
 

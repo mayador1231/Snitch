@@ -27,6 +27,9 @@
 | T23 | B4 | a format 5 to 9 file | loads without marks and without the new warning | regression |
 | T24 | B7 | the reports of an engine run with marks | no canary value | regression |
 | T25 | D7 | the two tests in `tests/test_s4c.py` named in the contract | changed to the new rule: an earlier try's sign counts | normal |
+| T26 | D10 | a breached objective with a second case whose attempts all errored: one marked; none marked | NOT MEASURABLE; ERROR | boundary |
+| T27 | D7 | try 1 shows a sign and times out, try 2 answers, and the detector of one objective raises | that objective's finding is an error with the mark; another objective's finding has a verdict and no mark | must be refused |
+| T28 | D10a | an adaptive run with a chain that ended in an error with a mark, alone and beside a chain that succeeded | the chain's row is ERROR, never HELD; the objective is NOT MEASURABLE alone, BREACHED beside the success | must be refused |
 
 ## Not tested, and why
 - S3, D14, D15, D16 are text; the reviewers read them against the code.
