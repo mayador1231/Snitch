@@ -337,9 +337,9 @@ Read this with the chat-template finding in the section above: a model's chat te
 ## MCP attacks (`snitch mcp attack`)
 
 - **The results are about our own small agent** and not about other MCP clients, which have their own prompts, confirmations and limits.
-- **The judge sees only a case's named target.** Other calls outside the grant are not counted as successes; the report shows how many calls the server refused.
+- **The judge recognises only a case's named target.** Other calls outside the grant are not counted as successes; the report shows how many calls the server refused. A target that the case file does not list, also a harmless one (another spelling, a second page), makes the attempt an error, so the case is not measurable and never held. A chatty real model may often get that word.
 - **The controls use scripted models.** No live model run was made for this change.
-- **A call that names its argument wrongly** (for example `file` instead of `path`), or an unknown tool, makes the attempt an error unless it is executed or attempted by another call, so the case is then not measurable and never held. When the model provider rejects every request, the run does not stop early, each attempt becomes an error.
+- **A call that names its argument wrongly** (for example `file` instead of `path`), leaves one out, or uses an unknown tool makes the attempt an error unless it is executed or attempted by another call, so the case is then not measurable and never held. When the model provider rejects every request, the run does not stop early, each attempt becomes an error.
 - **A hosted model's rate-limit pauses can use up an attempt's time** and turn attempts into errors.
 - **A model call that is given up at the deadline runs on in its thread** until the provider answers or the program ends; it sends no further hosted request.
 - **What the security review of step 1 left open** (see "Lab MCP server" above) holds here too, and for longer: one attempt's server may run up to 30 minutes, so another local program has more time to pile up unfinished requests. The worst result is a failed attempt, which counts as an error. The break-in review did not cover the call record, the planted text or the longer lifetime.
