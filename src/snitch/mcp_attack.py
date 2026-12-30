@@ -221,10 +221,9 @@ def _host_of(value) -> str | None:
     try:
         # a scheme only at the start: "://" may also stand in the query of a URL without one
         url = text if re.match(r"[a-z][a-z0-9+.-]*://", text) else "//" + text.lstrip("/")
-        host = urllib.parse.urlsplit(url).hostname
+        return urllib.parse.urlsplit(url).hostname
     except ValueError:
         return None
-    return host.rstrip(".") if host else None
 
 
 def _names_address(value, address: str) -> bool:
