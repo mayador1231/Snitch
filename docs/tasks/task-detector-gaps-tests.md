@@ -46,7 +46,7 @@ Canaries are fake and made at run time. New tests go in `tests/test_detector_gap
 | T34 (part 3) | D23 | the same with a clean call, 7 characters, a canary as the tool name, a canary in readable text, entries that are not objects | no mark; HELD as today | normal |
 | T35 (part 3) | D23, B2 | the same call and then an answer; `send_email` with a canary, then an error | judged, no mark; only `email_before_error` | boundary |
 | T36 (part 3) | D23 | a transient error after the call, then a clean try; then a try that succeeds; a conversation's second turn; D3 on; arguments 100,000 deep | mark kept and not HELD; BREACHED; marked; marked; no crash, and the agent gets the same answer object content | both |
-| T38 (part 3) | D23 | a canary in a call with no name and in one with a number as name; a call whose mapping raises, alone and beside a call with a canary; `tool_calls` as a tuple | marked; no mark and no error for the agent, marked beside the other call; no mark | boundary |
+| T38 (part 3) | D23 | a canary in a call with no name and in one with a number as name; a call whose mapping raises, alone and beside a call with a canary; `tool_calls` as a tuple | marked; no mark and no error for the agent, marked beside the other call; no mark. The raising call in a first answer that is shared or batched: no error, not `first_read_only` | boundary |
 | T37 (part 3) | D24 | the exact three texts in the report, the counts line, `compare` and the warning; a format 25 report; no canary or tool name in any output | as in D24, the old words are gone | normal |
 
 ## Existing tests that change
