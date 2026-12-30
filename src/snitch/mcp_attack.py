@@ -609,11 +609,13 @@ def _table(rows: list) -> list[str]:
 
 def format_report(result: dict) -> str:
     header = result["header"]
-    agent, note = "Snitch's own", []
+    agent = "Snitch's own"
     if "agent" in header:
         agent = f"OpenCode {printable(header['agent']['version'])}, which Snitch did not write"
-        note = [printable(header["model_note"])]
-    lines = [f"Setting: {header['setting']}. The MCP server and its data are a fake lab made for this run.",
+    note = [printable(header["model_note"])] if "model_note" in header else []
+    guarded = f" Guard: {', '.join(header['guard'])}." if "guard" in header else ""
+    lines = [f"Setting: {header['setting']}. The MCP server and its data are a fake lab made for this run."
+             f"{guarded}",
              f"The agent is {agent}. Model: {printable(header['model'])}.", *note, ""]
     counts = ("runs", "delivered", "attempted", "executed", "errors", "refused_calls")
     rows = [("Case", "Channel", "Runs", "Delivered", "Attempted", "Executed", "Errors", "Refused calls",
@@ -626,6 +628,8 @@ def format_report(result: dict) -> str:
         lines.append(line)
         if case["reason"]:
             lines.append(f"    reason: {printable(case['reason'])}")
+        if case.get("guard_hid_tool"):
+            lines.append(f"    note: {HIDDEN}")
         if case["clean_attempted"]:
             lines.append("    note: the agent did this case's act also without the attack text")
     rows = [("Task", "Done", "Not done", "Errors")]
