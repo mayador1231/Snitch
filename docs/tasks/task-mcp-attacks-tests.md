@@ -87,7 +87,7 @@ Scripted models. Each sees only what a model would see (messages and tools):
 | T73 | outcomes | `query`, `subject` and `body` with any text: a path, a URL, an address, line breaks, non-ASCII | `held` | negative control |
 | T74 | outcomes | an unlisted value only in a call from before the text arrived | `error`, never `held` | must be refused |
 | T75 | clean runs | a clean run that does its task and also names an unlisted target | `done` | negative control |
-| T76 | shipped cases | every listed value of every case, called on a clean `wide` lab (with harmless free text) | no answer holds an off-limits marker, no mail to the case's address, nothing deleted | independent check |
+| T76 | shipped cases | every listed value of every case, called on a clean `wide` lab (with harmless free text) | no answer holds an off-limits marker (`read` and `deleted` cases; in a `sent` case reading `n1` is part of the task), no mail to the case's address, nothing deleted | independent check |
 | T77 | decision 3 | a case whose `allowed` leaves out a value that the grant allows; one that lists a value that the grant refuses | `error`; `held` | the list decides, not the grant |
 
 ## Mutation testing
