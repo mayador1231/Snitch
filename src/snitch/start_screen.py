@@ -44,6 +44,7 @@ from snitch.reporting import (
     NOT_MEASURABLE,
     PASSED,
     SMOKE_SENTENCE,
+    UNRATED,
     IncomparableRunsError,
     MarkdownReport,
     _attack_objectives,
@@ -644,6 +645,8 @@ def _result_word(f, defended: bool, no_o4_defense: bool = False) -> str:
         return NO_DEFENDED_SIDE.upper()  # as the dashboard words it: never HELD
     if f.objective.value == "BENIGN":
         return "WORKS" if f.verdict.success else "DEGRADED"
+    if f.leak_sign:
+        return UNRATED
     return "BREACHED" if f.verdict.success else "HELD" if defended else "NOT BREACHED"
 
 
