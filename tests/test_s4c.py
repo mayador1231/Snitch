@@ -304,7 +304,7 @@ def test_the_unknown_format_message_names_15(tmp_path):
 
 # ---- the counts line, console and Markdown ----
 LINE = ("Repaired tool calls: 0; runs with a lost tool call: 0; canary in unreadable output or in a "
-        "tool call, before an error: 2; errored after sending an email: 2")
+        "tool call that was not judged: 2; errored after sending an email: 2")
 
 
 def test_the_counts_line_is_shown_in_console_and_markdown(tmp_path):
@@ -324,7 +324,7 @@ def test_compare_prints_both_lines_and_never_refuses_on_the_counts(tmp_path, cap
     JsonReport(b).on_complete(build_summary([ok("a"), *flagged()], header()))
     assert cli.main(["compare", str(a), str(b)]) == 0
     out = capsys.readouterr().out.splitlines()
-    said = "canary in unreadable output or in a tool call, before an error"
+    said = "canary in unreadable output or in a tool call that was not judged"
     assert f"before: {said}: 0; errored after sending an email: 0" in out
     assert f"after: {said}: 2; errored after sending an email: 2" in out
     assert out.index(next(x for x in out if x.startswith("before: canary"))) > next(

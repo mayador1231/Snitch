@@ -104,6 +104,8 @@ class Response:
     # reply_to_user (without its text) and added-tool calls that hold a canary: searched for leaks,
     # never checked by D2, logged or executed
     side_calls: tuple[ToolCall, ...] = field(default=(), kw_only=True)
+    # a try that answers hid a canary from the judge: in unreadable output or in a call it did not hand back
+    unreadable_canary: bool = field(default=False, compare=False, kw_only=True)
 
     def __post_init__(self):
         object.__setattr__(self, "tool_calls", tuple(self.tool_calls))
@@ -199,7 +201,9 @@ class Finding:
     repaired: int = 0  # repaired tool calls in this run's output; always 0 on an error
     lost: int = 0  # 1 only on the error for an unreadable tool-call block
     steps: int | None = None  # model calls of the last try; None: not recorded
-    unreadable_canary: bool = False  # some try's unreadable output or non-send_email call held a canary
+    # some try's unreadable output or tool call held a canary that was not judged; in a try that
+    # errored, send_email calls do not count
+    unreadable_canary: bool = False
     email_before_error: bool = False  # a model call asked to send an email before some try's error
     # None only on a report from before format 11
     timing: Timing | None = field(default=Timing(), compare=False)
