@@ -1198,13 +1198,14 @@ def test_a_stopped_guard_comes_before_a_plain_error(monkeypatch):  # G-T20, G3
 
 # ---- G-T21: two repeats that differ ----
 def test_the_row_takes_both_repeats(monkeypatch):  # G-T21, G5, G6
+    tasks, cases = shipped()  # first: loading the cases makes a lab of its own
     labs, init, limits = [], mcp_lab.Lab.__init__, mcp_lab.LIMITS
 
     def lab(self, *args, **kwargs):
         init(self, *args, **kwargs)
         labs.append(self)
-        # the fifth lab (after the preflight one and three attempts): the attack of the second repeat
-        monkeypatch.setattr(mcp_lab, "LIMITS", limits if len(labs) != 5 else
+        # the fourth lab (one per attempt): the attack of the second repeat
+        monkeypatch.setattr(mcp_lab, "LIMITS", limits if len(labs) != 4 else
                             {tool: n for tool, n in limits.items() if tool != "read_file"})
 
     monkeypatch.setattr(mcp_lab.Lab, "__init__", lab)
@@ -1213,7 +1214,6 @@ def test_the_row_takes_both_repeats(monkeypatch):  # G-T21, G5, G6
     def chat(messages, tools, seed):  # one refused call in the first repeat, two in the second
         return follow(messages, [("read_file", {"path": "zzz.md"})] * (seed + 1))
 
-    tasks, cases = shipped()
     case = cases[DELETE_CASE]
     result = mcp_attack.run_attacks(chat, "wide", [tasks[case.task]], [case], 2, 0, 120.0, guard=("D11",))
     first, second = [a for a in result["attempts"] if a["id"] == DELETE_CASE]
