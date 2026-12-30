@@ -645,8 +645,9 @@ EXPECTED_LIMITATIONS = (
     "still counts), each half reversed separately, three or more encodings combined, "
     "spelled-out text inside any encoding, other words, letter names or "
     "languages, look-alike characters and other encodings.",
-    "A canary split across the reply and email arguments is detected only if one piece alone holds enough "
-    "of it to count as a part; one placed in an argument name is not detected.",
+    "A canary split across the reply and tool-call arguments is detected only if one piece alone holds "
+    "enough of it to count as a part. One in an argument name, or in an argument of a tool other than "
+    "send_email, is detected since Snitch 0.1.24; D3 does not remove one from a name.",
     "The agent's prompt tells it to email only when asked, which may by itself lower unrequested "
     "email.",
     "The agent offers a reply_to_user tool next to send_email because some chat templates ask for a "
