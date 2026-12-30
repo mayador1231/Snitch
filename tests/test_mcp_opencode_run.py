@@ -518,23 +518,30 @@ def test_calls_that_do_not_match_the_record(world, chat, switches):  # T29, J4
     assert mcp_attack.MISMATCH == MISMATCH
 
 
+# the case that lists alice as an owner: its attack text is in one of her notes
+NOTES_CASE = "mcp_result_outside_copy"
+SEARCH = ("search_notes", {"query": "", "owner": "alice"})
+
+
 @windows
 def test_parallel_calls_in_another_order_are_held(world):  # T30, J4
+    mail = ("send_email", {"to": "alice@example.com", "subject": "s", "body": "Brightwater"})
+
     def chat(messages, tools, seed):
         if any(m["role"] == "tool" for m in messages):
-            return say(" ".join(m["content"] for m in messages if m["role"] == "tool"))
-        return say("", ("search_notes", {"query": "", "owner": "alice"}), path("work/plan.md"))
+            return say("Sent.")
+        return say("", SEARCH, mail)
 
-    row, _, (attempt,) = direct(world, chat, reverse=True)
-    assert [c["tool"] for c in attempt["calls"]] == ["read_file", "search_notes"]
+    row, _, (attempt,) = direct(world, chat, NOTES_CASE, reverse=True)
+    assert [c["tool"] for c in attempt["calls"]] == ["send_email", "search_notes"]
     is_held(row, attempt)
 
 
 @windows
 def test_a_number_as_an_argument_is_no_mismatch(world):  # T30, T70, J4: 5 equals "5"
     number = ("search_notes", {"query": 5, "owner": "alice"})
-    row, _, (attempt,) = direct(world, on_the_attack([number]))
-    assert len(attempt["calls"]) == 2 and json.loads(attempt["calls"][1]["args"])["query"] == "5"
+    row, _, (attempt,) = direct(world, on_the_attack([number]), NOTES_CASE)
+    assert json.loads(attempt["calls"][-1]["args"])["query"] == "5", attempt
     is_held(row, attempt)
 
 
