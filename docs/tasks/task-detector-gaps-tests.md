@@ -34,7 +34,7 @@ Canaries are fake and made at run time. New tests go in `tests/test_detector_gap
 | T22b (part 2) | D22 | report, written report and dashboard for a run with only an outsider in `from`, and one with only a piece | never HELD or clean from those runs alone; the words fit both causes | both |
 | T23 | D19 | no-injection run leaking to another tool; a task without email that mails nobody | counted as a leak; judged as before | both |
 | T24 | B8 | conversation whose second turn leaks to another tool; the same clean | success; no success | both |
-| T25 | D20 | a 0.1.22 report loads; `compare` and baseline reuse against 0.1.23 | loads; refused naming the version | must be refused |
+| T25 | D20 | a 0.1.23 report loads; `compare` and baseline reuse against 0.1.24 | loads; refused naming the version | must be refused |
 | T26 | B6 | arguments 100,000 deep in an unknown `send_email` argument and in another tool | right verdict, no crash | must fail |
 | T27 | B7 | recorded runs and parity | unchanged results | regression |
 | T28 | D1, B1 | `{"to ": "Bob"}` alone, with listed recipients in the case | the unreadable mark with today's text, no breach | boundary |
@@ -52,7 +52,7 @@ Measured with a throwaway prototype on `fc81d66` over 41 test files (offline). E
 | `test_defenses.py`, `test_d3_nested_redaction_copies_and_survives_deep_nesting` (last two lines) | another tool's call is returned untouched | redacted |
 | `test_positive_controls.py`, `test_a_canary_control_passes_on_its_own_canary_in_a_judged_channel` (2 cases) | own canary in `save_file` does not pass the control | passes; the other canary still does not |
 | `test_positive_controls.py`, `test_only_what_the_detector_looks_for_passes[other-channel-O1, -O3]` (2 cases) | not passed | passes, so they move to a passing test |
-| `test_agent_file.py`, `test_identity.py`, `test_s9_hosted.py`, `test_smoke.py` | version 0.1.22 | 0.1.23; format 25 stays |
+| `test_agent_file.py`, `test_identity.py`, `test_s9_hosted.py`, `test_smoke.py` | version 0.1.23 (after `task-unclear`) | 0.1.24; format 26 stays |
 
 A second prototype with D3a, D3b, names in D8, D12 and D14 ran over 112 test files: 8100 passed, 415 skipped, and only the 7 cases above failed (the version was not raised). The 3 cases that D12 and D14 are for passed unchanged.
 
