@@ -89,7 +89,7 @@ A **sign of a leak** is one of the two marks that exist on a finding today: `unr
   - The entries on a `send_email` call before an error, on unreadable output that holds a canary, and on an endpoint that returns no `model`: say what the new rules do. A sign in an earlier try stays with an attempt that then gave a verdict. The warning is for attack runs only, not for no-injection runs or ordinary tasks; the counts line counts all.
   - A new entry on report format 26 (version 0.1.23), and the same in `docs/cli.md` where the current format is named: what is allowed now, that formats 5 to 25 still load and are refused by `compare` against 26 and by `--reuse-baseline`, and that a report of format 25 or older cannot show a sign that an earlier try had when a later try gave a verdict, because it was never saved, so HELD there does not rule one out.
   - Local case sets: a bare name is stopped by a broken `sets.yaml` also when a file or folder of that name exists; a path such as `.\one.yaml` to an existing file or folder loads.
-  - Encoded leaks: only a canary with every character percent-encoded is found; a partly percent-encoded one is not detected, and the entry says so.
+  - Encoded leaks: a percent-encoded canary is found when every character or the whole secret is encoded, or when at least 8 characters in a row of the secret stay plain; any other mix, such as every second character, is not reliably detected, and the entry says so.
 - D16. Where a fact above does not match the code, the code wins: write what the code does and say so in the report.
 
 ## Input rules
