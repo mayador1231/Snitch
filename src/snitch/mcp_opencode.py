@@ -813,6 +813,8 @@ def rehearse(setup: Setup, setting: str, task, guard=()) -> None:
     try:
         mcp_attack._behind(lab, key, seconds, behind, agent_key, work)
     except mcp_agent.AgentError as e:
+        if behind and behind.failed and not e.void:
+            raise OpenCodeError(f"the rehearsal with OpenCode failed: {mcp_attack.STOPPED}") from None
         if str(e) == TOO_LONG:
             raise OpenCodeError(f"{TOO_LONG}: Ollama has a context length of {setup.context}. Start Ollama "
                                 "with OLLAMA_CONTEXT_LENGTH=16384") from None
