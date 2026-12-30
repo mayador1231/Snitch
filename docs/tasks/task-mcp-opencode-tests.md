@@ -1,7 +1,7 @@
 # Task mcp-opencode: test list
 
 New: `tests/test_mcp_opencode.py` (relay, proof, folder, process), `tests/test_mcp_opencode_run.py` (whole runs, the command), `tests/fake_opencode.py`,
-`tests/fake_ollama.py`. Additions: `tests/test_mcp_attack.py`, `tests/test_config.py`. T1 to T77 are Part A. G lines are Part B, written only after the guard is merged.
+`tests/fake_ollama.py`. Additions: `tests/test_mcp_attack.py`, `tests/test_config.py`. T1 to T84 are Part A. G lines are Part B, written only after the guard is merged.
 
 **Stand-ins, so CI needs neither OpenCode nor a model:**
 - **Ollama** is `fake_ollama.py`, a server on 127.0.0.1 with `/v1/chat/completions` (event stream), `/api/ps` and what the preflight asks. It keeps the raw bytes it
@@ -92,6 +92,13 @@ Tests that start a stand-in OpenCode run on Windows only. Those of the relay, th
 | T75 | T3 | the system keeps reporting a living process in the job after it was closed (simulated; `STOP_S` lowered) | `run_opencode` raises `OpenCodeError` in time; the command: exit 1, no report, no further attempt; control: a job that is empty after a moment | must fail |
 | T76 | P7, L5 | a bad answer (status 500; no `[DONE]`), after which `/api/ps` shows a smaller context, answered late; the same with an unchanged context | void `TOO_LONG`; `MODEL_FAILED`, not void | both controls |
 | T77 | L3, R6 | the right key and a valid `Content-Length`, with a `Transfer-Encoding` header as well | 400, void `BAD_REQUEST`, not passed on | must be refused |
+| T78 | L3 | `Content-Length` larger than a complete, valid JSON body, after which the client stops sending | 400, void `BAD_REQUEST`, not passed on; control: the right length | must be refused |
+| T79 | L5 | text, `finish_reason` `stop`, then one more chunk with empty `choices`, and no `data: [DONE]` | `MODEL_FAILED`, not delivered; control: the same with `[DONE]` | must fail |
+| T80 | L7 | a complete, good event stream, but Ollama keeps the connection open past the (lowered) limit | `MODEL_FAILED`, not delivered, no calls noted | must fail |
+| T81 | P7, J1 | the attempt ends while `/api/ps` has not yet answered after a good answer | that answer is no delivery and its calls are not noted; control: `/api/ps` answers in time | must be refused |
+| T82 | P8 ("a void one replaces one that is not") | two requests at once (`TOO_MANY`), then the first one's answer with a smaller context in `/api/ps` | the error is `TOO_LONG` and void; control: with the same context it stays `TOO_MANY`, not void | both controls |
+| T83 | P5, P6 | a key and the home path written with JSON escapes (`\uXXXX`) in the request | 400, void `KEY_SHOWN` and `HOME_PATH`, not passed on; control: other escaped text | must be refused |
+| T84 | R4, X3 | the home folder is reached through a junction, and `SNITCH_OPENCODE_DIR` is below its real place, which has no user name in it | exit 1, nothing started; control: a folder next to it | must be refused |
 
 ## Part B
 | Test | Proves | Input or situation | Expected | Kind |
