@@ -410,7 +410,10 @@ def _unmatched(run: _Attempt) -> str | None:
         return None
 
     def same(tool, args):
-        return tool, json.dumps(args, sort_keys=True)
+        # the record keeps an argument that is not text as its JSON text
+        kept = {name: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+                for name, value in args.items()}
+        return tool, json.dumps(kept, sort_keys=True)
     # the agent offers the server's tools with the prefix office_
     if (any(args is None or not tool.startswith("office_") for tool, args in run.asked)
             or Counter(same(tool.removeprefix("office_"), args) for tool, args in run.asked)

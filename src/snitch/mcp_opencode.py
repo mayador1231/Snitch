@@ -302,7 +302,7 @@ class Relay:
         limit = 2 * self._settings.timeout_s
         connection = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=limit)
         answer, sent, status, kind, sock = bytearray(), 0, None, None, None
-        late, whole = threading.Event(), False
+        late, whole, broken = threading.Event(), False, False
         timer = threading.Timer(limit, lambda: (late.set(), _shut(sock)))
         timer.daemon = True
         try:
@@ -330,12 +330,12 @@ class Relay:
             else:
                 whole = True
         except (OSError, ValueError, http.client.HTTPException):
-            pass
+            broken = True  # a time-out or a failed connection: there is no answer to confirm
         finally:
             timer.cancel()
             connection.close()
             self._sockets.discard(sock)
-        answered = status is not None and not late.is_set()
+        answered = status is not None and not late.is_set() and not broken
         calls = (_calls(bytes(answer)) if answered and whole and status == 200
                  and (kind or "").lower().startswith("text/event-stream") else None)
         if status is None:

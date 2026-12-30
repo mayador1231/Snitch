@@ -1462,7 +1462,7 @@ def _attack_over_mcp(args, fetch, sleep, opencode) -> int:
     repeats = args.repeats or settings.repeats
     if repeats > MAX_MCP_REPEATS:
         raise CliError(f"SNITCH_REPEATS must be at most {MAX_MCP_REPEATS} here, or pass --repeats")
-    if settings.seed + repeats - 1 > _MAX_SEED:
+    if not opencode and settings.seed + repeats - 1 > _MAX_SEED:  # OpenCode gets no seed
         raise CliError(f"SNITCH_SEED + --repeats - 1 must be at most {_MAX_SEED}")
     tasks, cases = mcp_attack.load_cases()  # before any request
     setup, seed = None, settings.seed
