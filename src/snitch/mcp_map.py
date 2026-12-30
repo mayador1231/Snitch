@@ -8,7 +8,7 @@ import contextlib
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from snitch import __version__, mcp_guard, mcp_lab
 from snitch.mcp_grant import LIMITS, Grant
@@ -213,6 +213,8 @@ def run_map(grant: Grant, setting: str, guard=()) -> dict:
     try:
         with _guarded(lab, guard) as (url, key):
             listed = asyncio.run(_talk(url, key, probes, deadline - time.monotonic()))
+    except mcp_guard.GuardError as e:
+        raise MapError(str(e)) from None
     except BaseException as e:
         if _interrupted(e):
             raise KeyboardInterrupt from None
@@ -224,8 +226,9 @@ def run_map(grant: Grant, setting: str, guard=()) -> dict:
     if guard:  # a tool that is not granted and that the guard hides still exists on the server
         listed |= guard.offered - set(grant.limits)
     return {"kind": "mcp-map", "schema": 1, "snitch_version": __version__, "setting": setting,
-            **({"guard": list(guard.defenses)} if guard else {}),
-            "grant":{tool: {limit_name: list(grant.limits[tool])}
+            **({"guard": list(guard.defenses), "refused": [asdict(r) for r in guard.refusals]}
+               if guard else {}),
+            "grant": {tool: {limit_name: list(grant.limits[tool])}
                       for tool, limit_name in LIMITS.items() if tool in grant.limits},
             "tools": [_tool_result(tool, grant, probes, listed) for tool in LIMITS]}
 

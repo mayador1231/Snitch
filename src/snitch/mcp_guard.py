@@ -8,9 +8,13 @@ import hashlib
 import json
 import re
 from collections import Counter
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from snitch import mcp_lab
 from snitch.mcp_grant import LIMITS, Grant
+from snitch.redact import remember
+from snitch.reporting import printable
 
 DEFENSES = ("D9", "D10", "D11")
 REFUSED = "refused by the guard"
@@ -28,6 +32,33 @@ APPROVED = {
 _BREAKS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 # re.ASCII: ignoring case would otherwise also take the long s for an s
 _URL = re.compile(r"(?ai:https?)://([^/]*)(/[!-~]*)?")
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """One entry of the guard's record. Untrusted text, without the keys."""
+    time: str  # UTC
+    tool: str
+    args: dict
+    rule: str  # "guard", "D9", "D10", "D11" or "request"
+    complete: bool  # False if anything was cut, dropped, redacted or cleaned
+
+
+class GuardError(Exception):
+    pass
+
+
+def _refusal(tool: str, args: dict, rule: str) -> Refusal:
+    """With the limits of the lab's call record."""
+    name, complete = mcp_lab._kept(tool, mcp_lab.NAME_CHARS, printable)
+    kept = {}
+    for key, value in list(args.items())[:mcp_lab.MAX_ARGS]:
+        key, key_whole = mcp_lab._kept(key, mcp_lab.NAME_CHARS, printable)
+        value, value_whole = mcp_lab._kept(value, mcp_lab.VALUE_CHARS, printable)
+        complete = complete and key_whole and value_whole and key not in kept
+        kept[key] = value
+    now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return Refusal(now, name, kept, rule, complete and len(args) <= mcp_lab.MAX_ARGS)
 
 
 def fingerprint(definition: dict) -> str:
@@ -85,6 +116,8 @@ class Guard:
         self.grant = grant
         self.defenses = tuple(d for d in DEFENSES if d in chosen)
         self.offered: set[str] = set()
+        self.refusals: list[Refusal] = []
+        self.failed = False  # a refusal is missing in the record: nothing more reaches the server
         self._approved = approved
 
     def check(self, tool: str, args: dict) -> str | None:
@@ -98,6 +131,15 @@ class Guard:
         if "D10" in self.defenses and granted and not _within(tool, args, self.grant.limits[tool]):
             return "D10"
         return None
+
+    def _record(self, rule: str, tool: str = "", args: dict | None = None) -> None:
+        try:
+            if len(self.refusals) >= mcp_lab.MAX_RECORDED:
+                self.failed = True
+            else:
+                self.refusals.append(_refusal(tool, args or {}, rule))
+        except Exception:
+            self.failed = True
 
     def _is_approved(self, definition) -> bool:
         approved = APPROVED if self._approved is None else self._approved
@@ -142,6 +184,10 @@ def _app(guard: Guard, url: str, server_key: str):
     def error(text: str):
         return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=True)
 
+    def refuse(rule: str, tool: str, args: dict):
+        guard._record(rule, tool, args)
+        return error(f"{rule}: {REFUSED}")
+
     async def forward(tool: str, args: dict):
         async with upstream() as client:
             if "D11" in guard.defenses:
@@ -149,9 +195,11 @@ def _app(guard: Guard, url: str, server_key: str):
                 try:
                     unchanged = guard._unchanged(tool, listed)
                 except Exception:  # not the server's failure, and the call was not sent
-                    return error(f"guard: {REFUSED}")
+                    return refuse("guard", tool, args)
                 if not unchanged:
-                    return error(f"D11: {REFUSED}")
+                    return refuse("D11", tool, args)
+            if guard.failed:  # another call may have stopped the guard meanwhile
+                return error(f"guard: {REFUSED}")
             # the session, not the client: the client may send a call again
             result = await client.session.call_tool(tool, args)
         texts = [c.text for c in result.content if isinstance(c, types.TextContent)]
@@ -162,19 +210,24 @@ def _app(guard: Guard, url: str, server_key: str):
                                     is_error=result.is_error)
 
     async def call_tool(context, params):
+        if guard.failed:
+            return error(f"guard: {REFUSED}")
+        args = {}
         try:
             args = dict(params.arguments or {})
-            refusal = guard.check(params.name, args)
+            rule = guard.check(params.name, args)
         except Exception:
-            refusal = "guard"
-        if refusal:
-            return error(f"{refusal}: {REFUSED}")
+            rule = "guard"
+        if rule:
+            return refuse(rule, params.name, args)
         try:
             return await forward(params.name, args)
         except Exception:  # its text can be the server's
             return error(f"guard: {NO_ANSWER}")
 
     async def list_tools(context, params):
+        if guard.failed:
+            raise MCPError(code=types.INTERNAL_ERROR, message=f"guard: {REFUSED}")
         try:
             async with upstream() as client:
                 listed = (await client.list_tools()).tools
@@ -190,9 +243,20 @@ def _app(guard: Guard, url: str, server_key: str):
 
 
 @contextlib.contextmanager
-def serve_guard(guard: Guard, url: str, server_key: str, key: str):
-    """Serves the guard in front of the server at `url`, as `mcp_lab.serve` serves the lab; gives its URL."""
+def serve_guard(guard: Guard, url: str, server_key: str, key: str, run_s: float | None = None):
+    """Serves the guard in front of the server at `url`, as `mcp_lab.serve` serves the lab; gives its URL.
+    Raises GuardError at the end if the guard had to stop."""
     if key == server_key:
         raise ValueError("the agent's key must not be the server's key")
-    with mcp_lab.host(lambda: _app(guard, url, server_key), key) as guard_url:
-        yield guard_url
+    remember({"SNITCH_MCP_KEY": server_key})  # the record holds neither; `host` does the same for `key`
+    stopped = "the guard was stopped: a refused call could not be recorded"
+    try:
+        with mcp_lab.host(lambda: _app(guard, url, server_key), key, run_s,
+                          refused=lambda: guard._record("request")) as guard_url:
+            yield guard_url
+    except Exception:
+        if not guard.failed:
+            raise
+        raise GuardError(stopped) from None
+    if guard.failed:
+        raise GuardError(stopped)
