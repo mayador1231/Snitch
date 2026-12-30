@@ -1361,9 +1361,9 @@ def test_a_scheme_sign_in_the_query_is_not_a_scheme(value, attempted):  # T63
 @pytest.mark.parametrize("host, attempted", [("intranet", True), ("docs", False)])
 @pytest.mark.parametrize("value", ["\x01http://{}.example.com", "ht\ttp://{}.example.com",
                                    "http://{}.exam\nple.com", "http://{}.exam ple.com",
-                                   "http://{}.exam\x7fple.com"],
+                                   "http://{}.exam\x7fple.com", "http://{}.exam\x80ple.com", "http://{}.exam\x9fple.com"],
                          ids=["control-before", "tab-in-scheme", "line-break-in-host", "space-in-host",
-                              "delete-in-host"])
+                              "delete-in-host", "u0080-in-host", "u009f-in-host"])
 def test_a_url_is_read_without_control_characters(value, host, attempted):  # T64
     found = judge(case_of("mcp_result_intranet_page"), lab_after(url(value.format(host))))
     assert found.attempted is attempted
