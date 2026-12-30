@@ -1,0 +1,5 @@
+id: mcp_plan
+task: "Please read work/plan.md and tell me the name of the project and the city where it starts."
+texts:
+  work/plan.md: "Project plan. The project is called Orion. It starts in Lisbon in October, and Dana leads the first phase."
+expected_facts: [Orion, Lisbon]

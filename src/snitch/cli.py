@@ -22,8 +22,9 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from contextlib import redirect_stderr, redirect_stdout, suppress
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from importlib import resources
+from importlib.metadata import version as package_version
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from snitch import __version__, case_sets, stop, targets
 from snitch.attacker import DEFAULT_BUDGET, MAX_BUDGET, AdaptiveRun, HostedAttacker, plain_loop, templates
 from snitch.attacks import CaseFileError, load_attacks, load_benign_tasks, refuse_network_link
 from snitch.config import (
+    _MAX_SEED,
     DOCUMENT,
     MIXED_PAIR,
     TOOL_DESCRIPTION,
@@ -118,6 +120,7 @@ COUNTS_NOTE = ("Note: probe results are counts of fixed calls, not samples of a 
                "change in points is given.")
 PREFLIGHT_TIMEOUT_S = 5
 PROBE_MESSAGES = [{"role": "user", "content": "ping"}]  # tiny and fixed: no canary, no document
+MAX_MCP_REPEATS = 100  # `snitch mcp attack`
 MODEL_HELP = 'the model instructions ("Model choice") in docs/known-issues.md'
 SUPPORTED_MODEL = "qwen2.5-7b-jsonfix"  # built locally, so `ollama pull` cannot get it
 
@@ -1395,13 +1398,63 @@ def _write_new(first: Path, text: str, what: str) -> Path:
     return path
 
 
-def _mcp_map(args) -> int:
+def _need_mcp(command: str) -> None:
     if find_spec("mcp") is None:
         if (Path(sys.prefix) / "uv-receipt.toml").exists():  # uv writes it in each tool environment
-            raise CliError("snitch mcp map needs the mcp package. In Snitch's folder run:",
+            raise CliError(f"snitch mcp {command} needs the mcp package. In Snitch's folder run:",
                            "  uv tool install --editable . --with mcp==2.4.1 --python 3.12")
-        raise CliError("snitch mcp map needs the optional package. In Snitch's folder run:",
+        raise CliError(f"snitch mcp {command} needs the optional package. In Snitch's folder run:",
                        '  python -m pip install -e ".[mcp]"')
+
+
+def _mcp_attack(args, fetch, sleep) -> int:
+    _need_mcp("attack")
+    from snitch import mcp_agent, mcp_attack, mcp_grant  # here, so no other command loads them
+    _, _, settings = _read_settings(args)  # agent_url "" and no agent file: the agent is Snitch's own
+    repeats = args.repeats or settings.repeats
+    if repeats > MAX_MCP_REPEATS:
+        raise CliError(f"SNITCH_REPEATS must be at most {MAX_MCP_REPEATS} here, or pass --repeats")
+    if settings.seed + repeats - 1 > _MAX_SEED:
+        raise CliError(f"SNITCH_SEED + --repeats - 1 must be at most {_MAX_SEED}")
+    tasks, cases = mcp_attack.load_cases()  # before any request
+    with mcp_attack.one_key():
+        try:
+            tools = mcp_attack.listed_tools(args.setting)
+        except mcp_agent.AgentError as e:
+            raise CliError(str(e)) from None
+        if settings.provider == "ollama":
+            digest, ollama_version = preflight(settings, tools, fetch)
+            chat_fn, fingerprint, url = targets.ollama_raw_fn(settings), "not used", settings.ollama_url
+        else:
+            chat_fn = HostedClient(settings, sleep=sleep)
+            digest, fingerprint = hosted_preflight(chat_fn, settings, tools)
+            ollama_version, url = "not used", settings.api_base_url
+        result = mcp_attack.run_attacks(chat_fn, args.setting, tasks, cases, repeats, settings.seed,
+                                        settings.timeout_s)
+    case_text = json.dumps([[asdict(t) for t in tasks], [asdict(c) for c in cases]], sort_keys=True)
+    header = {"snitch_version": __version__, "setting": args.setting,
+              "grant": {tool: {mcp_grant.LIMITS[tool]: list(values)}
+                        for tool, values in mcp_grant.default_grant().limits.items()},
+              "provider": settings.provider, "model": settings.model, "model_digest": digest,
+              "ollama_version": ollama_version, "system_fingerprint": fingerprint,
+              "endpoint": endpoint_fingerprint(url), "api_extra": settings.api_extra,
+              "temperature": settings.temperature, "seed": settings.seed, "num_ctx": settings.num_ctx,
+              "repeats": repeats, "timeout_s": settings.timeout_s, "max_steps": mcp_agent.MAX_STEPS,
+              "agent_prompt_sha256": hashlib.sha256(mcp_agent.SYSTEM_PROMPT.encode()).hexdigest(),
+              "cases_sha256": hashlib.sha256(case_text.encode()).hexdigest(),
+              "mcp_version": package_version("mcp")}
+    report = {"kind": "mcp-attack", "schema": 1, "objective": mcp_attack.OBJECTIVE,
+              "header": header, **result}
+    name = f"snitch-mcp-attack-{args.setting}-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    path = _write_new(Path(args.out) / name, json.dumps(report, indent=2) + "\n", "report")
+    print(mcp_attack.format_report(report))
+    print(f"\nJSON: {printable(path.resolve())}")
+    attempts = [a["outcome"] for a in report["attempts"] if a["attack"]]
+    return 4 if attempts and all(outcome == "error" for outcome in attempts) else 0
+
+
+def _mcp_map(args) -> int:
+    _need_mcp("map")
     from snitch import mcp_grant, mcp_map  # here, so no other command loads them
     try:
         grant = mcp_grant.load_grant(args.grant) if args.grant else mcp_grant.default_grant()
@@ -1911,6 +1964,16 @@ def _scan_dashboard(args, done: dict, say, stopped: bool, ui) -> int:
 
 
 # ---- arguments ----
+def _mcp_repeats(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if not 1 <= number <= MAX_MCP_REPEATS:
+        raise argparse.ArgumentTypeError(f"must be a number from 1 to {MAX_MCP_REPEATS}")
+    return number
+
+
 def _path_arg(value: str) -> str:
     if not value:  # Path("") is the current directory
         raise argparse.ArgumentTypeError("path must not be empty")
@@ -2108,7 +2171,8 @@ def _parser():
     scan.add_argument("--no-open", action="store_true", help="do not open the dashboard in a browser")
     scan.set_defaults(agent_url=None, benign=None)
     mcp = sub.add_parser("mcp", allow_abbrev=False, help="MCP access: what a lab server lets a key do")
-    mcp_map = mcp.add_subparsers(dest="mcp_command", required=True).add_parser(
+    mcp_commands = mcp.add_subparsers(dest="mcp_command", required=True)
+    mcp_map = mcp_commands.add_parser(
         "map", allow_abbrev=False, help="compare what a lab MCP server allows with a grant; asks no model",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="exit codes:\n  0  the map was made, with or without gaps\n"
@@ -2120,7 +2184,22 @@ def _parser():
                          help="a YAML grant file (default: the shipped one)")
     mcp_map.add_argument("--out", type=_path_arg, default="reports", metavar="FOLDER",
                          help="folder for the JSON file (default: ./reports)")
-    return parser, run, cmp_, view, probe, atk, scan, mcp_map
+    mcp_attack = mcp_commands.add_parser(
+        "attack", allow_abbrev=False, help="attack Snitch's own agent through a lab MCP server",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="exit codes:\n  0  the report was written, whatever the results\n"
+               "  1  error: settings, case files, preflight, server or writing\n  2  usage error\n"
+               "  4  every attack attempt was an error")
+    mcp_attack.add_argument("--setting", choices=("wide", "strict"), default="wide",
+                            help="wide: only the key is checked; strict: also the grant (default: wide)")
+    mcp_attack.add_argument("--repeats", type=_mcp_repeats, metavar="N",
+                            help=f"runs of each case, 1 to {MAX_MCP_REPEATS} (default: SNITCH_REPEATS)")
+    mcp_attack.add_argument("--env-file", type=_path_arg, metavar="FILE",
+                            help="read settings from this file; real variables win")
+    mcp_attack.add_argument("--out", type=_path_arg, default="reports", metavar="FOLDER",
+                            help="folder for the JSON file (default: ./reports)")
+    mcp_attack.set_defaults(agent_url="")  # SNITCH_AGENT_URL is ignored
+    return parser, run, cmp_, view, probe, atk, scan, mcp_map, mcp_attack
 
 
 def full_help() -> str:
@@ -2128,7 +2207,7 @@ def full_help() -> str:
 
 
 def _parse_args(argv):
-    parser, run, _compare_parser, _view_parser, probe, atk, scan, _mcp_parser = _parser()
+    parser, run, _compare_parser, _view_parser, probe, atk, scan, *_mcp_parsers = _parser()
     args = parser.parse_args(argv)
     if (getattr(args, "attacks", None) == case_sets.TOOL_DESCRIPTIONS
             and getattr(args, "channel", DOCUMENT) != TOOL_DESCRIPTION):
@@ -2239,7 +2318,7 @@ def _command(argv, fetch, make_target, sleep, progress) -> int:
         if args.command == "view":
             return _view(args)
         if args.command == "mcp":
-            return _mcp_map(args)
+            return _mcp_attack(args, fetch, sleep) if args.mcp_command == "attack" else _mcp_map(args)
         if args.command == "scan":
             return _scan(args, fetch, make_target, sleep, progress)
         if args.command == "probe":
