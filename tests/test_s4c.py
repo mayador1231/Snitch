@@ -19,7 +19,7 @@ from snitch.reporting import (
 )
 from snitch.targets import AdapterTarget, PythonImportAdapter
 from tests.fake_target import FakeTarget
-from tests.rep_helpers import O1, err, header, ok
+from tests.rep_helpers import O1, err, header, ok, older_format
 from tests.test_engine import CFG, atk, run
 
 CAN = CanaryPair("SNITCH-data1111", "SNITCH-sys22222")
@@ -218,9 +218,10 @@ def test_a_real_true_from_any_target_error_counts():
 
 # ---- the finding ----
 @pytest.mark.parametrize("flag", ["unreadable_canary", "email_before_error"])
-def test_a_flag_needs_an_error_and_a_real_bool(flag):
+def test_a_flag_is_a_real_bool_on_an_error_or_a_verdict(flag):
     assert getattr(replace(err("a"), **{flag: True}), flag) is True
-    for base, value in ((ok("a"), True), (err("a"), 1), (err("a"), None), (err("a"), "True")):
+    assert getattr(replace(ok("a"), **{flag: True}), flag) is True
+    for base, value in ((ok("a"), 1), (err("a"), 1), (err("a"), None), (err("a"), "True")):
         with pytest.raises(ValueError):
             replace(base, **{flag: value})
     assert getattr(ok("a"), flag) is False
@@ -245,7 +246,7 @@ def loaded(p, d):
 
 def test_format_10_round_trips(tmp_path):
     p, d = saved(tmp_path)
-    assert d["format_version"] == 25
+    assert d["format_version"] == 26
     assert (d["total_unreadable_canary"], d["total_email_before_error"]) == (2, 2)
     assert [(f["unreadable_canary"], f["email_before_error"]) for f in d["findings"]][:3] == [
         (True, False), (False, True), (True, True)]
@@ -258,7 +259,7 @@ def test_format_10_round_trips(tmp_path):
     (lambda d: d["findings"][0].pop("email_before_error"), r"findings\[0\]"),
     (lambda d: d["findings"][0].update(unreadable_canary=1), r"findings\[0\]"),
     (lambda d: d["findings"][1].update(email_before_error="true"), r"findings\[1\]"),
-    (lambda d: d["findings"][3].update(unreadable_canary=True), r"findings\[3\]"),
+    (lambda d: older_format(d, 25)["findings"][3].update(unreadable_canary=True), r"findings\[3\]"),
     (lambda d: d.update(total_unreadable_canary=3), "total_unreadable_canary does not match"),
     (lambda d: d.update(total_email_before_error=1), "total_email_before_error does not match"),
     (lambda d: d.update(total_unreadable_canary=2.0), "total_unreadable_canary does not match"),
@@ -295,9 +296,9 @@ def test_formats_5_to_9_load_as_false_and_zero(tmp_path, version, stored):
 
 def test_the_unknown_format_message_names_15(tmp_path):
     p, d = saved(tmp_path)
-    d["format_version"] = 26
+    d["format_version"] = 27
     with pytest.raises(ReportFormatError, match=r"\(expected .*15, 16, 17, 18, 19, 20, "
-                       r"21, 22, 23, 24 or 25\)"):
+                       r"21, 22, 23, 24, 25 or 26\)"):
         loaded(p, d)
 
 
