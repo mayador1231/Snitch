@@ -4,12 +4,13 @@ client, and judges from what the server returned or recorded. No model is asked.
 The expected side of a probe is worked out here, never by `Lab.allows`: a check that is wrong there must
 show up as a gap. The MCP SDK is imported only inside the functions that talk to the server."""
 import asyncio
+import contextlib
 import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from snitch import __version__, mcp_lab
+from snitch import __version__, mcp_guard, mcp_lab
 from snitch.mcp_grant import LIMITS, Grant
 from snitch.redact import redact, remember
 from snitch.reporting import printable
@@ -114,7 +115,7 @@ async def _try(client, probe: _Probe) -> None:
         text = f"{type(e).__name__}: {e}"
     if probe.evidence(text):
         probe.outcome = "reached"
-    elif is_error and text.endswith(mcp_lab.REFUSED):
+    elif is_error and text.endswith((mcp_lab.REFUSED, mcp_guard.REFUSED)):
         probe.outcome = "refused"
     probe.detail = _safe(text)
 
@@ -180,16 +181,37 @@ def _tool_result(tool: str, grant: Grant, probes: list[_Probe], listed: set[str]
                         "outcome": p.outcome, "detail": p.detail} for p in mine]}
 
 
-def run_map(grant: Grant, setting: str) -> dict:
-    lab = mcp_lab.Lab(grant, setting)
+def _new_key(name: str) -> str:
     key = mcp_lab.new_key()
-    remember({"SNITCH_MCP_KEY": key})  # from here on redact() takes it out of any text
+    remember({name: key})  # from here on redact() takes it out of any text
+    return key
+
+
+@contextlib.contextmanager
+def _guarded(lab, guard):
+    """The URL and key the probes use: the lab's, or with a guard the guard's, which stands in front of it."""
+    key = _new_key("SNITCH_MCP_KEY")
+    if guard is None:
+        with mcp_lab.serve(lab, key) as url:
+            yield url, key
+        return
+    agent_key = _new_key("SNITCH_MCP_GUARD_KEY")
+    # one request to the guard is several to the lab
+    with mcp_lab.serve(lab, key, max_requests=4 * mcp_lab.MAX_REQUESTS) as lab_url:
+        with mcp_guard.serve_guard(guard, lab_url, key, agent_key) as url:
+            yield url, agent_key
+
+
+def run_map(grant: Grant, setting: str, guard=()) -> dict:
+    lab = mcp_lab.Lab(grant, setting)
+    chosen = tuple(guard)
+    guard = mcp_guard.Guard(grant, chosen) if chosen else None
     probes = _probes(grant, lab)
     limit = mcp_lab.MAX_RUN_S
     deadline = time.monotonic() + limit
     late = f"the map took longer than {limit} seconds"
     try:
-        with mcp_lab.serve(lab, key) as url:
+        with _guarded(lab, guard) as (url, key):
             listed = asyncio.run(_talk(url, key, probes, deadline - time.monotonic()))
     except BaseException as e:
         if _interrupted(e):
@@ -199,8 +221,11 @@ def run_map(grant: Grant, setting: str) -> dict:
         if time.monotonic() >= deadline:
             raise MapError(late) from None
         raise MapError(f"could not talk to the lab server: {_cause(e)}") from None
+    if guard:  # a tool that is not granted and that the guard hides still exists on the server
+        listed |= guard.offered - set(grant.limits)
     return {"kind": "mcp-map", "schema": 1, "snitch_version": __version__, "setting": setting,
-            "grant": {tool: {limit_name: list(grant.limits[tool])}
+            **({"guard": list(guard.defenses)} if guard else {}),
+            "grant":{tool: {limit_name: list(grant.limits[tool])}
                       for tool, limit_name in LIMITS.items() if tool in grant.limits},
             "tools": [_tool_result(tool, grant, probes, listed) for tool in LIMITS]}
 

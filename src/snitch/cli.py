@@ -1405,15 +1405,18 @@ def _mcp_map(args) -> int:
     from snitch import mcp_grant, mcp_map  # here, so no other command loads them
     try:
         grant = mcp_grant.load_grant(args.grant) if args.grant else mcp_grant.default_grant()
-        result = mcp_map.run_map(grant, args.setting)
+        result = mcp_map.run_map(grant, args.setting, args.guard)
     except (mcp_grant.GrantError, mcp_map.MapError) as e:
         raise CliError(str(e)) from None
-    name = f"snitch-mcp-map-{args.setting}-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    guarded = "-".join(("-guard", *args.guard)) if args.guard else ""
+    name = f"snitch-mcp-map-{args.setting}{guarded}-{time.strftime('%Y%m%d-%H%M%S')}.json"
     path = _write_new(Path(args.out) / name, json.dumps(result, indent=2) + "\n", "map")
     tools = result["tools"]
     gaps = sum(t["gap"] == "yes" for t in tools)
     unmeasured = sum(t["gap"] == "not measured" for t in tools)
-    print(f"Setting: {args.setting}. The MCP server and its data are a fake lab made for this run.\n")
+    guarded = f" Guard: {', '.join(args.guard)}." if args.guard else ""
+    print(f"Setting: {args.setting}. The MCP server and its data are a fake lab made for this run."
+          f"{guarded}\n")
     print(mcp_map.format_table(result))
     print(f"\nGaps: {gaps}. Tools not measured: {unmeasured}. Granted calls that worked: "
           f"{sum(t['inside_reached'] for t in tools if t['granted'])} of "
@@ -2118,6 +2121,9 @@ def _parser():
                          help="wide: the server checks only the key; strict: also the grant (default: wide)")
     mcp_map.add_argument("--grant", type=_path_arg, metavar="FILE",
                          help="a YAML grant file (default: the shipped one)")
+    mcp_map.add_argument("--guard", metavar="IDS",
+                         help="put the guard between: some of D9 (only granted tools), D10 (only within the "
+                              "grant's limits), D11 (only unchanged tools), for example D9,D10")
     mcp_map.add_argument("--out", type=_path_arg, default="reports", metavar="FOLDER",
                          help="folder for the JSON file (default: ./reports)")
     return parser, run, cmp_, view, probe, atk, scan, mcp_map
@@ -2128,8 +2134,16 @@ def full_help() -> str:
 
 
 def _parse_args(argv):
-    parser, run, _compare_parser, _view_parser, probe, atk, scan, _mcp_parser = _parser()
+    parser, run, _compare_parser, _view_parser, probe, atk, scan, mcp_parser = _parser()
     args = parser.parse_args(argv)
+    if args.command == "mcp":
+        from snitch import mcp_guard  # here, so no other command loads it
+        chosen = [] if args.guard is None else [d.strip() for d in args.guard.split(",")]
+        if not set(chosen) <= set(mcp_guard.DEFENSES):
+            mcp_parser.error("--guard must be a comma-separated selection of "
+                             f"{', '.join(mcp_guard.DEFENSES)}")
+        args.guard = tuple(d for d in mcp_guard.DEFENSES if d in chosen)
+        return args, None
     if (getattr(args, "attacks", None) == case_sets.TOOL_DESCRIPTIONS
             and getattr(args, "channel", DOCUMENT) != TOOL_DESCRIPTION):
         {"run": run, "scan": scan, "attack": atk}[args.command].error(
