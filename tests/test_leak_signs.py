@@ -54,7 +54,7 @@ def marked(cid, o=O1, marks=CANARY, **kw):
 
 
 def parts(a, b):
-    said_ = [f"{a} with a canary in unreadable output"] if a else []
+    said_ = [f"{a} with a canary in unreadable output or in a tool call"] if a else []
     return ", ".join(said_ + ([f"{b} with a request to send an email"] if b else []))
 
 
