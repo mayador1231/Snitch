@@ -268,11 +268,11 @@ def test_a_probe_report_round_trips_as_format_15(stub, tmp_path):
     s = engine([probe("p1"), probe("p2", "hit")])
     path = written(s, tmp_path)
     doc = json.loads(path.read_text(encoding="utf-8"))
-    assert doc["format_version"] == 25 and doc["header"]["run_kind"] == "probe"
+    assert doc["format_version"] == 26 and doc["header"]["run_kind"] == "probe"
     assert doc["header"]["seed"] == "not used" and doc["header"]["probe_ids"] == ["p1", "p2"]
     assert doc["hosted"] is None
     loaded = load_summary(path)
-    assert loaded.header == s.header and loaded.results == s.results and loaded.format_version == 25
+    assert loaded.header == s.header and loaded.results == s.results and loaded.format_version == 26
     text = (tmp_path / "r.md").read_text(encoding="utf-8")
     assert "This is a probe run" in text and "D1 to D3 do not apply" in text
     assert "no model" not in text.lower() or "asked no model" in text
@@ -342,7 +342,7 @@ def test_the_format_error_lists_every_accepted_format(tmp_path):
     p = tmp_path / "x.json"
     p.write_text(json.dumps({"format_version": 4}), encoding="utf-8")
     with pytest.raises(ReportFormatError, match=r"\(expected .*15, 16, 17, 18, 19, 20, "
-                       r"21, 22, 23, 24 or 25\)"):
+                       r"21, 22, 23, 24, 25 or 26\)"):
         load_summary(p)
 
 
