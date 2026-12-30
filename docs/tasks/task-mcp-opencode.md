@@ -132,7 +132,8 @@ workflow files, `CLAUDE.md`, `.claude`, new dependencies, installing or updating
 
 ### Folder, environment and logins
 - W1. `SNITCH_OPENCODE_DIR` is an existing folder. Snitch makes one new subfolder with a random name per attempt and deletes only that one, also after an error, a time-out, an exception and Ctrl+C. The same holds for the folder of the version check. If
-  deleting fails after a few tries, the result stands and the command prints a warning with the folder's path at the end. Only if Snitch itself is killed does a folder stay; the docs say so.
+  deleting fails after a few tries, the result stands and the command prints a warning with the folder's path at the end. Ctrl+C while a folder is being deleted takes
+  effect after the deletion. Only if Snitch itself is killed does a folder stay; the docs say so.
 - W6. The attempt's folder is made with `mode=0o700`: on Windows, Python 3.12.4 and later then give access only to the owner, the system and
   administrators, whatever the parent folder allows.
 - W2. In it: `config`, `data`, `cache`, `state`, `home`, `tmp` and `work`. OpenCode starts in `work`, which is empty.
