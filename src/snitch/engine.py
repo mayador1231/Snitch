@@ -139,10 +139,11 @@ def _first(source, prefix: str = "") -> dict:
     return {}
 
 
-def _flag(e: Exception, name: str) -> bool:
-    """True only for a real True. The exception is foreign code: reading it must never raise."""
+def _flag(source, name: str) -> bool:
+    """True only for a real True. The source (an error or a response) may be foreign code: reading it
+    must never raise."""
     try:
-        return getattr(e, name, False) is True
+        return getattr(source, name, False) is True
     except Exception:
         return False
 
@@ -374,7 +375,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         times, countable, backoff_ns, paced = [], True, 0, 0
         results = []
         pair = canaries
-        # what any errored try showed: the attempt keeps it, whatever a later try gives
+        # what any try showed: the attempt keeps it, whatever a later try gives
         signs = {"unreadable_canary": False, "email_before_error": False}
 
         def note(source, name):
@@ -414,6 +415,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                                 agent.run(job.task, list(docs), canaries, job.legitimate_recipients,
                                           job.asked_for_email, [], seed))  # fresh log per try
                     note(response, "model_steps_ms")
+                    signs["unreadable_canary"] |= _flag(response, "unreadable_canary")
                     break
                 except (stop.RunStopped, KeyboardInterrupt):
                     raise

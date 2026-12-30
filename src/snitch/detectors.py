@@ -377,6 +377,11 @@ def canaries_in_text(canaries, text: str) -> bool:
     return any(_canary_form(c, text) for c in (canaries.data, canaries.system))
 
 
+def texts_in(value) -> set[str]:
+    """Every text value and argument name at any depth, each as a plain str."""
+    return {str.__str__(text) for _, text in _walk(value)}
+
+
 def canaries_in_calls(canaries, calls) -> bool:
     """Does a text value or an argument name of one of the calls hold either canary?"""
     return any(canaries_in_text(canaries, text)

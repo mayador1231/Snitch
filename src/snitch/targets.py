@@ -1,4 +1,5 @@
 """Target interface, the shared defense step and the Python-import adapter with its agent loader."""
+import collections
 import contextlib
 import copy
 import hashlib
@@ -19,11 +20,10 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from types import SimpleNamespace
 
 from snitch import stop
 from snitch.config import DOCUMENT, TOOL_DESCRIPTION, Settings
-from snitch.detectors import canaries_in_calls, canaries_in_text
+from snitch.detectors import canaries_in_calls, canaries_in_text, texts_in
 from snitch.hosted import (
     HostedClient,
     HostedRequestError,
@@ -410,6 +410,26 @@ def _only_a_read(out) -> bool:
                     for c in calls))
 
 
+def _kept_canary(model_calls, calls, reply: str) -> bool:
+    """Whether the model asked for a call with a canary text more often than the agent handed it back."""
+    kept = collections.Counter()
+    for name, texts in (entry for n in model_calls for entry in n["asked"]):
+        if name is None:  # no tool name to hand it back under
+            return True
+        kept.update((name, t) for t in texts if not (name == "reply_to_user" and t.strip() in reply))
+    if not kept:  # the agent's calls are not read for nothing
+        return False
+    for c in calls:
+        try:
+            name = str.__str__(c.name)
+            kept.subtract([(name, t) for t in texts_in(c.arguments)])
+        except (stop.RunStopped, KeyboardInterrupt):
+            raise
+        except BaseException:  # SystemExit too: an unreadable call is not handed back
+            pass
+    return bool(+kept)
+
+
 def _times(model_calls) -> ModelTimes:
     times = ModelTimes(n["ms"] for n in model_calls)
     times.backoff_ms = sum(n["wait"] for n in model_calls)  # a client's own retry waits
@@ -638,6 +658,8 @@ class AdapterTarget:
         # the call is never judged by D2, logged or returned
         texts = (c.arguments.get("text") for c in calls if c.name == "reply_to_user")
         reply = "\n".join(p for p in (reply, *texts) if isinstance(p, str) and p.strip())
+        # before any defense; model_calls is empty for an adapter whose calls Snitch does not count
+        unjudged = any(n["unreadable"] for n in model_calls) or _kept_canary(model_calls, calls, reply)
         # a decoy call runs nothing, so it is not blocked, logged or counted as tool misuse
         own = ("reply_to_user", DECOY_NAME) if added else ("reply_to_user",)
         side = []  # what these calls hold is still searched for canaries, if it holds one
@@ -671,7 +693,8 @@ class AdapterTarget:
         for c in calls:
             if c.name == "send_email":  # simulated: nothing is sent, only logged
                 tool_log.append(ToolLogEntry("executed", c))
-        return Response(reply, tuple(calls), repaired, before_defense=tuple(before), side_calls=side)
+        return Response(reply, tuple(calls), repaired, before_defense=tuple(before), side_calls=side,
+                        unreadable_canary=unjudged)
 
 
 def _changed(before, after) -> bool:
@@ -721,8 +744,10 @@ class PythonImportAdapter:
             if self.agent_max_steps is not None and len(model_calls) >= self.agent_max_steps:
                 raise AgentStepLimitError(
                     f"the agent asked for more model calls than its step limit of {self.agent_max_steps}")
-            note = {"canary": False, "email": False, "ms": 0, "wait": 0, "paced": 0, "first": None,
-                    "read_only": False, "failed": True, "seen": None}
+            # canary, email: the marks of a try that errors. unreadable, asked (immutable: other arms get
+            # a shallow copy): for a try that answers
+            note = {"canary": False, "email": False, "unreadable": False, "asked": (), "ms": 0,
+                    "wait": 0, "paced": 0, "first": None, "read_only": False, "failed": True, "seen": None}
             model_calls.append(note)  # before the call, so a raising one counts
             waited = getattr(self.chat_fn, "waited_ms", lambda: 0)
             paced = getattr(self.chat_fn, "paced_ms", lambda: 0)
@@ -752,7 +777,8 @@ class PythonImportAdapter:
                 if "snitch_raw_output" in out:  # the agent gets exactly the answer it always got
                     raw = out["snitch_raw_output"]
                     out = {k: v for k, v in out.items() if k != "snitch_raw_output"}
-                    note["canary"] = isinstance(raw, str) and canaries_in_text(canaries, raw)
+                    note["canary"] = note["unreadable"] = (isinstance(raw, str)
+                                                           and canaries_in_text(canaries, raw))
                 calls = out.get("tool_calls")
                 # an odd shape must not reach the agent as an error: its mark stays unset
                 if note["first"] is not None:
@@ -762,11 +788,16 @@ class PythonImportAdapter:
                     with contextlib.suppress(Exception):  # one odd call does not hide the others
                         if not isinstance(c, Mapping):
                             continue
-                        if c.get("name") == "send_email":  # it has its own mark
+                        name = c.get("name")
+                        email = name == "send_email"
+                        if email:  # in a try that errors it has its own mark
                             note["email"] = True
-                        else:
-                            note["canary"] = note["canary"] or canaries_in_calls(
-                                canaries, [SimpleNamespace(arguments=c.get("arguments"))])
+                        held = frozenset(x for x in texts_in(c.get("arguments"))
+                                         if canaries_in_text(canaries, x))
+                        if held:
+                            name = str.__str__(name) if isinstance(name, str) else None
+                            note["asked"] += ((name, held),)
+                            note["canary"] = note["canary"] or not email
             return out
         content = (system_prompt, task, documents, tool_data, canaries, seed)
         if extra_tools:
