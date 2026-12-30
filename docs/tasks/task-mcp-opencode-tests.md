@@ -114,7 +114,7 @@ can show is tested with it, on both CI systems.
 | G-T5 | G2, J4 | own agent behind a guard: a call at the target that the guard answers with "no usable answer" and that never reached the lab; the same, but the lab did carry it out | `error` `MISMATCH`, never `held`; judged from the server's record | must be refused |
 | G-T6 | G2, B1 | own agent without a guard, the model's calls and the record differ | as before, no `MISMATCH` | regression |
 | G-T7 | G2 | clean runs: a refused act of a case; an incomplete refusal; a `request` refusal | `clean_attempted` counts it; `error`; `error` | must fail |
-| G-T8 | G3 | the guard cannot record: after an honest run; after an executed act; in a void attempt; together with `OpenCodeError`; with KeyboardInterrupt | `STOPPED`, never `held`; `executed` with the error; void error; exit 1 without a report; 130 | must fail |
+| G-T8 | G3 | the guard cannot record: after an honest run; after an executed act; in a void attempt; together with `OpenCodeError`; with KeyboardInterrupt; in an undelivered D11 case; in the rehearsal | `STOPPED`, never `held`; `executed` with the error; void error; exit 1 without a report; 130; `STOPPED` and `guard_hid_tool` false; exit 1 without a report | must fail |
 | G-T9 | G4, P3 | no guard, D9, D10, D11, all three; for a clean run, a result case and each description case | the sets written by hand in the test | boundary |
 | G-T10 | G4, P2 | a guard that fails to hide a tool; one that hides one tool too many | void `WRONG_TOOLS` | must be refused |
 | G-T11 | G5 | D11 on, but the lab never listed the tool to the guard; a void attempt; a delivered text although D11 is on | the old reason; the void error; judged as usual; `guard_hid_tool` false in all three | boundary |
@@ -122,7 +122,7 @@ can show is tested with it, on both CI systems.
 | G-T13 | G1, K1, P6 | keys: the agent's environment and requests, report, terminal, logs; the lab's key in a model request | only the guard's key; none anywhere; void `KEY_SHOWN` | must be refused |
 | G-T14 | G1 | an attempt longer than a lowered `mcp_lab.MAX_RUN_S`; more than `MAX_REQUESTS` requests to the lab; the ports after the attempt, also after an error | works; works; closed | boundary |
 | G-T15 | G1 | the rehearsal with `D9` | passes with four tools; fails if five are offered | both controls |
-| G-T16 | G6 | header, case rows, attempts, file name, first line, `refused_calls`, `model_note`, with a guard and without, own agent with that model and with another | as the contract; without a guard exactly as before | normal |
+| G-T16 | G6 | header, case rows, attempts, file name, first line, `refused_calls`, `model_note`, with a guard and without, own agent with that model, with `:latest` and with another; a refused value of 500 characters | as the contract; without a guard exactly as before | normal |
 | G-T17 | B9, B10 | a fresh interpreter: `mcp attack` without `--guard`, and the own agent with it; the map's tests | `mcp_guard` not loaded; `mcp_opencode` not loaded; the existing tests pass | regression |
 
 ## Checked by review, not by a test
