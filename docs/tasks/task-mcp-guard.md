@@ -61,7 +61,9 @@ screen, README.md, engine.py, workflow files, `CLAUDE.md`, `.claude`, new depend
 
 - A refused call never reaches the server (step 4 only lists its tools). The text does not say which value was wrong.
 - An internal error in steps 1 to 4 is `guard: refused by the guard`, without details, and the call is not sent.
-- If the server cannot be reached, answers with a protocol error or takes over `UPSTREAM_S` seconds for the whole
+- With D11, any failure before the call is sent (connecting, the listing of step 4, its check, or `UPSTREAM_S` running out by then) is
+  also `guard: refused by the guard`: the definition could not be checked. It is recorded like every refusal, and the call is not sent.
+- Otherwise, if the server cannot be reached, answers with a protocol error or takes over `UPSTREAM_S` seconds for the whole
   request, the tool error is `guard: the server gave no usable answer`. The call may have been carried out.
 
 ### Answers to the agent
