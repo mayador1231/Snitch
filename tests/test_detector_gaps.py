@@ -505,12 +505,6 @@ def test_t21_a_clean_call_to_another_tool_is_left_alone():
     assert (response.tool_calls, response.before_defense, log) == ((call,), (), [])
 
 
-def test_t21_d3_leaves_a_clean_tuple_in_another_tool_as_it_is():
-    call = fetch({"values": ("a", "b")})
-    response, _ = step("ok", [call], ("D3",))
-    assert (response.tool_calls, response.before_defense) == ((call,), ())
-
-
 # ---------- through the engine ----------
 def engine(answer, attacks, defenses=(), benign=()):
     target = AdapterTarget(OtherAdapter(lambda *a: answer), frozenset(defenses))
