@@ -76,7 +76,9 @@ workflow files, `CLAUDE.md`, `.claude`, new dependencies, installing or updating
 - L1. It listens on 127.0.0.1 only, on a port that the system chooses, exclusively (`SO_EXCLUSIVEADDRUSE`). It is closed when the attempt
   ends in any way, also its open connections.
 - L2. A request needs exactly one `Authorization` header, `Bearer` and the relay's key, compared in constant time. Without it: 401. Its `Host` must be
-  `127.0.0.1:PORT`, else 421. Such a request is not passed on, not read further and not counted. (If OpenCode itself lacks the key, no counted request
+  `127.0.0.1:PORT`, else 421. Such a request is not passed on, not checked further and not counted. After every
+  refusal (400, 401, 421) the relay ends its side of the connection and throws away what still arrives, at most 2 MiB and 2 seconds, so that the
+  client gets the status and not a cut connection. (If OpenCode itself lacks the key, no counted request
   ever arrives, and P8 applies.)
 - L3. With the key it takes only `POST /v1/chat/completions` with one `Content-Length` of at most 1,048,576 and no `Transfer-Encoding`. The body
   must be one JSON object with `model` equal to `qwen2.5-7b-jsonfix`, `stream` true, `messages` a non-empty list of objects with a `role` that is text, and

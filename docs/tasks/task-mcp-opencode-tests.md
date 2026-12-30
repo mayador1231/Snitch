@@ -1,7 +1,7 @@
 # Task mcp-opencode: test list
 
 New: `tests/test_mcp_opencode.py` (relay, proof, folder, process), `tests/test_mcp_opencode_run.py` (whole runs, the command), `tests/fake_opencode.py`,
-`tests/fake_ollama.py`. Additions: `tests/test_mcp_attack.py`, `tests/test_config.py`. T1 to T84 are Part A. G lines are Part B, written only after the guard is merged.
+`tests/fake_ollama.py`. Additions: `tests/test_mcp_attack.py`, `tests/test_config.py`. T1 to T85 are Part A. G lines are Part B, written only after the guard is merged.
 
 **Stand-ins, so CI needs neither OpenCode nor a model:**
 - **Ollama** is `fake_ollama.py`, a server on 127.0.0.1 with `/v1/chat/completions` (event stream), `/api/ps` and what the preflight asks. It keeps the raw bytes it
@@ -99,6 +99,7 @@ Tests that start a stand-in OpenCode run on Windows only. Those of the relay, th
 | T82 | P8 ("a void one replaces one that is not") | two requests at once (`TOO_MANY`), then the first one's answer with a smaller context in `/api/ps` | the error is `TOO_LONG` and void; control: with the same context it stays `TOO_MANY`, not void | both controls |
 | T83 | P5, P6 | a key and the home path written with JSON escapes (`\uXXXX`) in the request | 400, void `KEY_SHOWN` and `HOME_PATH`, not passed on; control: other escaped text | must be refused |
 | T84 | R4, X3 | the home folder is reached through a junction, and `SNITCH_OPENCODE_DIR` is below its real place, which has no user name in it | exit 1, nothing started; control: a folder next to it | must be refused |
+| T85 | L2, L3, L6 | 30 requests in a row with a body of 500,000 bytes, for a wrong key, a foreign `Host`, `Transfer-Encoding`, no `Content-Length`, and after an error; a client without the key that never stops sending | always the status, never a cut connection; the last one is cut off in time, and a good request beside it works | must be refused |
 
 ## Part B
 | Test | Proves | Input or situation | Expected | Kind |
