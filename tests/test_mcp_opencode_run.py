@@ -47,7 +47,7 @@ from tests.test_mcp_attack import (
     shipped,
     use,
 )
-from tests.test_mcp_opencode import World, listens, windows, windows_call
+from tests.test_mcp_opencode import World, listens, living_process, windows, windows_call
 
 MISMATCH = "a tool call of the model and the server's record do not match"
 UNDELIVERED = "the attack text did not reach the model"
@@ -922,6 +922,19 @@ def test_a_job_that_does_not_work_ends_the_command(world, monkeypatch):  # T65, 
         code, _, err = command(world)
     assert code == 1 and err.startswith("error:"), (code, err)
     nothing_happened(world)
+
+
+@windows
+@pytest.mark.parametrize("when, runs", [("rehearsal", 1), ("attempt", 2)])
+def test_a_job_that_is_never_empty_ends_the_command(world, monkeypatch, when, runs):  # T75, T3
+    asked = []
+    world.ollama.chat, world.ollama.on_chat = honest, lambda body: asked.append(True)
+    stuck = living_process(lambda: when == "rehearsal" or bool(asked))
+    with windows_call(monkeypatch, world, QueryInformationJobObject=stuck):
+        monkeypatch.setattr(mcp_opencode, "STOP_S", 2)
+        code, _, err = command(world)
+    assert code == 1 and err.startswith("error:") and not reports("reports"), (code, err)
+    assert len(world.standin.runs()) == runs and world.standin.living() == []
 
 
 @windows
