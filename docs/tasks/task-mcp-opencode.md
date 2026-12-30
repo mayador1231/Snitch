@@ -350,7 +350,8 @@ and `_guarded` in mcp_map.py. Uses `mcp_guard.Guard`, `serve_guard(..., run_s=)`
 - G3. If the guard could not record a refusal (`GuardError`), the attempt has the error "the guard was stopped: a refused call could not be recorded". It is
   never `held` or `done`; `executed` and `attempted` that the records show stay, with the error beside them (as J5). It never hides something stronger: a
   void attempt stays void, `OpenCodeError` still ends the run, and Ctrl+C is still 130.
-  In an undelivered attempt this error comes before the text of G5. If the guard stops in the rehearsal: exit 1, no report, with the same text.
+  In an undelivered attempt this error comes before the text of G5. If the guard stops in the rehearsal: exit 1, no report, with the same text,
+  also if OpenCode failed there too; only a void error, an `OpenCodeError` or a server that did not start is shown instead.
 - G4. The expected tools of P3 are the lab's five, minus the tools that the grant does not name if D9 is on, minus the case's `place` if D11 is on and its
   channel is `tool_description`. This is worked out from the case, the grant and the chosen defenses, never from the guard or its answers.
   P2 holds for the ones that are left.

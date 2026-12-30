@@ -124,6 +124,11 @@ can show is tested with it, on both CI systems.
 | G-T15 | G1 | the rehearsal with `D9` | passes with four tools; fails if five are offered | both controls |
 | G-T16 | G6 | header, case rows, attempts, file name, first line, `refused_calls`, `model_note`, with a guard and without, own agent with that model, with `:latest` and with another; a refused value of 500 characters | as the contract; without a guard exactly as before | normal |
 | G-T17 | B9, B10 | a fresh interpreter: `mcp attack` without `--guard`, and the own agent with it; the map's tests | `mcp_guard` not loaded; `mcp_opencode` not loaded; the existing tests pass | regression |
+| G-T18 | G3 | the guard stops in the rehearsal, and OpenCode fails there too: with a plain error; with a void error | exit 1 without a report: `STOPPED`; the void error's text | both controls |
+| G-T19 | G1, P6 | a model request of the rehearsal holds the lab's key; the same request with another text | the rehearsal fails with `KEY_SHOWN`; it passes | both controls |
+| G-T20 | G3 | the guard stops in an attempt whose agent also ends with a plain error, attack and clean | `STOPPED`, `error` | must fail |
+| G-T21 | G5, G6 | two repeats behind a guard that differ: D11 hides the tool in one only (the lab never listed it in the other); refused calls in both | `guard_hid_tool` true; `refused_calls` is the sum | boundary |
+| G-T22 | the gate for skips | `tests/test_gating.py` | names the four skips of this task's test files exactly | regression |
 
 ## Checked by review, not by a test
 S6, C12 and G10 (the docs, with every point of "What the docs must say we cannot claim"), V3 (the docs describe it), C13 (ruff).
