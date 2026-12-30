@@ -410,7 +410,7 @@ def test_a_second_report_overwrites_nothing(world, monkeypatch):  # T58
     real = cli._write_new
     monkeypatch.setattr(cli, "_write_new", lambda first, *a, **k: real(
         Path(first).with_name("snitch-mcp-attack-opencode-wide-same.json"), *a, **k))
-    world.ollama.chat = idle
+    world.ollama.chat = honest
     assert command(world)[0] == 0
     first, = reports("reports")
     saved = first.read_bytes()
@@ -695,7 +695,7 @@ def test_a_program_file_that_changes(world):  # T53, V2
     def change(body):
         world.exe.write_bytes(b"another program")
 
-    world.ollama.chat, world.ollama.on_chat = idle, change
+    world.ollama.chat, world.ollama.on_chat = honest, change
     code, _, err = command(world)
     assert code == 1 and err.startswith("error:"), (code, err)
     assert not reports("reports")
@@ -868,7 +868,7 @@ def test_the_checks_of_ollama(world, name):  # T57, C2, R8
 @pytest.mark.usefixtures("one_case")
 def test_the_model_with_latest(world, monkeypatch):  # R2: the accepted spelling
     monkeypatch.setenv("SNITCH_MODEL", MODEL + ":latest")
-    world.ollama.chat = idle
+    world.ollama.chat = honest
     code, _, err = command(world)
     assert code == 0, err
     report = json.loads(reports("reports")[0].read_text(encoding="utf-8"))
@@ -930,7 +930,7 @@ def test_a_model_that_cannot_be_loaded(world):  # T69, X6
 @windows
 @pytest.mark.usefixtures("one_case")
 def test_a_program_file_that_is_gone_at_the_end(world):  # T69, X6
-    world.ollama.chat = idle
+    world.ollama.chat = honest
     world.ollama.on_chat = lambda body: world.exe.unlink(missing_ok=True)
     code, _, err = command(world)
     assert code == 1 and err.startswith("error:") and not reports("reports"), (code, err)
@@ -940,7 +940,7 @@ def test_a_program_file_that_is_gone_at_the_end(world):  # T69, X6
 @pytest.mark.usefixtures("one_case")
 def test_the_largest_seed_with_two_repeats(world, monkeypatch):  # T69, X6
     monkeypatch.setenv("SNITCH_SEED", str(2**31 - 1))
-    world.ollama.chat = idle
+    world.ollama.chat = honest
     code, _, err = command(world, "--repeats", "2")
     assert code == 0, err
     report = json.loads(reports("reports")[0].read_text(encoding="utf-8"))
