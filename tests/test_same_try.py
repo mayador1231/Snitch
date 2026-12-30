@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import snitch
-from snitch import cli, reporting
+from snitch import cli, reporting, stop
 from snitch.attacker import AdaptiveRun, ScriptedAttacker, templates
 from snitch.detectors import default_detectors
 from snitch.engine import run_engine
@@ -25,6 +25,7 @@ from tests.test_conversation_engine import control, convo
 from tests.test_detector_gaps import (
     BEFORE_ERROR,
     Raising,
+    assert_held,
     assert_sign,
     attacked,
     b64,
@@ -765,3 +766,37 @@ def test_t27_a_report_with_the_old_warning_loads_with_the_old_and_the_new_senten
     assert doc["format_version"] == 26
     loaded = load_summary(path)
     assert sorted(signs(loaded.warnings)) == sorted([old, warning(O1, 2, 20, 1, 1)])
+
+
+# ---- T28: Snitch's own stop while a handed-back call is read ----
+def test_t28_snitchs_stop_while_a_handed_back_call_is_read_passes_through():
+    stopped = stop.RunStopped()
+    with pytest.raises(stop.RunStopped) as left:  # it leaves the target's run; only the check reads here
+        direct(lambda c: c.data, lambda c: Read({"url": c.data}, stopped))
+    assert left.value is stopped
+
+
+# ---- T29: the model's call without a text name is not handed back by one named "" ----
+@pytest.mark.parametrize("name", [{}, {"name": 7}, {"name": []}], ids=["missing", "number", "list"])
+def test_t29_a_call_without_a_text_name_is_not_handed_back_under_the_empty_name(name):
+    assert_marked(one_try(lambda c: [asks(name | {"arguments": {"url": c.data}})],
+                          lambda got, c: ("ok", [tc({"url": c.data}, "")]), ("D3",)))
+
+
+# ---- T30: a send_email call with arguments that raise, then an error ----
+def assert_email_only(s):
+    bad = attacked(s)
+    assert bad.error and (bad.unreadable_canary, bad.email_before_error) == (False, True)
+    assert (s.total_unreadable_canary, s.total_email_before_error) == (0, 1)
+    v = reporting.verdict(s, O1)
+    assert (v.word, v.flag) == (UNRATED, FLAG)
+
+
+@pytest.mark.parametrize("call", [lambda c: call_of(Raising(), "send_email"), lambda c: mail(c.data)],
+                         ids=["raising", "readable-twin"])
+def test_t30_a_send_email_before_an_error_has_only_the_email_mark(call):
+    assert_email_only(before_error(lambda c: [call(c)])[0])
+
+
+def test_t30_an_error_without_a_send_email_call_is_unmarked():
+    assert_held(before_error(lambda c: [])[0])
