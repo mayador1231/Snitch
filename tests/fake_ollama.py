@@ -41,8 +41,9 @@ def _hook(event, args):
             bad = f"connect to {host}:{port}"
     elif event == "subprocess.Popen":
         name = os.path.basename(_program_of(args[0], args[1])).lower()
-        # cmd only for the one junction the folder test makes
-        if not (name.startswith("python") or (name.startswith("cmd") and "mklink" in str(args[1]))):
+        # cmd only for the one junction of the folder test; the other two read and set access lists
+        if not (name.startswith("python") or name in ("icacls.exe", "whoami.exe")
+                or (name.startswith("cmd") and "mklink" in str(args[1]))):
             bad = f"start of {name}"
     if bad:
         VIOLATIONS.append(bad)

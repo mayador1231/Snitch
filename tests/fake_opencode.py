@@ -9,16 +9,20 @@ configuration, carries out the tool calls over MCP and prints JSON events. The s
 
 The second half of the file is what the tests use to drive it. It uses nothing of Snitch."""
 import asyncio
+import contextlib
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
+import string
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.parse
+import warnings
 from pathlib import Path
 
 HERE = Path(__file__).resolve()
@@ -155,6 +159,8 @@ def serve(log: Path, index: int, switches: dict, args: list) -> int:
     config_text = config_path.read_text(encoding="utf-8")
     config = json.loads(re.sub(r"\{env:(\w+)\}", lambda m: os.environ.get(m[1], ""), config_text))
     _record_folder(log, index, switches, config_text)
+    if switches.get("acl"):
+        save_acl(Path(os.environ["XDG_CONFIG_HOME"]).parent, log / "acl-attempt.txt")
     if service := switches.get("service"):
         path = Path(os.environ["XDG_STATE_HOME"]) / service
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -295,6 +301,8 @@ def main(argv: list) -> int:
     if args == ["--version"]:
         _mark(log, os.getpid())
         _write(log, f"version-{time.time_ns()}.json", {"env": dict(os.environ), "cwd": os.getcwd()})
+        if switches.get("acl"):
+            save_acl(Path(os.environ["XDG_CONFIG_HOME"]).parent, log / "acl-version.txt")
         if switches.get("version_hang"):
             _forever()
         out = switches.get("version", "2.6.3\n").encode()
@@ -384,34 +392,136 @@ def alive(pid: int) -> bool:
         kernel.CloseHandle(ctypes.c_void_p(handle))
 
 
+# ---- the tests' own folders ----
+MARKER = ".oc-test-owner"  # kept open (and on Linux locked) for as long as the owner lives
+NAME = re.compile(r"oc-run-[a-z0-9_]{8}")
+_HELD: dict = {}
+
+
 def _clean(folder: Path) -> bool:
     return (not any((part / marker).exists() for part in (folder, *folder.parents) for marker in MARKERS)
             and "snitch" not in str(folder).lower())
 
 
 def clean_root() -> Path:
-    """A new folder for a test that may hold SNITCH_OPENCODE_DIR: no parent of it has a project file.
-    The temporary folder of a user's profile often has one above it (~/.claude)."""
-    bases = [Path(tempfile.gettempdir())]
-    if public := os.environ.get("PUBLIC"):
-        bases.append(Path(public))
-    bases.append(Path(HERE.anchor))
-    for base in bases:
+    """A new private folder for a test that may hold SNITCH_OPENCODE_DIR: no parent of it has a project
+    file. In the temporary folder, else in the nearest such parent of the repository, never in the public
+    folder. Removes first what killed test processes left there."""
+    for base in (Path(tempfile.gettempdir()), *HERE.parents[2:]):
         base = base.resolve()
-        if base.is_dir() and _clean(base):
+        if not (base.is_dir() and _clean(base)):
+            continue
+        _remove_left(base)
+        try:
+            folder = Path(tempfile.mkdtemp(prefix="oc-run-", dir=base))  # 0o700
+        except OSError:
+            continue
+        _hold(folder)
+        return folder
+    raise RuntimeError("no folder for the tests: neither the temporary folder nor a parent of the "
+                       "repository is writable and free of project files and of 'snitch' in its path")
+
+
+def _hold(folder: Path) -> None:
+    marker = folder / MARKER
+    if sys.platform == "win32":
+        _HELD[folder] = open(marker, "x")  # noqa: SIM115  (the folder cannot be renamed while it is open)
+        return
+    import fcntl
+
+    made = folder / (MARKER + ".new")  # locked before it has the name that others look for
+    _HELD[folder] = open(made, "x")  # noqa: SIM115
+    fcntl.flock(_HELD[folder], fcntl.LOCK_EX)
+    made.rename(marker)
+
+
+def _remove_left(base: Path) -> None:
+    """Removes the folders whose owner is dead. A living owner holds the marker."""
+    try:
+        found = [f for f in base.iterdir() if NAME.fullmatch(f.name)]
+    except OSError:
+        return
+    for folder in found:
+        marker = folder / MARKER
+        if folder.is_symlink() or os.path.isjunction(folder) or not marker.is_file():
+            continue
+        if sys.platform == "win32":
+            letters = string.ascii_lowercase + string.digits
+            target = base / ("oc-run-" + "".join(secrets.choice(letters) for _ in range(8)))
             try:
-                return Path(tempfile.mkdtemp(prefix="oc-run-", dir=base))
+                folder.rename(target)  # fails while a process has a file of the folder open
             except OSError:
-                pass
-    raise RuntimeError("no folder without project files above it")
+                continue
+            remove(target)
+        else:
+            import fcntl
+
+            try:
+                with open(marker, "r+") as file:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    remove(folder)
+            except OSError:
+                continue
 
 
 def remove(folder: Path) -> None:
+    """The marker goes last: what cannot be removed now is removed by a later process."""
+    error = None
     for _ in range(20):
-        shutil.rmtree(folder, ignore_errors=True)
-        if not folder.exists():
+        try:
+            for child in folder.iterdir():
+                if child.name == MARKER:
+                    continue
+                if os.path.isjunction(child):
+                    os.rmdir(child)
+                elif child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+            if file := _HELD.pop(folder, None):
+                file.close()
+            (folder / MARKER).unlink(missing_ok=True)
+            folder.rmdir()
             return
-        time.sleep(0.1)
+        except OSError as e:
+            if not folder.exists():
+                return
+            error = e
+            time.sleep(0.1)
+    warnings.warn(f"could not remove the test folder {folder}: {error}", stacklevel=2)
+
+
+@contextlib.contextmanager
+def own_folder():
+    folder = clean_root()
+    try:
+        yield folder
+    finally:
+        remove(folder)
+
+
+# ---- access lists (Windows) ----
+def _system(program: str) -> str:
+    return os.path.join(os.environ["SystemRoot"], "System32", program)
+
+
+def save_acl(folder, out) -> None:
+    subprocess.run([_system("icacls.exe"), str(folder), "/save", str(out)], check=True,
+                   capture_output=True)
+
+
+def trustees(saved) -> set:
+    """Who is allowed something by an access list that icacls saved (SDDL, UTF-16 without a mark)."""
+    return set(re.findall(r"\(A;[^)]*;([^;)]+)\)", Path(saved).read_bytes().decode("utf-16-le")))
+
+
+def private_trustees() -> set:
+    """The owner, the system and administrators, as SDDL names them."""
+    found = subprocess.run([_system("whoami.exe"), "/user", "/fo", "csv", "/nh"], check=True,
+                           capture_output=True, text=True).stdout
+    sid = found.strip().rsplit(",", 1)[1].strip('"')
+    local_admin = {"LA"} if sid.endswith("-500") else set()
+    return {"SY", "BA", "OW", sid} | local_admin
 
 
 if __name__ == "__main__":
