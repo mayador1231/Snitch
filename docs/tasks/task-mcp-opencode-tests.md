@@ -83,7 +83,7 @@ Tests that start a stand-in OpenCode run on Windows only. Those of the relay, th
 | T66 | X3, R3, R4 | a drive that the system calls a network or unknown drive; a short name (`8.3`) or a resolved path that leads to a refused folder (simulated) | exit 1, nothing started | must be refused |
 | T67 | X4, L5 | an `event:` line; `application/json` with a good stream; a tool call without a name; a stalled request (limit lowered); no answer at all | `MODEL_FAILED`, `MODEL_FAILED`, `MODEL_FAILED`, `BAD_REQUEST`, 502 and `MODEL_FAILED`; control: comment lines are fine | must be refused |
 | T68 | X5 | the rehearsal; a failed connection | `/api/ps` is not asked by the relay | normal |
-| T69 | X6 | Ollama refuses to load the model; the program file is gone at the end; `SNITCH_SEED` at its maximum with 2 repeats | exit 1; exit 1, no report; accepted for OpenCode, still exit 1 for the own agent | must be refused |
+| T69 | X6 | Ollama refuses to load the model; the program file is gone at the end; `SNITCH_SEED` at its maximum, `SNITCH_REPEATS=1` and `--repeats 2` | exit 1; exit 1, no report; accepted for OpenCode, still exit 1 for the own agent | must be refused |
 | T70 | J4 | a tool name without `office_`; `5` in the answer and `"5"` in the record | mismatch; match | both controls |
 
 ## Part B

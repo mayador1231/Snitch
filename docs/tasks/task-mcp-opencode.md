@@ -179,8 +179,8 @@ workflow files, `CLAUDE.md`, `.claude`, new dependencies, installing or updating
 - X4. In L3, a request that stalls for 30 seconds is unreadable. In L5, lines of the stream other than `data:` and comments, another
   `Content-Type` than `text/event-stream` and a tool call without a name are not a good answer. If Ollama gives no answer at all, OpenCode gets 502.
 - X5. In the rehearsal, and after a time-out or a failed connection, `/api/ps` is not read: there is no answer to confirm.
-- X6. Exit 1 also if Ollama cannot load the model or the program file cannot be read. The limit on `SNITCH_SEED` plus repeats does not apply to
-  OpenCode, which gets no seed.
+- X6. Exit 1 also if Ollama cannot load the model or the program file cannot be read. The limit on `SNITCH_SEED` plus `--repeats` does not apply to
+  OpenCode, which gets no seed. The check of `SNITCH_SEED` with `SNITCH_REPEATS` in `Settings` stays, for every command.
 
 ## The configuration
 ```
