@@ -80,7 +80,7 @@ their hook tests, for example `python -m pytest tests/test_attacks.py -m "not sl
 not run the full suite locally: CI is the full-suite gate. If CI fails, fix only the cause, then run
 the failed tests, the tests of what the fix touched, and ruff.
 
-Snitch ships no agent. `snitch run` and the slow end-to-end test need `SNITCH_AGENT_FILE`: the path
+Snitch ships no agent for `snitch run`; `snitch mcp attack` brings its own small one (`mcp_agent.py`). `snitch run` and the slow end-to-end test need `SNITCH_AGENT_FILE`: the path
 of `doc_assistant.py` in a clone of the private repository `Snitch-vulnerable-agent`. Without it the
 tests of DocAssistant's own behaviour are skipped (CI too); set it and run `pytest` again to run them.
 
