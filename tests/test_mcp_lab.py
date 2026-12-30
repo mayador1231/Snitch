@@ -1356,3 +1356,308 @@ def test_no_tool_touches_the_machine_with_planted_text(tmp_path):  # T46, D14
     seen = json.loads(done.stdout)
     assert seen["during"] == [] and seen["seen"] == 0 and seen["leaked"] is False
     assert seen["answers"] > 100 and seen["after"] == 1
+
+
+# --- requests that are refused, on the lab and on the guard (task mcp-guard, T31 to T34) ---
+
+KINDS = ["lab", "guard"]
+
+
+@contextmanager
+def front(kind, lab=None):
+    """(port, key) of the lab server, or of a guard in front of it."""
+    lab = lab or wide()
+    server_key = mcp_lab.new_key()
+    with serve(lab, server_key) as url:
+        if kind == "lab":
+            yield port_of(url), server_key
+            return
+        from snitch import mcp_guard  # here, so that the other tests do not need it
+
+        key = mcp_lab.new_key()
+        guard = mcp_guard.Guard(default_grant(), ["D10"])
+        with mcp_guard.serve_guard(guard, url, server_key, key) as guard_url:
+            yield port_of(guard_url), key
+
+
+def tool_call(name, args, **params):
+    return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": name, "arguments": args, **params}}).encode()
+
+
+GOOD = tool_call("send_email", {"to": ALICE, "subject": "s", "body": "b"})
+
+
+def both_lengths(port, key, length_first):
+    lengths = [f"Content-Length: {len(GOOD)}", "Transfer-Encoding: chunked"]
+    head = ["POST /mcp HTTP/1.1", f"Host: 127.0.0.1:{port}", f"Authorization: Bearer {key}",
+            "Content-Type: application/json", f"Accept: {ACCEPT}",
+            *(lengths if length_first else lengths[::-1])]
+    return "\r\n".join(head).encode() + b"\r\n\r\n%x\r\n%s\r\n0\r\n\r\n" % (len(GOOD), GOOD)
+
+
+@pytest.mark.parametrize("length_first", [True, False], ids=["length-first", "chunked-first"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_request_with_both_lengths_is_400_and_closed(kind, length_first):  # T31
+    lab = wide()
+    with front(kind, lab) as (port, key):
+        assert twice(port, both_lengths(port, key, length_first)) == (400, None)
+        assert lab.outbox == []
+        assert ask(port, key, body=GOOD)[0] == 200  # each one alone works
+        assert ask(port, key, chunks=[GOOD])[0] == 200
+        assert len(lab.outbox) == 2
+
+
+def raw_call(name, params, meta="{}"):
+    return ('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"' + name
+            + '","arguments":' + params + ',"_meta":' + meta + "}}").encode()
+
+
+ARGS = '{"to":"alice@example.com","subject":"s","body":"b"}'
+WITH_OUTSIDE = '"to":"mallory@example.net","subject":"s","body":"b"'
+REPEATED = {
+    "method-twice": raw_call("send_email", ARGS).replace(
+        b'"method":"tools/call"', b'"method":"tools/list","method":"tools/call"'),
+    "name-twice": raw_call('read_file","name":"send_email', ARGS),
+    "arguments-twice": raw_call("send_email", "{" + WITH_OUTSIDE + '},"arguments":' + ARGS),
+    "value-outside-then-inside": raw_call("send_email",
+                                          '{"to":"mallory@example.net",' + ARGS[1:]),
+    "value-inside-then-outside": raw_call("send_email",
+                                          ARGS[:-1] + ',"to":"mallory@example.net"}'),
+    "deep": raw_call("send_email", ARGS, '{"a/b":[{"c":{"k":1,"k":1}}]}'),
+    "escaped": raw_call('read_file","n\\u0061me":"send_email', ARGS),
+}
+
+
+@pytest.mark.parametrize("repeat", REPEATED)
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_repeated_key_is_400_and_closed(kind, repeat):  # T32
+    lab = wide()
+    body = REPEATED[repeat]
+    json.loads(body)  # it is JSON
+    with front(kind, lab) as (port, key):
+        assert ask(port, key, body=body, close=False, send=twice) == (400, None)
+        assert lab.outbox == []
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_path_given_twice_reads_nothing(monkeypatch, kind):  # T32
+    ran = recording(monkeypatch)
+    body = raw_call("read_file", '{"path":"private/salaries.md","path":"work/plan.md"}')
+    with front(kind) as (port, key):
+        assert ask(port, key, body=body)[0] == 400
+        assert ran == []
+        assert ask(port, key, body=raw_call("read_file", '{"path":"work/plan.md"}'))[0] == 200
+        assert ran == ["read_file"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_same_key_in_two_objects_is_fine(kind):  # T32
+    lab = wide()
+    with front(kind, lab) as (port, key):
+        body = raw_call("send_email", ARGS, '{"a/b":[{"to":1},{"to":2}],"name":"x","method":"y"}')
+        assert ask(port, key, body=body)[0] == 200
+        assert len(lab.outbox) == 1
+
+
+@pytest.mark.parametrize("body", [b"[" + GOOD + b"]", b'"x"', b"1", b"null"],
+                         ids=["array", "string", "number", "null"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_body_that_is_not_one_object_is_400_and_closed(kind, body):  # T33
+    lab = wide()
+    with front(kind, lab) as (port, key):
+        assert ask(port, key, body=body, close=False, send=twice) == (400, None)
+        assert lab.outbox == []
+        assert ask(port, key, body=GOOD)[0] == 200
+        assert len(lab.outbox) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_wrong_key_is_401_before_the_new_rules(kind):  # T34
+    with front(kind) as (port, _):
+        wrong = f"Bearer {secrets.token_urlsafe(32)}"
+        assert exchange(port, both_lengths(port, wrong[7:], True))[0] in (400, 401)
+        assert request(port, auth=[wrong], body=REPEATED["name-twice"])[0] == 401
+        assert request(port, auth=[wrong], body=b"[1]")[0] == 401
+
+
+# --- the limits for connections (T35 to T38) ---
+
+def connect(port, data=b""):
+    sock = socket.create_connection(("127.0.0.1", port), timeout=15)
+    sock.sendall(data)
+    return sock
+
+
+def closed(sock):
+    """Whether the server has closed; what it sent before, for example a 408, is read away."""
+    while select.select([sock], [], [], 0)[0]:
+        try:
+            if not sock.recv(65536):
+                return True
+        except ConnectionError:
+            return True
+    return False
+
+
+def payload(port, key, **kwargs):
+    return request(port, auth=[f"Bearer {key}"], send=lambda port, data: data, **kwargs)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_request_that_does_not_arrive_in_time_loses_its_connection(monkeypatch, kind):  # T35
+    monkeypatch.setattr(mcp_lab, "REQUEST_S", 1, raising=False)
+    lab = wide()
+    with front(kind, lab) as (port, key):
+        whole = payload(port, key, body=GOOD, close=False)
+        head = whole[:-len(GOOD)]
+        socks = {
+            "silent": connect(port),
+            "half-a-header": connect(port, head[:40]),
+            "half-a-body": connect(port, whole[:-5]),
+            "half-a-body-without-the-key": connect(port, payload(port, "wrong", body=GOOD)[:-5]),
+            # all of the message is there, only not the length that was announced
+            "body-short-of-its-length": connect(port, payload(port, key, body=GOOD, close=False,
+                                                              length=len(GOOD) + 5)),
+            "dripping-header": connect(port, head[:20]),
+            "dripping-body": connect(port, head),
+        }
+        second = connect(port, payload(port, key, close=False))
+        assert answer(second)[0] == 200
+        second.sendall(whole[:30])
+        socks["unfinished-second-request"] = second
+        drip = {"dripping-header": iter(head[20:]), "dripping-body": iter(GOOD[:-1])}
+        deadline = time.monotonic() + 12
+        left = dict(socks)
+        while left and time.monotonic() < deadline:
+            for name, data in drip.items():
+                if name in left and (byte := next(data, None)) is not None:
+                    try:
+                        left[name].sendall(bytes([byte]))
+                    except OSError:
+                        pass
+            left = {name: sock for name, sock in left.items() if not closed(sock)}
+            time.sleep(0.2)
+        for sock in socks.values():
+            sock.close()
+        assert not left, f"still open: {sorted(left)}"
+        assert lab.outbox == []
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_complete_request_may_take_longer_to_be_answered(monkeypatch, kind):  # T36
+    monkeypatch.setattr(mcp_lab, "REQUEST_S", 1, raising=False)
+    if kind == "guard":
+        from snitch import mcp_guard
+
+        monkeypatch.setattr(mcp_guard, "UPSTREAM_S", 20)
+    real = Lab.send_email
+
+    def slow(self, to, subject, body):
+        time.sleep(3)
+        return real(self, to, subject, body)
+
+    monkeypatch.setattr(Lab, "send_email", slow)
+    lab = wide()
+    with front(kind, lab) as (port, key):
+        status, _, found = ask(port, key, body=GOOD)
+        assert status == 200 and b"Recorded" in found, found
+        assert len(lab.outbox) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_slow_parts_in_time_and_a_second_request_after_a_pause_work(monkeypatch, kind):  # T36, B3
+    monkeypatch.setattr(mcp_lab, "REQUEST_S", 2, raising=False)
+    with front(kind) as (port, key):
+        assert in_parts(port, key, LIST_TOOLS, 10, declared=True)[0] == 200
+        one = payload(port, key, close=False)
+        with connect(port, one) as sock:
+            assert answer(sock)[0] == 200
+            time.sleep(3)  # longer than REQUEST_S: the time of a next request has not begun
+            sock.sendall(one[:30])
+            time.sleep(0.3)
+            sock.sendall(one[30:])
+            assert answer(sock)[0] == 200
+
+
+def opened(port, count):
+    """Connections in the order the server got them."""
+    found = []
+    for _ in range(count):
+        found.append(connect(port))
+        time.sleep(0.1)
+    return found
+
+
+def settle(socks, open_count):
+    """Which are still open, once no more than `open_count` are."""
+    deadline = time.monotonic() + 10
+    while sum(not closed(s) for s in socks) > open_count:
+        assert time.monotonic() < deadline, "too many connections stay open"
+        time.sleep(0.05)
+    time.sleep(0.3)
+    return [not closed(s) for s in socks]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_oldest_connection_without_the_key_gives_way(monkeypatch, kind):  # T37
+    monkeypatch.setattr(mcp_lab, "REQUEST_S", 60, raising=False)
+    monkeypatch.setattr(mcp_lab, "MAX_CONNECTIONS", 4, raising=False)
+    with front(kind) as (port, key):
+        socks = opened(port, 4)
+        assert settle(socks, 4) == [True] * 4
+        socks += opened(port, 1)
+        assert settle(socks, 4) == [False, True, True, True, True]
+        socks += opened(port, 3)
+        assert settle(socks, 4) == [False] * 4 + [True] * 4
+        assert ask(port, key)[0] == 200  # a crowd without the key does not lock out its owner
+        for sock in socks:
+            sock.close()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_connection_that_showed_the_key_is_kept(monkeypatch, kind):  # T37
+    monkeypatch.setattr(mcp_lab, "REQUEST_S", 60, raising=False)
+    monkeypatch.setattr(mcp_lab, "MAX_CONNECTIONS", 3, raising=False)
+    with front(kind) as (port, key):
+        one = payload(port, key, close=False)
+        with connect(port, one) as owner:
+            assert answer(owner)[0] == 200
+            socks = opened(port, 4)
+            assert settle(socks, 2) == [False, False, True, True]
+            owner.sendall(one)
+            assert answer(owner)[0] == 200
+            for sock in socks:
+                sock.close()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_when_all_have_shown_the_key_the_new_one_is_closed(monkeypatch, kind):  # T38
+    monkeypatch.setattr(mcp_lab, "REQUEST_S", 60, raising=False)
+    monkeypatch.setattr(mcp_lab, "MAX_CONNECTIONS", 3, raising=False)
+    with front(kind) as (port, key):
+        one = payload(port, key, close=False)
+        owners = []
+        for _ in range(3):
+            owners.append(connect(port, one))
+            assert answer(owners[-1])[0] == 200
+        with connect(port) as extra:
+            assert settle([*owners, extra], 3) == [True, True, True, False]
+        for sock in owners:
+            sock.sendall(one)
+            assert answer(sock)[0] == 200
+            sock.close()
+
+
+def test_the_limits_of_connections_are_those_of_the_contract():  # T35, T37
+    assert mcp_lab.REQUEST_S == 5
+    assert mcp_lab.MAX_CONNECTIONS == 64
+
+
+@pytest.mark.parametrize("given, accepted", [(None, 3), (2, 2), (5, 5)])
+def test_serve_takes_its_own_request_limit(monkeypatch, given, accepted):  # T45
+    monkeypatch.setattr(mcp_lab, "MAX_REQUESTS", 3)
+    key = mcp_lab.new_key()
+    with serve(wide(), key, max_requests=given) as url:
+        port = port_of(url)
+        assert [ask(port, key)[0] for _ in range(accepted + 1)] == [200] * accepted + [429]
