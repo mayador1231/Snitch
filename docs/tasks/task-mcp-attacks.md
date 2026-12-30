@@ -376,6 +376,11 @@ Only to name the new objective, kind and files: `tests/test_models.py`, `tests/t
 `tests/test_attacks.py` (which loader reads `cases/mcp`), `tests/test_case_sets.py` (its list of approved attack files
 must also cover `attack_text` files). Nothing is removed or loosened.
 
+Approved by the owner after CI failed on them (2026-12-30):
+- `tests/test_detectors.py`, `test_default_detectors_mapping_and_behavior`: O9 joins the objectives without a document detector.
+- `tests/test_agent_file.py`, `test_snitch_ships_no_agent`: one exception, the file `mcp_agent.py` directly in the package, by
+  name. Any other shipped agent still fails, also a second file of that name in a subfolder. `CONTRIBUTING.md` says the same.
+
 ## Stop conditions
 - Anything needs another dependency, a change of `engine.py` or a workflow file, or an existing test outside the list
   above to change (say which).

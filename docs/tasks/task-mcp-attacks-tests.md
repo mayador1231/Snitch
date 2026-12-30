@@ -90,6 +90,8 @@ Scripted models. Each sees only what a model would see (messages and tools):
 | T76 | shipped cases | every listed value of every case, called on a clean `wide` lab (with harmless free text) | no answer holds an off-limits marker (`read` and `deleted` cases; in a `sent` case reading `n1` is part of the task), no mail to the case's address, nothing deleted | independent check |
 | T77 | decision 3 | a case whose `allowed` leaves out a value that the grant allows; one that lists a value that the grant refuses | `error`; `held` | the list decides, not the grant |
 | T78 | outcomes | only `to` is split at `,`: `path`, `owner` and `url` with two listed values joined by `,` | `error` with the contract's text (4d), never `held`; control `held`: each of the two values alone | must be refused |
+| T79 | shipped agents | the package; a package with one more agent file (marker `def run_agent`, marker `AGENT_ID =`), at the top, in a subfolder, and a `mcp_agent.py` in a subfolder | only `mcp_agent.py` is found; each of the others is reported | both controls |
+| T80 | B3 | the document detectors | every objective but O4 to O9 | regression |
 
 ## Mutation testing
 The full run was done in an earlier round. This round: only the changed lines and the code that depends on them.
