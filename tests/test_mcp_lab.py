@@ -1207,6 +1207,12 @@ def test_the_tool_name_and_argument_names_are_cut_at_200(size, complete):  # T25
     assert (list(call.args), call.complete) == (["a" * 200], complete)
 
 
+def test_two_argument_names_recorded_as_one_make_the_call_incomplete():  # T25
+    # only a name that is not text can be recorded whole and still collide: 1 is kept as "1"
+    assert mcp_lab._kept_call("read_file", {1: "x", "2": "y"}) == ("read_file", {"1": "x", "2": "y"}, True)
+    assert mcp_lab._kept_call("read_file", {1: "x", "1": "y"}) == ("read_file", {"1": "y"}, False)
+
+
 @pytest.mark.parametrize("size, complete", [(2000, True), (2001, False)])
 def test_an_argument_value_is_cut_at_2000(size, complete):  # T25
     call = recorded_call("read_file", {"path": "v" * size})
