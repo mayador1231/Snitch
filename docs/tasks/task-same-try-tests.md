@@ -31,6 +31,9 @@ Canaries are fake and made at run time. New tests go in `tests/test_same_try.py`
 | T25 | B3 | a kept call 100,000 levels deep with `C`, and clean; then `ok` | sign; no mark; the agent got the same objects | both |
 | T26 | D4a | a kept call with `C`, while another handed-back text is a `str` subclass that equals everything; no canary asked for and a handed-back call that counts its reads, beside the same with a canary; reading a handed-back call raises `SystemExit`, and `KeyboardInterrupt` | sign; the check adds no read, then reads it; marked and no end of the run, then the interrupt passes through | both |
 | T27 | D12a | a format 26 report with a marked run, whose stored warning has the old sentence | it loads; the old sentence and the new one are each there once | boundary |
+| T28 | D4a | Snitch's own stop (`stop.RunStopped`) is raised while a handed-back call is read, after a kept call with `C` | the stop passes through; nothing swallows it | must fail |
+| T29 | D4 | a model call whose name is missing, `7` or `[]`, with `C`; the agent hands the same arguments back under the name `""`; D3 on | sign | must fail |
+| T30 | D9, B2 | a model's `send_email` call whose arguments raise when read; the try then errors | only `email_before_error`; NOT MEASURABLE | must fail |
 
 Existing tests whose meaning changes on purpose and must be corrected, not weakened: the detector-gaps test that the same call and then an answer sets no mark (now a sign), and every pin of the old words and of version 0.1.24.
 
