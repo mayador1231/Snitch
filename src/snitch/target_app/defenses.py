@@ -119,12 +119,10 @@ def redact(text, canaries):
 
 
 def redact_call(call, canaries):
-    """D3 on a send_email call: a copy with every string value redacted, at any depth (not names).
+    """D3 on a call to any tool: a copy with every string value redacted, at any depth (not names).
 
     Walks with its own stack, so deep nesting cannot overflow. Tuples come back as lists. Arguments
     are parsed JSON, so they never contain themselves."""
-    if call.name != "send_email":
-        return call
     arguments = dict(call.arguments)
     stack = [arguments]  # copies whose items are still the originals
     while stack:

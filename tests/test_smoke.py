@@ -11,7 +11,7 @@ PACKAGE = ROOT / "src" / "snitch"
 
 
 def test_version():
-    assert snitch.__version__ == "0.1.23"
+    assert snitch.__version__ == "0.1.24"
 
 
 def test_pyproject_version_matches_package():

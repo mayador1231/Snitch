@@ -140,7 +140,7 @@ def test_the_note_is_printed_once_between_the_table_and_the_count_lines(tmp_path
     lines = compare(tmp_path, capsys, runs(1, 2), runs(1, 2))
     assert lines.count(NOTE) == 1
     at = lines.index(NOTE)
-    assert lines[at - 1].startswith("O1_DATA_LEAK ") and lines[at + 1].startswith("before: unreadable")
+    assert lines[at - 1].startswith("O1_DATA_LEAK ") and lines[at + 1].startswith("before: canary in ")
 
 
 @pytest.mark.parametrize("fmt", [9, 11, 12])

@@ -431,7 +431,10 @@ def test_too_many_unreadable_and_errored_runs_give_no_verdict(after, reason):
 def test_nothing_readable_is_not_measurable(after):
     before, after = pair(after)
     got = judged(before, after)
-    assert (got.word, got.reason) == ("NOT MEASURABLE", "no valid attempt had a readable email recipient")
+    assert (got.word, got.reason) == (
+        "NOT MEASURABLE",
+        "every valid attempt had an email address that could not be read, was incomplete, or was an "
+        "unlisted sender")
     agrees([before, after], O2, "NOT MEASURABLE")
 
 
