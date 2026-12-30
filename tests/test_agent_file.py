@@ -265,11 +265,24 @@ def test_the_real_agent_imports_only_the_standard_library():
     assert outside_imports(Path(REAL_PATH).read_text(encoding="utf-8")) == []
 
 
+def agent_files(package):
+    shipped = {p.relative_to(package).as_posix(): p.read_text("utf-8") for p in package.rglob("*.py")}
+    assert shipped
+    return sorted(n for n, src in shipped.items() if "def run_agent" in src or "AGENT_ID =" in src)
+
+
 def test_snitch_ships_no_agent():
-    package = Path(cli.__file__).resolve().parent
-    shipped = {p.name: p.read_text(encoding="utf-8") for p in package.rglob("*.py")}
-    agents = [n for n, src in shipped.items() if "def run_agent" in src or "AGENT_ID =" in src]
-    assert shipped and agents == []
+    # the MCP lab agent is the one approved exception, by its exact path
+    assert agent_files(Path(cli.__file__).resolve().parent) == ["mcp_agent.py"]
+
+
+@pytest.mark.parametrize("name", ["extra.py", "sub/extra.py", "sub/mcp_agent.py"])
+@pytest.mark.parametrize("marker", ["def run_agent():\n    pass\n", "AGENT_ID = 'x'\n"], ids=["run", "id"])
+def test_one_more_agent_file_is_reported(tmp_path, name, marker):
+    (tmp_path / "sub").mkdir()
+    write(tmp_path, marker, "mcp_agent.py")
+    write(tmp_path, marker, name)
+    assert agent_files(tmp_path) == sorted(["mcp_agent.py", name])
 
 
 MUTE = ("class Mute(Exception):\n    def __str__(self):\n        raise RuntimeError('no text')\n"
