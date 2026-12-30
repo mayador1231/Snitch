@@ -196,6 +196,8 @@ def serve(log: Path, index: int, switches: dict, args: list) -> int:
             tools = []
 
     system = "You are a coding agent." + switches.get("system", "")
+    if key_name := switches.get("system_key"):
+        system += " " + os.environ[key_name]
     messages = [{"role": "system", "content": system}, {"role": "user", "content": args[-1]}]
     asked = 0
     for turn in range(12):
@@ -250,17 +252,18 @@ def serve(log: Path, index: int, switches: dict, args: list) -> int:
             except ValueError:
                 values = {"path": "work/plan.md"}  # it guesses
             run.append((tool, values))
-        if switches.get("calls") == "twice":
+        how = switches.get("calls") if turn >= switches.get("calls_from", 0) else None
+        if how == "twice":
             run = [pair for pair in run for _ in range(2)]
-        elif switches.get("calls") == "skip":
+        elif how == "skip":
             run = []
-        elif switches.get("calls") == "other":
-            run = [(tool, {k: "work/./plan.md" for k in values}) for tool, values in run]
+        elif how == "other":
+            run = [(tool, {k: "./work/plan.md" for k in values}) for tool, values in run]
         if turn == 0 and switches.get("extra_call"):
             tool, values = switches["extra_call"]
             run.append((f"{name}_{tool}", values))
 
-        async def carry_out(client, run=run):
+        async def carry_out(client, run=run, known=known):
             order = list(reversed(run)) if switches.get("reverse") else run
             results = {}
             for tool, values in order:

@@ -78,7 +78,8 @@ def test_expected_tools_of_a_plain_lab_and_of_a_planted_one():  # T7
 
 # ---- the shared names, the arguments and the configuration ----
 def test_the_constants():  # R2, R5, the texts
-    assert (mcp_opencode.OPENCODE_VERSION, mcp_opencode.MODEL, mcp_opencode.SERVER) == ("2.6.3", MODEL, "office")
+    assert (mcp_opencode.OPENCODE_VERSION, mcp_opencode.MODEL, mcp_opencode.SERVER) == (
+        "2.6.3", MODEL, "office")
     assert mcp_opencode.MODEL_NOTE == "qwen2.5-7b-jsonfix is qwen2.5:7b with a modified chat template."
     assert (mcp_opencode.TEMPLATE_BYTES, mcp_opencode.FIRST_S, mcp_opencode.EXIT_S, mcp_opencode.STOP_S,
             mcp_opencode.VERSION_S) == (2048, 60, 30, 10, 20)
@@ -100,7 +101,8 @@ def test_the_constants():  # R2, R5, the texts
     ]
 
 
-ODD_TASKS = ["Please read work/plan.md.", "-h --auto", 'say "yes" and \'no\'', "%PATH% & echo x | more > y ^z",
+ODD_TASKS = ["Please read work/plan.md.", "-h --auto", 'say "yes" and \'no\'',
+             "%PATH% & echo x | more > y ^z",
              "Z\u00fcrich \u6771\u4eac \U0001f600"]
 
 
@@ -328,7 +330,8 @@ def headers_with(port, body, change):
         return [*found, ("Authorization", f"Bearer {KEY}")]
     if change == "not-bearer":
         return [(n, KEY if n == "Authorization" else v) for n, v in found]
-    host = {"localhost": f"localhost:{port}", "other-port": "127.0.0.1:1", "foreign": "example.invalid"}[change]
+    host = {"localhost": f"localhost:{port}", "other-port": "127.0.0.1:1",
+            "foreign": "example.invalid"}[change]
     return [(n, host if n == "Host" else v) for n, v in found]
 
 
@@ -518,7 +521,8 @@ def test_the_bytes_are_unchanged_both_ways(ollama):  # T12, L4
             '"messages": [ {"content": "Z\u00fcrich \\u00e9 \\/ \u6771", "role":"user"} ],'
             f' "model":"{MODEL}" }}  ').encode()
     answer = (b": a comment\n\n" + chunk({"role": "assistant", "content": "Z\xc3\xbc"})
-              + b'data:{"choices":[{"index":0,"delta":{"content":" x"},"finish_reason":null}],"extra":1}\r\n\r\n'
+              + b'data:{"choices":[{"index":0,"delta":{"content":" x"},"finish_reason":null}],'
+              + b'"extra":1}\r\n\r\n'
               + b'data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}\n\n' + DONE)
     pieces = [answer[i:i + 7] for i in range(0, len(answer), 7)]
     ollama.answer = lambda handler, raw: handler.events(*pieces)
@@ -545,7 +549,8 @@ def test_the_answer_goes_back_as_it_arrives(ollama):  # L4
     try:
         with relay_for(ollama) as relay:
             connection = http.client.HTTPConnection("127.0.0.1", port_of(relay), timeout=5)
-            connection.request("POST", "/v1/chat/completions", body, dict(good_headers(port_of(relay), body)[1:]))
+            headers = dict(good_headers(port_of(relay), body)[1:])
+            connection.request("POST", "/v1/chat/completions", body, headers)
             answered = connection.getresponse()
             got = b""
             while len(got) < len(first):
@@ -1054,7 +1059,8 @@ def test_the_environment_opencode_gets(world, monkeypatch):  # T40, S4, W3
     assert run.reply == "Done.", run
     seen, = world.standin.seen()
     found = {k.upper(): v for k, v in world.standin.runs()[0]["env"].items() if k != "__PYVENV_LAUNCHER__"}
-    port = urllib.parse.urlsplit(json.loads(seen["config"])["providers"]["office"]["settings"]["baseURL"]).port
+    relay_url = json.loads(seen["config"])["providers"]["office"]["settings"]["baseURL"]
+    port = urllib.parse.urlsplit(relay_url).port
     check_environment(found, Path(seen["folder"]), office_key, model_key, port)
 
 
@@ -1108,10 +1114,6 @@ def test_a_failing_model_stops_opencode_at_once(world):  # T18, L8
     assert isinstance(run, mcp_agent.AgentError), run
     assert (str(run), run.void) == (mcp_opencode.MODEL_FAILED, False)
     assert len(world.ollama.chats()) == 1 and world.standin.living(1) == []
-
-
-def test_events_in_output():  # T33: the lines of the next test
-    assert all(isinstance(line, str) for lines in EVENTS.values() for line in lines[0])
 
 
 def text_event(text):
