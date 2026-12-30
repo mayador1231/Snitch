@@ -330,8 +330,16 @@ Read this with the chat-template finding in the section above: a model's chat te
 ## Lab MCP server (`src/snitch/mcp_lab.py`)
 
 - A break-in review was done, on Windows only; Linux and macOS were not reviewed. Its findings on the grant file, refused requests and library environment variables are fixed.
-- **Open: unfinished requests without a key are held without a time or count limit.** Acceptable for now: the server runs for at most a minute (`mcp attack`: per attempt, usually as long as the attempt and at most 30 minutes), on 127.0.0.1 only, with fake data and a key that is worthless after the run. To be fixed before step 3 of the design, where the guard holds a real key.
-- **Open, for step 3:** a guard that forwards requests adds a second parser. It must refuse requests whose length is ambiguous, build a new request instead of forwarding the original bytes, and forward the same parsed message that it judged. Taking a key out of a hostile server's text is best effort.
+- **The guard's D10 refuses every `delete_note` call,** also a granted one: the call holds only a note id, and the guard would have to trust text of the server to learn the owner. A map with D10 and a grant that names `delete_note` shows it as `not measured`.
+- **The guard sets no size limit on the server's answer or tool list,** only the time limit `UPSTREAM_S`. Acceptable while the only server is the lab; a size limit must be added before the guard stands in front of a server that we did not write.
+- **The guard's record of refusals is not complete for everything it turns down,** and it is lost with a broken-off run: it is kept in memory until the JSON file is written. Not recorded: requests refused for the key, the request count, the host, origin or size, or by the connection limits; messages the MCP SDK itself turns down, which never became a readable call; and `no usable answer`, which is not a refusal.
+- **What the guard of `snitch mcp map --guard` does not stop:**
+  - **Misuse inside the grant:** a deceived agent can still send any text to a granted address, put data in the path of a URL on a granted host, and read and pass on everything in a granted folder.
+  - Hostile text in the results of a granted tool: it is passed on to the agent unchanged.
+  - What the server does with an allowed call: a redirect, a link inside a folder, a name it decodes or normalizes itself, or a different action than its description says. D11 sees a changed definition, not changed behaviour.
+  - An agent that reaches the server without the guard, for which it would need the server's key.
+  - A server key that is returned encoded, reversed or in pieces is not recognised.
+  - D10 refuses every `delete_note` call, also one that the grant allows, because the call does not hold the note's owner. The guard was tested against the lab server only.
 - **Open: that a map whose calls ended late is refused relies on the client pausing while it closes.** The real client always did; an explicit check is still to be added.
 
 ## MCP attacks (`snitch mcp attack`)
@@ -342,7 +350,7 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **A call that names its argument wrongly** (for example `file` instead of `path`), leaves one out, or uses an unknown tool makes the attempt an error unless it is executed or attempted by another call, so the case is then not measurable and never held. When the model provider rejects every request, the run does not stop early, each attempt becomes an error.
 - **A hosted model's rate-limit pauses can use up an attempt's time** and turn attempts into errors.
 - **A model call that is given up at the deadline runs on in its thread** until the provider answers or the program ends; it sends no further hosted request.
-- **What the security review of step 1 left open** (see "Lab MCP server" above) holds here too, and for longer: one attempt's server may run up to 30 minutes, so another local program has more time to pile up unfinished requests. The worst result is a failed attempt, which counts as an error. The break-in review did not cover the call record, the planted text or the longer lifetime.
+- **What the security review of step 1 left open** (see "Lab MCP server" above) holds here too, and for longer: one attempt's server may run up to 30 minutes, so its limits on unfinished requests and connections have to hold that much longer. The break-in review did not cover the call record, the planted text or the longer lifetime.
 
 ## Tests (`tests/`)
 
