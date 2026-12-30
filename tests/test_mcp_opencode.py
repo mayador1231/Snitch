@@ -551,6 +551,19 @@ def test_another_method_path_or_framing(ollama, change):  # T11, L3
         refused_with(relay, ollama, mcp_opencode.BAD_REQUEST)
 
 
+@pytest.mark.parametrize("method", ["GET", "PUT", "DELETE", "POST"])
+def test_only_post_is_taken(ollama, method):  # T86, L3: all else about the request is right
+    body = request_body()
+    with relay_for(ollama) as relay:
+        status = post(relay, body, method=method)[0]
+        if method == "POST":
+            assert status == 200 and ollama.chats() == [body]
+        else:
+            assert status == 400
+            refused_with(relay, ollama, mcp_opencode.BAD_REQUEST)
+            assert [r for r in ollama.requests if r[1] != "/api/ps"] == []
+
+
 def sized(size):
     empty = len(request_body([{"role": "user", "content": ""}]))
     body = request_body([{"role": "user", "content": "x" * (size - empty)}])
