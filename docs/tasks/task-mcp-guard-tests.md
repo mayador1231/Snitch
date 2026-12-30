@@ -56,7 +56,7 @@ server (the lab's tools, outbox, deleted notes), never from the guard's answer a
 | T47 | C5 | first line, table, file name, the `guard` field, two runs in one second | as the contract; nothing overwritten | normal |
 | T48 | B1 | a map without a guard | no `guard` field, output and file name as before | regression |
 | T49 | C8 | a broken and a missing grant file with `--guard` | exit 1, no server started, no file | must be refused |
-| T50 | C9, B5 | a fresh interpreter in which the SDK cannot be imported | `snitch.mcp_guard` can be imported; other commands do not import it | must be refused |
+| T50 | C9, B5 | a fresh interpreter in which the SDK cannot be imported | `snitch.mcp_guard` can be imported; other commands do not import it (`mcp attack`: T68) | must be refused |
 | T51 | `Guard` | no defense, an unknown one; order and repeats | `ValueError`; `defenses` in the fixed order | must be refused |
 | T52 | B6 | handlers and levels of the root and library loggers after a run with a guard; stderr | unchanged; empty | regression |
 | T53 | B2, B4 | each item of "What could break" that has no line above | an existing test named in the report, or a new one | regression |
@@ -71,6 +71,9 @@ server (the lab's tools, outbox, deleted notes), never from the guard's answer a
 | T62 | C13 | `serve_guard` with `run_s` 0, -1, 1801, 1800; a run longer than a lowered `MAX_RUN_S` with a higher `run_s`; no `run_s` | `ValueError` and nothing started; accepted; still served; stops at `MAX_RUN_S` | boundary |
 | T63 | record | the JSON of a map with `D9,D10`, and without a guard; the file cannot be written | `refused` has one entry for each refused probe; no such field; exit 1 with an error | normal, must fail |
 | T64 | B8 | the existing tests of the lab record, `mcp_attack`, `mcp_agent` and the mcp cases | pass unchanged | regression |
+| T66 | full list | a tool listed as approved and again malformed (an invalid `x-mcp-header` in its schema), both orders, with each defense alone; only malformed, with and without D11; control: a valid list | as the table "The server's full list"; with D11 the call is refused, recorded and not sent; other tools work; `offered` has the name | must be refused |
+| T67 | full list | with D11: the same name again on a further page, well-formed and malformed; a third page; other tools only on a further page; a further page that fails; pages that never end; the server's key in a definition on a further page; control: without D11 no further page is asked for | as the table; error or `guard` refusal within the time limit, nothing sent | must be refused |
+| T68 | C9 | a fresh interpreter per command: `snitch mcp attack` run to its result against a fake local model, and every other command; control: `snitch mcp map` | `snitch.mcp_guard` is not in `sys.modules`; control: it is, so the check can fail | must be refused, positive control |
 
 ## Checked by review, not by a test
 - The known limit on the size of an answer is documented.

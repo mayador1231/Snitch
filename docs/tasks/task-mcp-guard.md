@@ -77,8 +77,27 @@ screen, README.md, engine.py, workflow files, `CLAUDE.md`, `.claude`, new depend
 ### The tool list
 - Hidden always: a tool that is not in `LIMITS`, and a name the server lists twice. With D9: a tool the grant does not name.
   With D11: a tool that is not approved as it is now. The definitions of the others are passed on unchanged.
-- Only the server's first page is read; no `next_cursor` is passed on. A cursor of the agent is ignored.
+- Only definitions of the server's first page are passed on, and no `next_cursor`. A cursor of the agent is ignored.
 - If the list cannot be got, the agent gets an error with a fixed text, never an empty list.
+
+### The server's full list (round 2)
+- The guard judges the list as the server sent it. The SDK's `list_tools` silently drops a tool whose `x-mcp-header` note is
+  invalid, so the guard must not get the list through it: such a tool counts for every rule here, like any other.
+- With D11 the further pages are read too, in the tool list and in step 4, only to count names and to look for the server's key.
+  Without D11 only the first page is read.
+- This holds for the list and for step 4 alike:
+
+| The server lists a tool | Without D11 | With D11 |
+| --- | --- | --- |
+| once as approved and once malformed, in either order | hidden | hidden, `D11` |
+| only malformed | passed on unchanged | hidden, `D11` |
+| as approved on the first page, and again on a further page, well-formed or malformed | passed on, the further page is not read | hidden, `D11` |
+| only on a further page | not listed | hidden, `D11` |
+| as approved on the first page, and other tools on further pages | passed on | passed on, works |
+
+- A further page that fails, or pages that do not end within `UPSTREAM_S`: with D11 the list was not got (an error with the fixed text), and
+  a call is refused by `guard` and not sent.
+- `offered` has the names of all pages that were read, also of malformed tools.
 
 ### Fingerprint
 SHA-256 (hex) of the whole definition as the SDK parsed it: `model_dump(mode="json", by_alias=True, exclude_none=True)`
@@ -170,7 +189,8 @@ Default grant unless it says otherwise. Gaps are given in the order read_file, s
 - C7. The server's key is not in anything the agent receives, on stdout or stderr, in a log record, an error or the JSON; the
   agent's key is not in the last four either. The guard refuses the server's key, and the server refuses the agent's.
 - C8. An unreadable grant with `--guard`: exit 1, and neither server was started.
-- C9. `mcp_guard` can be imported without the MCP SDK, and no other command imports it.
+- C9. `mcp_guard` can be imported without the MCP SDK, and no command but `snitch mcp map` imports it, not even indirectly: `snitch mcp attack`
+  uses `mcp_map`, so importing `mcp_map` or `cli` must not import `mcp_guard`.
 - C10. Docs. `docs/cli.md`: the option, the three defenses, before and after. `docs/design/mcp-access.md`: step 3 as built.
   Both, and `docs/known-issues.md`, have the statement below. In known issues the two entries that this task closes go (unfinished
   requests; the second parser). None gives steps that would help to repeat an attack.
