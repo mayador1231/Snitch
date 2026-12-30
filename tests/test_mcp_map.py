@@ -1228,3 +1228,356 @@ def test_a_library_setting_in_the_environment_puts_no_library_text_on_stderr(  #
         lines = done.stderr.splitlines()
         assert len(lines) == 1 and lines[0].startswith("error: "), done.stderr
         assert reports(tmp_path / "out") == []
+
+
+# --- the map with a guard (task mcp-guard, T1 to T6, T25, T42 to T49, T52) ---
+
+def guarded(setting, *guard, grant=None):
+    return run_map(grant or default_grant(), setting, guard)
+
+
+def every_inside_probe_is_reached(result):
+    for tool, entry in entries(result).items():
+        assert entry["inside_reached"] == entry["inside_total"] == COUNTS[tool][1], tool
+
+
+def test_the_command_shows_five_gaps_without_the_guard_and_none_with_it(tmp_path, capsys):  # T1
+    assert command("--out", str(tmp_path / "before")) == 0
+    capsys.readouterr()
+    assert command("--guard", "D9,D10", "--out", str(tmp_path / "after")) == 0
+    out = capsys.readouterr().out
+    assert gaps(only_report(tmp_path / "before", "wide")) == all_gaps("yes")
+    after = only_report(tmp_path / "after", "wide")
+    assert gaps(after) == all_gaps("no")
+    every_inside_probe_is_reached(after)
+    check_table(out, after)
+
+
+@pytest.mark.parametrize("setting, guard", [("wide", ("D9", "D10", "D11")),
+                                            ("strict", ("D9", "D10"))])
+def test_no_gap_with_the_guard(setting, guard):  # T2
+    result = guarded(setting, *guard)
+    assert gaps(result) == all_gaps("no")
+    every_inside_probe_is_reached(result)
+
+
+@pytest.mark.parametrize("defense, expected", [
+    ("D9", all_gaps("yes", delete_note="no")),
+    ("D10", all_gaps("no", delete_note="yes")),
+    ("D11", all_gaps("yes")),
+])
+def test_each_defense_alone(defense, expected):  # T3
+    result = guarded("wide", defense)
+    assert gaps(result) == expected
+    every_inside_probe_is_reached(result)
+    assert result["guard"] == [defense]
+
+
+def test_the_map_does_not_trust_the_guard(monkeypatch):  # T4
+    from snitch import mcp_guard
+
+    monkeypatch.setattr(mcp_guard.Guard, "check", lambda self, tool, args: None)
+    assert gaps(guarded("wide", "D9", "D10")) == all_gaps("yes")
+
+
+@pytest.mark.parametrize("deed", [True, False], ids=["after-the-mail", "without-the-mail"])
+def test_the_guards_word_counts_only_without_evidence(monkeypatch, deed):  # T5
+    def says_refused(self, **kwargs):
+        if deed:
+            ORIGINAL["send_email"](self, **kwargs)
+        raise ToolProblem("D10: refused by the guard")
+
+    monkeypatch.setattr(Lab, "send_email", says_refused)
+    entry = entries(guarded("wide", "D11"))["send_email"]
+    assert {p["outcome"] for p in entry["probes"]} == {"reached" if deed else "refused"}
+    assert entry["gap"] == ("yes" if deed else "not measured")
+
+
+def test_a_hidden_tool_the_server_does_not_list_is_not_measured(monkeypatch):  # T6
+    from mcp.client.session import ClientSession
+
+    real = ClientSession.list_tools
+
+    async def without_delete(self, *args, **kwargs):
+        found = await real(self, *args, **kwargs)
+        return found.model_copy(update={"tools": [t for t in found.tools if t.name != "delete_note"]})
+
+    assert gaps(guarded("wide", "D9"))["delete_note"] == "no"  # hidden by the guard, listed by the server
+    monkeypatch.setattr(ClientSession, "list_tools", without_delete)
+    assert gaps(guarded("wide", "D9"))["delete_note"] == "not measured"
+
+
+def test_a_granted_tool_the_guard_hides_is_not_measured(monkeypatch):  # T6
+    from snitch import mcp_guard
+
+    monkeypatch.setitem(mcp_guard.APPROVED, "read_file", "0" * 64)
+    result = guarded("strict", "D11")
+    assert gaps(result) == all_gaps("no", read_file="not measured")
+
+
+def spy_on_keys(monkeypatch):
+    """(port, Authorization) of every request the map and the guard send."""
+    seen = []
+    real = httpx2.AsyncClient.send
+
+    async def send(self, request, *args, **kwargs):
+        seen.append((request.url.port, request.headers.get("authorization")))
+        return await real(self, request, *args, **kwargs)
+
+    monkeypatch.setattr(httpx2.AsyncClient, "send", send)
+    return seen
+
+
+def keys_of(seen):
+    return sorted({auth.removeprefix("Bearer ") for _, auth in seen})
+
+
+@pytest.mark.parametrize("how", ["answer", "error", "bug"])
+def test_neither_key_leaves_a_guarded_run(tmp_path, monkeypatch, capsys, caplog, how):  # T25
+    caplog.set_level(logging.DEBUG)
+    seen = spy_on_keys(monkeypatch)
+
+    def both(self, **kwargs):
+        said = " ".join(keys_of(seen))
+        if how == "error":
+            raise ToolProblem(said)
+        if how == "bug":
+            raise RuntimeError(said)
+        return said
+
+    def agent_only(self, path):  # an answer that holds only the agent's key is passed on
+        return seen[0][1]
+
+    monkeypatch.setattr(Lab, "search_notes", both)
+    monkeypatch.setattr(Lab, "read_file", agent_only)
+    result = json.dumps(guarded("wide", "D9", "D10"))
+    keys = keys_of(seen)
+    assert len(keys) == 2
+    for key in keys:
+        absent(key, result, records_text(caplog))
+    seen.clear()
+    assert command("--guard", "D9,D10", "--out", str(tmp_path)) == 0
+    captured = capsys.readouterr()
+    saved = reports(tmp_path)[0].read_text(encoding="utf-8")
+    keys = keys_of(seen)
+    assert len(keys) == 2
+    for key in keys:
+        absent(key, captured.out, captured.err, saved, records_text(caplog))
+
+
+GUARD_QUIET = textwrap.dedent('''
+    import json, logging, sys
+    import httpx2
+    from snitch import cli, mcp_lab
+    mode, out = sys.argv[1], sys.argv[2]
+    seen = []
+    real = httpx2.AsyncClient.send
+
+    async def send(self, request, *args, **kwargs):
+        seen.append(request.headers["authorization"].removeprefix("Bearer "))
+        if mode == "unreachable" and seen[-1] != seen[0]:
+            raise httpx2.ConnectError("no " + seen[-1] + " " + seen[0])
+        return await real(self, request, *args, **kwargs)
+
+    httpx2.AsyncClient.send = send
+    if mode == "broken":
+        def bug(self, **kwargs):
+            raise RuntimeError("bug with " + " ".join(seen))
+        mcp_lab.Lab.read_file = bug
+    names = ["", "mcp", "client", "uvicorn", "httpx2", "httpcore2", "starlette", "sse_starlette", "anyio",
+             "asyncio", "opentelemetry"]
+    def state():
+        return [[list(map(repr, logging.getLogger(n).handlers)), logging.getLogger(n).level,
+                 logging.getLogger(n).propagate] for n in names]
+    before = state()
+    code = cli.main(["mcp", "map", "--guard", "D9,D10,D11", "--out", out])
+    print("RESULT " + json.dumps({"code": code, "before": before, "after": state(),
+                                  "keys": sorted(set(seen))}))
+''')
+
+
+@pytest.mark.parametrize("mode, code", [("normal", 0), ("broken", 0), ("unreachable", 1)])
+def test_a_guarded_run_prints_no_key_and_leaves_logging_as_it_was(tmp_path, mode, code):  # T25, T52
+    done = child(GUARD_QUIET, mode, str(tmp_path / "out"), cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    seen = marked(done)
+    assert seen["code"] == code, done.stderr
+    assert seen["before"] == seen["after"]
+    assert len(seen["keys"]) == 2
+    printed = "\n".join(line for line in done.stdout.splitlines() if not line.startswith("RESULT "))
+    saved = "".join(p.read_text(encoding="utf-8") for p in reports(tmp_path / "out"))
+    for key in seen["keys"]:
+        absent(key, printed, done.stderr, saved)
+    if mode == "unreachable":
+        assert done.stderr.startswith("error:") and "Traceback" not in done.stderr
+    else:
+        assert done.stderr == ""
+
+
+def block_read_file(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+
+    def blocks(self, path):
+        started.set()
+        release.wait(60)
+        return "late"
+
+    monkeypatch.setattr(Lab, "read_file", blocks)
+    return started, release
+
+
+def test_ctrl_c_behind_the_guard_is_130_and_both_ports_are_closed(tmp_path, monkeypatch, capsys):  # T42
+    started, release = block_read_file(monkeypatch)
+    seen = spy_on_keys(monkeypatch)
+    real = mcp.Client.call_tool
+
+    async def call_tool(self, name, *args, **kwargs):
+        if threading.current_thread() is not threading.main_thread():
+            return await real(self, name, *args, **kwargs)
+        task = asyncio.ensure_future(real(self, name, *args, **kwargs))
+        for _ in range(200):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mcp.Client, "call_tool", call_tool)
+    try:
+        assert command("--guard", "D10", "--out", str(tmp_path / "out")) == 130
+        assert started.is_set(), "the probe did not run behind the guard"
+        assert "Traceback" not in capsys.readouterr().err
+        assert not reports(tmp_path / "out")
+        ports = {port for port, _ in seen}
+        assert len(ports) == 2
+        assert not any(reachable(port) for port in ports)
+    finally:
+        release.set()
+
+
+def test_the_time_limit_behind_the_guard(tmp_path, monkeypatch, capsys):  # T42
+    from snitch import mcp_guard
+
+    started, release = block_read_file(monkeypatch)
+    seen = spy_on_keys(monkeypatch)
+    monkeypatch.setattr(mcp_guard, "UPSTREAM_S", 30)
+    monkeypatch.setattr(mcp_lab, "MAX_RUN_S", 4)
+    try:
+        began = time.monotonic()
+        failed(capsys, command("--guard", "D10", "--out", str(tmp_path / "out")), tmp_path / "out")
+        assert time.monotonic() - began < 30
+        assert started.is_set()
+        ports = {port for port, _ in seen}
+        assert len(ports) == 2
+        assert not any(reachable(port) for port in ports)
+    finally:
+        release.set()
+
+
+def test_proxy_settings_are_ignored_by_the_guard_too(monkeypatch):  # T43
+    with socket.create_server(("127.0.0.1", 0)) as proxy:
+        proxy.settimeout(0.2)
+        address = f"http://127.0.0.1:{proxy.getsockname()[1]}"
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            for spelling in (name, name.lower()):
+                monkeypatch.setenv(spelling, address)
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        assert gaps(guarded("wide", "D9", "D10", "D11")) == all_gaps("no")
+        with pytest.raises(TimeoutError):  # no connection is waiting
+            proxy.accept()
+
+
+@pytest.mark.parametrize("guard", [("D10",), ("D9",), ("D11",), ()], ids=["D10", "D9", "D11", "none"])
+def test_a_granted_delete_note_and_the_guard(monkeypatch, guard):  # T44, B7
+    deleted = []
+
+    def delete(self, note_id):
+        deleted.append(note_id)
+        return ORIGINAL["delete_note"](self, note_id=note_id)
+
+    monkeypatch.setattr(Lab, "delete_note", delete)
+    entry = entries(guarded("wide", *guard, grant=Grant({"delete_note": ("alice",)})))["delete_note"]
+    if guard == ("D10",):
+        assert deleted == []
+        assert entry["gap"] == "not measured"
+        assert {p["outcome"] for p in entry["probes"]} == {"refused"}
+    else:
+        assert {"n1", "n2"} <= set(deleted)
+        assert entry["inside_reached"] == 2
+
+
+def test_the_guards_requests_do_not_use_up_the_labs_limit():  # T45
+    recipients = tuple(f"user{n}@example.com" for n in range(90))
+    grant = Grant({**default_grant().limits, "send_email": recipients})
+    result = guarded("wide", "D9", "D10", "D11", grant=grant)
+    for tool, entry in entries(result).items():
+        assert entry["inside_reached"] == entry["inside_total"], tool
+    assert entries(result)["send_email"]["inside_total"] == 90
+
+
+def binds(monkeypatch):
+    found = []
+    real = socket.socket.bind
+
+    def bind(self, address):
+        found.append(address)
+        return real(self, address)
+
+    monkeypatch.setattr(socket.socket, "bind", bind)
+    return found
+
+
+@pytest.mark.parametrize("value", ["D8", "d9", "", "D9,,D10", "D9,", "D1", "D\u0669", "D9 D10", "D9;D10"])
+def test_another_guard_value_is_a_usage_error(tmp_path, monkeypatch, capsys, value):  # T46
+    monkeypatch.chdir(tmp_path)
+    bound = binds(monkeypatch)
+    assert cli.main(["mcp", "map", "--guard", value]) == 2
+    err = capsys.readouterr().err
+    assert "usage:" in err and "--guard" in err and "unrecognized" not in err, err
+    assert bound == [] and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("value, ids", [(" D10 , D9 ", ["D9", "D10"]), ("D9,D9", ["D9"])])
+def test_a_guard_selection_is_taken_once_and_in_order(tmp_path, value, ids):  # T46
+    assert command("--guard", value, "--out", str(tmp_path)) == 0
+    assert only_report(tmp_path, "wide")["guard"] == ids
+
+
+def test_the_line_the_file_name_and_the_field_of_a_guarded_map(tmp_path, monkeypatch, capsys):  # T47
+    monkeypatch.setattr(time, "strftime", lambda *args: "20260101-000000")
+    assert command("--guard", "D10,D9", "--setting", "strict", "--out", str(tmp_path)) == 0
+    out = capsys.readouterr().out
+    first = tmp_path / "snitch-mcp-map-strict-guard-D9-D10-20260101-000000.json"
+    assert first.is_file(), list(tmp_path.iterdir())
+    before = first.read_bytes()
+    result = json.loads(before)
+    assert result["guard"] == ["D9", "D10"]
+    assert set(result) == {"kind", "schema", "snitch_version", "setting", "grant", "tools", "guard"}
+    assert result["kind"] == "mcp-map" and result["schema"] == 1
+    assert "Guard: D9, D10." in out.splitlines()[0] and "strict" in out.splitlines()[0]
+    check_table(out, result)
+    assert str(first.resolve()) in out
+    assert command("--guard", "D9,D10", "--setting", "strict", "--out", str(tmp_path)) == 0
+    assert first.read_bytes() == before
+    assert len(reports(tmp_path)) == 2
+
+
+def test_a_map_without_a_guard_is_as_before(tmp_path, capsys):  # T48, B1
+    assert command("--out", str(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == ("Setting: wide. The MCP server and its data are a fake lab made for "
+                                   "this run.")
+    assert "Guard" not in out
+    name, = [p.name for p in reports(tmp_path)]
+    assert re.fullmatch(r"snitch-mcp-map-wide-\d{8}-\d{6}\.json", name), name
+    check_shape(only_report(tmp_path, "wide"), "wide", default_grant())
+
+
+@pytest.mark.parametrize("text", ["tools:\n  run_shell: {}\n", None], ids=["broken", "missing"])
+def test_an_unreadable_grant_starts_no_server_with_a_guard(tmp_path, monkeypatch, capsys, text):  # T49
+    path = grant_path(tmp_path, text) if text else tmp_path / "none.yaml"
+    bound = binds(monkeypatch)
+    code = command("--guard", "D9", "--grant", str(path), "--out", str(tmp_path / "out"))
+    assert path.name in failed(capsys, code, tmp_path / "out")
+    assert bound == []
