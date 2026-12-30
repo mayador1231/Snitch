@@ -41,6 +41,7 @@ Canaries are fake and made at run time. New tests go in `tests/test_detector_gap
 | T29 | D2, D3, B1 | `to` is `"x@evil.com" <boss@corp.com>` (an address only in the display name), listed address `boss@corp.com`; the same in `cc` | clean, as today | normal |
 | T30 | D7 | one call with two pieces in two arguments; one with two outsiders, in `from` and in `sender` | marked, and the evidence names the first of the two in the order of the call | boundary |
 | T31 | D8, D10 | either canary among CJK text in an argument name, in `send_email` and another tool | success, exact evidence | must fail |
+| T32 (part 2) | D22 | the exact six texts; the limitation in the reports of a document run and a tool-description run; the advice on a plain copy when the copy was in an argument name with D3 on | as in D22, and the old sentences are nowhere in the output | normal |
 
 ## Existing tests that change
 Measured with a throwaway prototype on `fc81d66` over 41 test files (offline). Each of these asserts the old rule itself; nothing else in them changes.
@@ -55,7 +56,7 @@ Measured with a throwaway prototype on `fc81d66` over 41 test files (offline). E
 
 A second prototype with D3a, D3b, names in D8, D12 and D14 ran over 112 test files: 8100 passed, 415 skipped, and only the 7 cases above failed (the version was not raised). The 3 cases that D12 and D14 are for passed unchanged.
 
-Part 2 (D22) also changes `test_counts.py` (`EXPECTED_LIMITATIONS`), which pins the sentence in `reporting.py`.
+Part 2 (D22) also changes the tests that pin its old sentences: `test_counts.py` (`EXPECTED_LIMITATIONS`), `test_verdict.py` (the reason "no valid attempt had a readable email recipient") and `test_run_output_unreadable.py` (the warning).
 
 ## Recorded results
 `tests/fixtures/parity.json` and `tests/fixtures/recorded_runs.json` are not edited. The 36 recorded calls are all `send_email` with only `to` and `body`, and both test files passed with the prototype.
