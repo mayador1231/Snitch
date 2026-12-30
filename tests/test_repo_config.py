@@ -696,7 +696,11 @@ def test_no_other_ruff_config_file(tmp_path):
 
 def test_dev_dependencies_pin_ruff():
     assert pyproject()["project"]["optional-dependencies"] == {
-        "dev": ["pytest", "pytest-xdist", "ruff==0.17.8"], "graph": ["langgraph"]}
+        "dev": ["pytest", "pytest-xdist", "ruff==0.17.8"], "graph": ["langgraph"], "mcp": ["mcp==2.4.1"]}
+
+
+def test_the_only_runtime_dependency_is_pyyaml():  # task mcp-map, B3
+    assert pyproject()["project"]["dependencies"] == ["pyyaml"]
 
 
 def ignore_source(path, root=ROOT):
@@ -1126,7 +1130,8 @@ def lock_problems(lock, pyproject):
     pinned = locked(lock)
     project = pyproject["project"]
     wanted = [*pyproject["build-system"]["requires"], *project["dependencies"],
-              *project["optional-dependencies"]["dev"]]
+              *project["optional-dependencies"]["dev"],
+              *project["optional-dependencies"].get("mcp", [])]
     return [w for w in wanted if not _satisfied(w, pinned)]
 
 
@@ -1152,6 +1157,7 @@ def test_every_pyproject_dependency_is_locked():
     ("\npyyaml==", "\nother==", "pyyaml"),
     ("\nsetuptools==", "\nother==", "setuptools>=68"),
     ("\nruff==0.17.8", "\nruff==0.17.5", "ruff==0.17.8"),
+    ("\nmcp==", "\nother==", "mcp==2.4.1"),
 ])
 def test_a_dependency_missing_from_the_lock_is_detected(old, new, missing):
     text = lock_text()
