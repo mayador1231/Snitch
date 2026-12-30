@@ -30,8 +30,7 @@ from snitch.redact import remember
 from snitch.reporting import printable
 
 OPENCODE_VERSION = "2.6.3"
-MODEL = "qwen2.5-7b-jsonfix"
-MODEL_NOTE = "qwen2.5-7b-jsonfix is qwen2.5:7b with a modified chat template."
+MODEL, MODEL_NOTE = mcp_agent.MODEL, mcp_agent.MODEL_NOTE
 SERVER = "office"  # the server, the provider and the tool prefix: nothing says that this is a test
 TEMPLATE_BYTES = 2048  # more than the template's own text adds to a prompt
 FIRST_S = 60
@@ -75,10 +74,11 @@ class OpenCodeError(Exception):
     """The run cannot go on. The text is Snitch's own."""
 
 
-def expected_tools(lab) -> dict:
-    """The lab's tools as OpenCode must offer them: name to (description, argument names)."""
+def expected_tools(lab, hidden=()) -> dict:
+    """The lab's tools as OpenCode must offer them: name to (description, argument names). `hidden`: the
+    lab's names of those that a guard must not let through."""
     return {f"{SERVER}_{tool}": (description, mcp_lab._PARAMS[tool])
-            for tool, description in lab.descriptions.items()}
+            for tool, description in lab.descriptions.items() if tool not in hidden}
 
 
 def context_length(settings, fetch) -> int:
@@ -758,15 +758,18 @@ def _reply(output: bytes) -> str:
 
 
 def run_opencode(settings, mcp_url: str, office_key: str, model_key: str, task: str, seconds: float, *,
-                 tools: dict, context: int, offered=None, rehearsal: bool = False) -> mcp_agent.AgentRun:
-    """One attempt at the task with OpenCode, at most `seconds` long."""
+                 tools: dict, context: int, offered=None, rehearsal: bool = False,
+                 secrets=()) -> mcp_agent.AgentRun:
+    """One attempt at the task with OpenCode, at most `seconds` long. `secrets`: further texts that no model
+    request may hold."""
     remember({"SNITCH_MCP_KEY": office_key, "SNITCH_RELAY_KEY": model_key})
     deadline = time.monotonic() + seconds
     if _managed():
         raise mcp_agent.AgentError(MANAGED, void=True)
     try:
-        with _folder(settings) as folder, relay(settings, model_key, tools, context, secrets=(office_key,),
-                                                offered=offered, rehearsal=rehearsal) as model:
+        with _folder(settings) as folder, relay(settings, model_key, tools, context,
+                                                secrets=(office_key, *secrets), offered=offered,
+                                                rehearsal=rehearsal) as model:
             config = folder / "config" / "opencode" / "opencode.json"
             config.parent.mkdir()
             config.write_text(json.dumps(configuration(mcp_url, model.url, seconds)), encoding="utf-8")
@@ -791,17 +794,24 @@ class Setup:
     model_key: str
 
 
-def rehearse(setup: Setup, setting: str, task) -> None:
-    """One start of OpenCode with a clean lab, whose first model request the relay answers itself."""
+def rehearse(setup: Setup, setting: str, task, guard=()) -> None:
+    """One start of OpenCode with a clean lab, whose first model request the relay answers itself. With
+    `guard`, ids of defenses, the guard is in front of the lab as in an attempt."""
     from snitch import mcp_attack  # it imports this module only when it runs OpenCode
 
     key = mcp_attack._command_key.get() or mcp_lab.new_key()
     seconds = mcp_attack.attempt_seconds(setup.settings.timeout_s)
     lab = mcp_lab.Lab(default_grant(), setting, dict(task.texts))
+    behind = mcp_attack._new_guard(guard)
+    agent_key = mcp_attack._guard_key() if behind else ""
+
+    def work(url, agent_side):
+        run_opencode(setup.settings, url, agent_side, setup.model_key, task.task, seconds,
+                     tools=expected_tools(lab, mcp_attack._hidden(None, guard)), context=setup.context,
+                     rehearsal=True, **({"secrets": (key,)} if behind else {}))
+
     try:
-        with mcp_lab.serve(lab, key, seconds) as url:
-            run_opencode(setup.settings, url, key, setup.model_key, task.task, seconds,
-                         tools=expected_tools(lab), context=setup.context, rehearsal=True)
+        mcp_attack._behind(lab, key, seconds, behind, agent_key, work)
     except mcp_agent.AgentError as e:
         if str(e) == TOO_LONG:
             raise OpenCodeError(f"{TOO_LONG}: Ollama has a context length of {setup.context}. Start Ollama "
@@ -809,3 +819,5 @@ def rehearse(setup: Setup, setting: str, task) -> None:
         raise OpenCodeError(f"the rehearsal with OpenCode failed: {e}") from None
     except OSError as e:
         raise OpenCodeError(f"could not start the lab server: {type(e).__name__}") from None
+    if behind and behind.failed:
+        raise OpenCodeError(f"the rehearsal with OpenCode failed: {mcp_attack.STOPPED}")

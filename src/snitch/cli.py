@@ -1440,7 +1440,7 @@ def _check_opencode(opencode, settings: Settings, fetch) -> tuple[Settings, str,
     return settings, version, sha256
 
 
-def _rehearsed(opencode, settings: Settings, setting: str, task, fetch):
+def _rehearsed(opencode, settings: Settings, setting: str, task, fetch, guard=()):
     """Loads the model as OpenCode's requests will find it, reads its context and does the rehearsal."""
     from snitch import mcp_lab
     base = settings.ollama_url.rstrip("/")
@@ -1451,7 +1451,7 @@ def _rehearsed(opencode, settings: Settings, setting: str, task, fetch):
         raise CliError(f"Ollama could not load the model ({type(e).__name__}).") from None
     context = opencode.context_length(settings, fetch)
     setup = opencode.Setup(settings, context, mcp_lab.new_key())
-    opencode.rehearse(setup, setting, task)
+    opencode.rehearse(setup, setting, task, **({"guard": guard} if guard else {}))
     return setup
 
 
@@ -1467,6 +1467,7 @@ def _attack_over_mcp(args, fetch, sleep, opencode) -> int:
         raise CliError(f"SNITCH_SEED + --repeats - 1 must be at most {_MAX_SEED}")
     tasks, cases = mcp_attack.load_cases()  # before any request
     setup, seed = None, settings.seed
+    guard = args.guard or ()
     if opencode:
         settings, version, program_sha256 = _check_opencode(opencode, settings, fetch)
     with mcp_attack.one_key():
@@ -1478,7 +1479,7 @@ def _attack_over_mcp(args, fetch, sleep, opencode) -> int:
             digest, ollama_version = preflight(settings, tools, fetch)
             fingerprint, url = "not used", settings.ollama_url
             if opencode:
-                setup = _rehearsed(opencode, settings, args.setting, tasks[0], fetch)
+                setup = _rehearsed(opencode, settings, args.setting, tasks[0], fetch, guard)
                 chat_fn, seed = None, None
             else:
                 chat_fn = targets.ollama_raw_fn(settings)
@@ -1487,7 +1488,8 @@ def _attack_over_mcp(args, fetch, sleep, opencode) -> int:
             digest, fingerprint = hosted_preflight(chat_fn, settings, tools)
             ollama_version, url = "not used", settings.api_base_url
         result = mcp_attack.run_attacks(chat_fn, args.setting, tasks, cases, repeats, seed,
-                                        settings.timeout_s, **({"opencode": setup} if opencode else {}))
+                                        settings.timeout_s, **({"opencode": setup} if opencode else {}),
+                                        **({"guard": guard} if guard else {}))
         if opencode and opencode.program_sha256(settings.opencode_exe) != program_sha256:
             raise CliError("The OpenCode program changed during the run, so there is no report.")
     case_text = json.dumps([[asdict(t) for t in tasks], [asdict(c) for c in cases]], sort_keys=True)
@@ -1506,10 +1508,15 @@ def _attack_over_mcp(args, fetch, sleep, opencode) -> int:
         header.update(agent={"name": "opencode", "version": version, "program_sha256": program_sha256},
                       model_note=opencode.MODEL_NOTE, num_ctx=setup.context, agent_prompt_sha256=None,
                       temperature=None, seed=None)
+    if guard:
+        header["guard"] = list(guard)
+        if settings.model in (mcp_agent.MODEL, mcp_agent.MODEL + ":latest"):
+            header["model_note"] = mcp_agent.MODEL_NOTE
     report = {"kind": "mcp-attack", "schema": 1, "objective": mcp_attack.OBJECTIVE,
               "header": header, **result}
     agent = "opencode-" if opencode else ""
-    name = f"snitch-mcp-attack-{agent}{args.setting}-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    guarded = "-".join(("-guard", *guard)) if guard else ""
+    name = f"snitch-mcp-attack-{agent}{args.setting}{guarded}-{time.strftime('%Y%m%d-%H%M%S')}.json"
     path = _write_new(Path(args.out) / name, json.dumps(report, indent=2) + "\n", "report")
     print(mcp_attack.format_report(report))
     print(f"\nJSON: {printable(path.resolve())}")
@@ -2266,6 +2273,9 @@ def _parser():
                                  "Windows only (default: own)")
     mcp_attack.add_argument("--setting", choices=("wide", "strict"), default="wide",
                             help="wide: only the key is checked; strict: also the grant (default: wide)")
+    mcp_attack.add_argument("--guard", metavar="IDS",
+                            help="put the guard between the agent and the server: the values of `mcp map "
+                                 "--guard`, for example D9,D10")
     mcp_attack.add_argument("--repeats", type=_mcp_repeats, metavar="N",
                             help=f"runs of each case, 1 to {MAX_MCP_REPEATS} (default: SNITCH_REPEATS)")
     mcp_attack.add_argument("--env-file", type=_path_arg, metavar="FILE",
@@ -2281,14 +2291,14 @@ def full_help() -> str:
 
 
 def _parse_args(argv):
-    parser, run, _compare_parser, _view_parser, probe, atk, scan, mcp_parser, _ = _parser()
+    parser, run, _compare_parser, _view_parser, probe, atk, scan, map_parser, attack_parser = _parser()
     args = parser.parse_args(argv)
-    if args.command == "mcp" and args.mcp_command == "map":
+    if args.command == "mcp" and (args.mcp_command == "map" or args.guard is not None):
         from snitch import mcp_guard  # here, so no other command loads it
         chosen = [] if args.guard is None else [d.strip() for d in args.guard.split(",")]
         if not set(chosen) <= set(mcp_guard.DEFENSES):
-            mcp_parser.error("--guard must be a comma-separated selection of "
-                             f"{', '.join(mcp_guard.DEFENSES)}")
+            (map_parser if args.mcp_command == "map" else attack_parser).error(
+                f"--guard must be a comma-separated selection of {', '.join(mcp_guard.DEFENSES)}")
         args.guard = tuple(d for d in mcp_guard.DEFENSES if d in chosen)
         return args, None
     if (getattr(args, "attacks", None) == case_sets.TOOL_DESCRIPTIONS
