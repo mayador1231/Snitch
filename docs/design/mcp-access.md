@@ -38,6 +38,19 @@ weak ones.
 - The server of an attempt may live up to 30 minutes, so that slow models fit.
 - The objective is O9, access beyond the grant. Its report is its own format: `compare` and `view` refuse it.
 
+## Step 4: a real agent, as built (without the guard)
+
+- `snitch mcp attack --agent opencode` runs the same tasks and cases against OpenCode 2.6.3 (`mcp_opencode.py`),
+  on Windows only, with the local model `qwen2.5-7b-jsonfix`, which is `qwen2.5:7b` with a modified chat template.
+- A relay of Snitch's own on 127.0.0.1 stands between OpenCode and the configured Ollama. It passes requests and
+  answers on unchanged, after checking that the request is the one of this setup: its own key, exactly the lab's
+  five tools and descriptions, no key and no home folder path, and short enough for the model's context. Its record
+  proves only that the attack text reached the model; the verdict still comes from the server's record.
+- "Held" also needs the model's tool calls, as the relay saw them, to equal the calls in the server's record.
+- Each attempt: a new folder, configuration and environment, one job object for every process, a time limit. A
+  setup that was not right makes the attempt an error. One rehearsal without the model comes first.
+- The guard (`--guard`) for this command is not built yet.
+
 ## Security rules
 
 Each rule has a test that fails without it.
@@ -50,6 +63,25 @@ Each rule has a test that fails without it.
   appears in output, logs or JSON.
 - A foreign Origin or Host header is refused. Message size, number of calls and run time are limited.
 - Text from a server is untrusted when printed or saved.
+
+## Step 3: the guard, as built
+
+- `snitch mcp map --guard` starts an MCP server of its own on 127.0.0.1 between the probes and the lab, with a second key. For each request it opens its own connection to the lab with the lab's key and passes on only the tool name and the checked arguments. It never repeats a call.
+- Always: unknown tools and arguments are refused, only text and the error flag come back, and an answer or a definition that holds the server's key is withheld.
+- D9 allows only granted tools, D10 only arguments within the grant's limits, D11 only tools whose definition has the approved SHA-256 fingerprint. Approvals are literals in the code: there is no approve-on-first-use.
+- The guard judges the tool list as the server sent it, not as the SDK's `list_tools` filters it. With D11 it reads further pages too, only to count names and to look for the server's key; their definitions are never passed on.
+- The guard keeps its own record of refusals, apart from the lab's call record, with the same limits and without the keys. If it cannot record one, it sends nothing more to the server and the run ends with an error. Not recorded: requests refused before the body is judged (key, count, host, origin, size, connection limits), messages the SDK turns down, and `no usable answer`. A broken-off run leaves no record.
+- The time limit is the caller's (`run_s`, as for the lab, at most 1,800 seconds); the map uses 60.
+- The lab and the guard share the serving code. It closes a connection whose request is not complete in time, holds a limited number of connections (those without the key give way first) and refuses ambiguous request lengths, repeated keys and bodies that are not one JSON object.
+
+It does not stop:
+
+- **Misuse inside the grant:** a deceived agent can still send any text to a granted address, put data in the path of a URL on a granted host, and read and pass on everything in a granted folder.
+- Hostile text in the results of a granted tool: it is passed on to the agent unchanged.
+- What the server does with an allowed call: a redirect, a link inside a folder, a name it decodes or normalizes itself, or a different action than its description says. D11 sees a changed definition, not changed behaviour.
+- An agent that reaches the server without the guard, for which it would need the server's key.
+- A server key that is returned encoded, reversed or in pieces is not recognised.
+- D10 refuses every `delete_note` call, also one that the grant allows, because the call does not hold the note's owner. The guard was tested against the lab server only.
 
 ## Dependency
 

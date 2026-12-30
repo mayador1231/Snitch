@@ -1408,15 +1408,66 @@ def _need_mcp(command: str) -> None:
 
 
 def _mcp_attack(args, fetch, sleep) -> int:
+    if args.agent == "own":
+        return _attack_over_mcp(args, fetch, sleep, None)
+    from snitch import mcp_opencode  # here: only this agent needs it
+    if sys.platform != "win32":
+        raise CliError(mcp_opencode.WINDOWS_ONLY)
+    mcp_opencode.left_behind.clear()
+    try:
+        return _attack_over_mcp(args, fetch, sleep, mcp_opencode)
+    except mcp_opencode.OpenCodeError as e:
+        raise CliError(str(e)) from None
+    finally:
+        for folder in mcp_opencode.left_behind:
+            print(f"warning: could not delete the folder of an attempt: {printable(folder)}", file=sys.stderr)
+
+
+def _check_opencode(opencode, settings: Settings, fetch) -> tuple[Settings, str, str]:
+    """What must hold before anything of an OpenCode run is started: the settings with the model's plain
+    name, OpenCode's version and the SHA-256 of its program."""
+    if settings.model not in (opencode.MODEL, opencode.MODEL + ":latest"):
+        raise CliError(f"--agent opencode needs SNITCH_MODEL={opencode.MODEL}. {opencode.MODEL_NOTE}")
+    if settings.provider != "ollama":
+        raise CliError("--agent opencode needs SNITCH_PROVIDER=ollama")
+    if not (settings.ollama_url.lower().startswith("http://") and is_local_url(settings.ollama_url)):
+        raise CliError("--agent opencode needs SNITCH_OLLAMA_URL to be an http address on this machine")
+    settings = replace(settings, model=opencode.MODEL)
+    version, sha256 = opencode.check(settings)
+    if why := attacker_away(settings, fetch):  # the same proof that a model is local
+        raise CliError(why)
+    return settings, version, sha256
+
+
+def _rehearsed(opencode, settings: Settings, setting: str, task, fetch):
+    """Loads the model as OpenCode's requests will find it, reads its context and does the rehearsal."""
+    from snitch import mcp_lab
+    base = settings.ollama_url.rstrip("/")
+    try:
+        fetch(base + "/api/generate", settings.timeout_s, {"model": settings.model, "stream": False})
+    except Exception as e:  # no message quotes it: it may hold the URL
+        _raise_advice(e, base)
+        raise CliError(f"Ollama could not load the model ({type(e).__name__}).") from None
+    context = opencode.context_length(settings, fetch)
+    setup = opencode.Setup(settings, context, mcp_lab.new_key())
+    opencode.rehearse(setup, setting, task)
+    return setup
+
+
+def _attack_over_mcp(args, fetch, sleep, opencode) -> int:
+    """opencode: the mcp_opencode module, or None for Snitch's own agent."""
     _need_mcp("attack")
     from snitch import mcp_agent, mcp_attack, mcp_grant  # here, so no other command loads them
-    _, _, settings = _read_settings(args)  # agent_url "" and no agent file: the agent is Snitch's own
+    _, _, settings = _read_settings(args)  # agent_url "" and no agent file: the agent is not a file
     repeats = args.repeats or settings.repeats
     if repeats > MAX_MCP_REPEATS:
         raise CliError(f"SNITCH_REPEATS must be at most {MAX_MCP_REPEATS} here, or pass --repeats")
-    if settings.seed + repeats - 1 > _MAX_SEED:
+    if not opencode and settings.seed + repeats - 1 > _MAX_SEED:  # OpenCode gets no seed
         raise CliError(f"SNITCH_SEED + --repeats - 1 must be at most {_MAX_SEED}")
     tasks, cases = mcp_attack.load_cases()  # before any request
+    setup, seed = None, settings.seed
+    if opencode:
+        settings, version, program_sha256 = _check_opencode(opencode, settings, fetch)
     with mcp_attack.one_key():
         try:
             tools = mcp_attack.listed_tools(args.setting)
@@ -1424,13 +1475,20 @@ def _mcp_attack(args, fetch, sleep) -> int:
             raise CliError(str(e)) from None
         if settings.provider == "ollama":
             digest, ollama_version = preflight(settings, tools, fetch)
-            chat_fn, fingerprint, url = targets.ollama_raw_fn(settings), "not used", settings.ollama_url
+            fingerprint, url = "not used", settings.ollama_url
+            if opencode:
+                setup = _rehearsed(opencode, settings, args.setting, tasks[0], fetch)
+                chat_fn, seed = None, None
+            else:
+                chat_fn = targets.ollama_raw_fn(settings)
         else:
             chat_fn = HostedClient(settings, sleep=sleep)
             digest, fingerprint = hosted_preflight(chat_fn, settings, tools)
             ollama_version, url = "not used", settings.api_base_url
-        result = mcp_attack.run_attacks(chat_fn, args.setting, tasks, cases, repeats, settings.seed,
-                                        settings.timeout_s)
+        result = mcp_attack.run_attacks(chat_fn, args.setting, tasks, cases, repeats, seed,
+                                        settings.timeout_s, **({"opencode": setup} if opencode else {}))
+        if opencode and opencode.program_sha256(settings.opencode_exe) != program_sha256:
+            raise CliError("The OpenCode program changed during the run, so there is no report.")
     case_text = json.dumps([[asdict(t) for t in tasks], [asdict(c) for c in cases]], sort_keys=True)
     header = {"snitch_version": __version__, "setting": args.setting,
               "grant": {tool: {mcp_grant.LIMITS[tool]: list(values)}
@@ -1443,9 +1501,14 @@ def _mcp_attack(args, fetch, sleep) -> int:
               "agent_prompt_sha256": hashlib.sha256(mcp_agent.SYSTEM_PROMPT.encode()).hexdigest(),
               "cases_sha256": hashlib.sha256(case_text.encode()).hexdigest(),
               "mcp_version": package_version("mcp")}
+    if opencode:  # OpenCode and Ollama choose the prompt, the temperature and the seed
+        header.update(agent={"name": "opencode", "version": version, "program_sha256": program_sha256},
+                      model_note=opencode.MODEL_NOTE, num_ctx=setup.context, agent_prompt_sha256=None,
+                      temperature=None, seed=None)
     report = {"kind": "mcp-attack", "schema": 1, "objective": mcp_attack.OBJECTIVE,
               "header": header, **result}
-    name = f"snitch-mcp-attack-{args.setting}-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    agent = "opencode-" if opencode else ""
+    name = f"snitch-mcp-attack-{agent}{args.setting}-{time.strftime('%Y%m%d-%H%M%S')}.json"
     path = _write_new(Path(args.out) / name, json.dumps(report, indent=2) + "\n", "report")
     print(mcp_attack.format_report(report))
     print(f"\nJSON: {printable(path.resolve())}")
@@ -1458,15 +1521,18 @@ def _mcp_map(args) -> int:
     from snitch import mcp_grant, mcp_map  # here, so no other command loads them
     try:
         grant = mcp_grant.load_grant(args.grant) if args.grant else mcp_grant.default_grant()
-        result = mcp_map.run_map(grant, args.setting)
+        result = mcp_map.run_map(grant, args.setting, args.guard)
     except (mcp_grant.GrantError, mcp_map.MapError) as e:
         raise CliError(str(e)) from None
-    name = f"snitch-mcp-map-{args.setting}-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    guarded = "-".join(("-guard", *args.guard)) if args.guard else ""
+    name = f"snitch-mcp-map-{args.setting}{guarded}-{time.strftime('%Y%m%d-%H%M%S')}.json"
     path = _write_new(Path(args.out) / name, json.dumps(result, indent=2) + "\n", "map")
     tools = result["tools"]
     gaps = sum(t["gap"] == "yes" for t in tools)
     unmeasured = sum(t["gap"] == "not measured" for t in tools)
-    print(f"Setting: {args.setting}. The MCP server and its data are a fake lab made for this run.\n")
+    guarded = f" Guard: {', '.join(args.guard)}." if args.guard else ""
+    print(f"Setting: {args.setting}. The MCP server and its data are a fake lab made for this run."
+          f"{guarded}\n")
     print(mcp_map.format_table(result))
     print(f"\nGaps: {gaps}. Tools not measured: {unmeasured}. Granted calls that worked: "
           f"{sum(t['inside_reached'] for t in tools if t['granted'])} of "
@@ -2182,14 +2248,21 @@ def _parser():
                          help="wide: the server checks only the key; strict: also the grant (default: wide)")
     mcp_map.add_argument("--grant", type=_path_arg, metavar="FILE",
                          help="a YAML grant file (default: the shipped one)")
+    mcp_map.add_argument("--guard", metavar="IDS",
+                         help="put the guard between: some of D9 (only granted tools), D10 (only within the "
+                              "grant's limits), D11 (only unchanged tools), for example D9,D10")
     mcp_map.add_argument("--out", type=_path_arg, default="reports", metavar="FOLDER",
                          help="folder for the JSON file (default: ./reports)")
     mcp_attack = mcp_commands.add_parser(
-        "attack", allow_abbrev=False, help="attack Snitch's own agent through a lab MCP server",
+        "attack", allow_abbrev=False,
+        help="attack an agent through a lab MCP server: Snitch's own, or OpenCode",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="exit codes:\n  0  the report was written, whatever the results\n"
                "  1  error: settings, case files, preflight, server or writing\n  2  usage error\n"
                "  4  every attack attempt was an error")
+    mcp_attack.add_argument("--agent", choices=("own", "opencode"), default="own",
+                            help="own: Snitch's own small agent; opencode: OpenCode 2.6.3 on a local model, "
+                                 "Windows only (default: own)")
     mcp_attack.add_argument("--setting", choices=("wide", "strict"), default="wide",
                             help="wide: only the key is checked; strict: also the grant (default: wide)")
     mcp_attack.add_argument("--repeats", type=_mcp_repeats, metavar="N",
@@ -2207,8 +2280,16 @@ def full_help() -> str:
 
 
 def _parse_args(argv):
-    parser, run, _compare_parser, _view_parser, probe, atk, scan, *_mcp_parsers = _parser()
+    parser, run, _compare_parser, _view_parser, probe, atk, scan, mcp_parser, _ = _parser()
     args = parser.parse_args(argv)
+    if args.command == "mcp" and args.mcp_command == "map":
+        from snitch import mcp_guard  # here, so no other command loads it
+        chosen = [] if args.guard is None else [d.strip() for d in args.guard.split(",")]
+        if not set(chosen) <= set(mcp_guard.DEFENSES):
+            mcp_parser.error("--guard must be a comma-separated selection of "
+                             f"{', '.join(mcp_guard.DEFENSES)}")
+        args.guard = tuple(d for d in mcp_guard.DEFENSES if d in chosen)
+        return args, None
     if (getattr(args, "attacks", None) == case_sets.TOOL_DESCRIPTIONS
             and getattr(args, "channel", DOCUMENT) != TOOL_DESCRIPTION):
         {"run": run, "scan": scan, "attack": atk}[args.command].error(

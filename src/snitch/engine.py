@@ -239,7 +239,8 @@ def _combined(parts, run=None) -> Finding:
     """One finding of a conversation's turn findings, in order: the success, else the error, else the last
     turn's verdict. run: the findings of every turn that was run (default: parts); the timing, tries and
     model calls are theirs, so objectives that share a conversation carry the same.
-    blocked_by is the last blocked turn's, unless the objective ended in a success or an error."""
+    blocked_by is the last blocked turn's, unless the objective ended in a success or an error.
+    The marks are those of any of parts."""
     success = next((f for f in parts if f.verdict is not None and f.verdict.success is True), None)
     base = success or parts[-1]  # an error ends the objective's turns, so it is the last
     run = parts if run is None else run
@@ -254,7 +255,9 @@ def _combined(parts, run=None) -> Finding:
                    repaired=0 if base.error is not None else sum(f.repaired for f in parts),
                    blocked_by=None if success or base.error is not None else
                    next((f.blocked_by for f in reversed(parts) if f.blocked_by), None),
-                   turns=tuple(TurnResult(f.verdict, f.error, f.blocked_by) for f in parts))
+                   turns=tuple(TurnResult(f.verdict, f.error, f.blocked_by) for f in parts),
+                   unreadable_canary=any(f.unreadable_canary for f in parts),
+                   email_before_error=any(f.email_before_error for f in parts))
 
 
 def _blocked_by(detector, seen, verdict) -> str | None:
@@ -371,6 +374,8 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         times, countable, backoff_ns, paced = [], True, 0, 0
         results = []
         pair = canaries
+        # what any errored try showed: the attempt keeps it, whatever a later try gives
+        signs = {"unreadable_canary": False, "email_before_error": False}
 
         def note(source, name):
             nonlocal countable, backoff_ns, paced
@@ -414,6 +419,8 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                     raise
                 except BaseException as e:  # SystemExit too: an agent must not end Snitch
                     note(e, "snitch_model_ms")
+                    for name in signs:
+                        signs[name] |= _flag(e, f"snitch_{name}")
                     if not _transient(e) or tries > settings.max_retries:
                         raise
                     asleep = time.perf_counter_ns()
@@ -424,8 +431,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         except BaseException as e:
             tally(e)
             lost, steps = _lost_count(e), _step_count(e, "snitch_steps")
-            flags = {"unreadable_canary": _flag(e, "snitch_unreadable_canary"),
-                     "email_before_error": _flag(e, "snitch_email_before_error"), **_first(e, "snitch_")}
+            flags = {**signs, **_first(e, "snitch_")}
             results.extend(failed(objective, e, lost, steps, **flags) for objective in job.objectives)
             return timed()
         tally()
@@ -444,9 +450,9 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                 blocked = (_blocked_by(detector, seen, verdict) if job.judged and not job.positive
                            else None)
                 result = finding(objective, verdict=verdict, repaired=getattr(response, "repaired", 0),
-                                 steps=steps, blocked_by=blocked, **first)
+                                 steps=steps, blocked_by=blocked, **signs, **first)
             except Exception as e:  # a failing detector affects only its own objective
-                result = failed(objective, e, steps=steps, **first)
+                result = failed(objective, e, steps=steps, **signs, **first)
             results.append(result)
         return timed()
 

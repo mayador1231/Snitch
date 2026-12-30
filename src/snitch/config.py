@@ -273,6 +273,9 @@ class Settings:
     max_tokens: int = 0  # cap on one answer's length, set only for the attacker model; 0: none sent
     thinking: str = "default"  # "off": asks the attacker model not to think; never set for a target
     channel: str = DOCUMENT  # set by `run --channel`; never read from the environment
+    # only `mcp attack --agent opencode` uses and checks these two; machine-specific, never in a report
+    opencode_exe: str = ""
+    opencode_dir: str = ""
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
@@ -321,6 +324,8 @@ class Settings:
             agent_file=env.get("SNITCH_AGENT_FILE", ""),
             agent_url=agent_url,
             cases_dir=cases_dir,
+            opencode_exe=env.get("SNITCH_OPENCODE_EXE", "").strip(),
+            opencode_dir=env.get("SNITCH_OPENCODE_DIR", "").strip(),
             error_warn_threshold=_num(env, "SNITCH_ERROR_WARN_THRESHOLD", 0.2, float,
                                       lambda v: 0 <= v <= 1, "between 0 and 1"),
             # above 32768 Ollama silently clamps to the supported model's trained context

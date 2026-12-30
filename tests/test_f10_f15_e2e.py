@@ -211,10 +211,10 @@ def test_f15_repeats_at_temperature_0_are_warned_about(tmp_path, monkeypatch, ca
 
 
 # ---- reports judged by older rules ----
-@pytest.mark.parametrize("version,labelled", [(22, True), (23, True), (24, True), (25, False)])
+@pytest.mark.parametrize("version,labelled", [(22, True), (23, True), (24, True), (26, False)])
 def test_an_older_report_is_labelled_on_compare_and_view(tmp_path, capsys, version, labelled):
     js, _ = run(tmp_path, "a", agent())
-    if version < 25:
+    if version < 26:
         doc = older_format(json.loads(js.read_text(encoding="utf-8")), version)
         js.write_text(json.dumps(doc), encoding="utf-8")
     note = older_rules_note(load_summary(js))
