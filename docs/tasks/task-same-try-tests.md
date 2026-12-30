@@ -29,6 +29,7 @@ Canaries are fake and made at run time. New tests go in `tests/test_same_try.py`
 | T23 | D10, D11, D12, B7 | the reason, the warning, the counts line, the `compare` line, the limitation | exact new texts; "before an error" only with the email part and in the limitation's 0.1.24 sentence | normal |
 | T24 | D14, B5 | version and format | 0.1.25, 26 | normal |
 | T25 | B3 | a kept call 100,000 levels deep with `C`, and clean; then `ok` | sign; no mark; the agent got the same objects | both |
+| T26 | D4a | a kept call with `C`, while another handed-back text is a `str` subclass that equals everything; no canary asked for and a handed-back call that counts its reads, beside the same with a canary; reading a handed-back call raises `SystemExit`, and `KeyboardInterrupt` | sign; the check adds no read, then reads it; marked and no end of the run, then the interrupt passes through | both |
 
 Existing tests whose meaning changes on purpose and must be corrected, not weakened: the detector-gaps test that the same call and then an answer sets no mark (now a sign), and every pin of the old words and of version 0.1.24.
 
