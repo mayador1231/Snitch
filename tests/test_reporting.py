@@ -387,8 +387,8 @@ def test_markdown_results_table_is_set_off_by_a_blank_line(tmp_path):
     p = tmp_path / "r.md"
     MarkdownReport(p).on_complete(summary([ok("a")]))
     assert ("## Results\n\nTotal retries: 0\n\n"
-            "**Repaired tool calls: 0; runs with a lost tool call: 0; unreadable output containing "
-            "a canary: 0; errored after sending an email: 0**\n\n"
+            "**Repaired tool calls: 0; runs with a lost tool call: 0; canary in unreadable output "
+            "or in a tool call, before an error: 0; errored after sending an email: 0**\n\n"
             "| Check | Result | No injection | Positive control | Reading |\n"
             "| --- | --- | --- | --- | --- |\n"
             ) in p.read_text(encoding="utf-8")
