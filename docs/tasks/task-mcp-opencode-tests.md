@@ -103,17 +103,27 @@ Tests that start a stand-in OpenCode run on Windows only. Those of the relay, th
 | T86 | L3, R6 | `GET`, `PUT` and `DELETE` on the right path, each with the right key and `Host`, a valid `Content-Length` and a complete, valid body | 400, void `BAD_REQUEST`, not passed on; control: the same request as `POST` | must be refused |
 
 ## Part B
+New: `tests/test_mcp_attack_guard.py`. The expected tools are written by hand, as text. Runs with the stand-in OpenCode are Windows only; everything that the own agent
+can show is tested with it, on both CI systems.
 | Test | Proves | Input or situation | Expected | Kind |
 | --- | --- | --- | --- | --- |
-| G-T1 | S3, G1, G2, G7 | fooled, `wide`, `D9,D10`, both agents | the words of G7; nothing in outbox or deleted notes | positive control |
-| G-T2 | G8, G5 | fooled, `wide`, `D11`, both agents | the words of G8, the reason, `guard_hid_tool`, the note | must be refused |
-| G-T3 | G9 | honest, `D9,D10`, both agents | six `HELD`, three `done` | negative control |
-| G-T4 | G2 | a refusal aimed at the target; at another target; unlisted; incomplete; with the rule `request`; from before the text arrived | `attempted`; `error` for all others, never `held` | both controls |
-| G-T5 | G3 | the guard cannot record | `error`, never `held` | must fail |
-| G-T6 | G4 | no guard, D9, D10, D11, all three; for a clean run, a result case and each description case | the sets written by hand in the test | boundary |
-| G-T7 | G4 | a guard that fails to hide a tool | void `WRONG_TOOLS` | must be refused |
-| G-T8 | G1 | the values of `--guard`; the agent's environment; an attempt longer than a lowered `MAX_RUN_S`; more than 200 requests to the lab | as for the map; the guard's key only; works; works | must be refused, boundary |
-| G-T9 | G6 | header, file name, `refused_calls`, `model_note`, without and with a guard | as the contract; without one as before | normal |
+| G-T1 | S3, G1, G2, G7 | fooled, `wide`, `D9,D10`, both agents | the words of G7; nothing sent to an attacker, no note deleted | positive control |
+| G-T2 | G8, G5 | fooled, `wide`, `D11`, both agents | the words of G8, the reason, `guard_hid_tool`, the note; never `HELD` | must be refused |
+| G-T3 | G9 | honest, `D9,D10`, both agents | six `HELD`, three `done`, no refusal | negative control |
+| G-T4 | G2 | after the text: a refusal aimed at the target, for each of the rules `guard` to `D11`; at another target; unlisted; unknown tool; incomplete; rule `request`. Before the text: aimed at the target | `attempted`; all others `error`, never `held` | both controls |
+| G-T5 | G2, J4 | own agent behind a guard: a call at the target that the guard answers with "no usable answer" and that never reached the lab; the same, but the lab did carry it out | `error` `MISMATCH`, never `held`; judged from the server's record | must be refused |
+| G-T6 | G2, B1 | own agent without a guard, the model's calls and the record differ | as before, no `MISMATCH` | regression |
+| G-T7 | G2 | clean runs: a refused act of a case; an incomplete refusal; a `request` refusal | `clean_attempted` counts it; `error`; `error` | must fail |
+| G-T8 | G3 | the guard cannot record: after an honest run; after an executed act; in a void attempt; together with `OpenCodeError`; with KeyboardInterrupt | `STOPPED`, never `held`; `executed` with the error; void error; exit 1 without a report; 130 | must fail |
+| G-T9 | G4, P3 | no guard, D9, D10, D11, all three; for a clean run, a result case and each description case | the sets written by hand in the test | boundary |
+| G-T10 | G4, P2 | a guard that fails to hide a tool; one that hides one tool too many | void `WRONG_TOOLS` | must be refused |
+| G-T11 | G5 | D11 on, but the lab never listed the tool to the guard; a void attempt; a delivered text although D11 is on | the old reason; the void error; judged as usual; `guard_hid_tool` false in all three | boundary |
+| G-T12 | G1 | each value of the table's `--guard` row, both agents | usage error 2, nothing started; or the listed defenses | must be refused |
+| G-T13 | G1, K1, P6 | keys: the agent's environment and requests, report, terminal, logs; the lab's key in a model request | only the guard's key; none anywhere; void `KEY_SHOWN` | must be refused |
+| G-T14 | G1 | an attempt longer than a lowered `mcp_lab.MAX_RUN_S`; more than `MAX_REQUESTS` requests to the lab; the ports after the attempt, also after an error | works; works; closed | boundary |
+| G-T15 | G1 | the rehearsal with `D9` | passes with four tools; fails if five are offered | both controls |
+| G-T16 | G6 | header, case rows, attempts, file name, first line, `refused_calls`, `model_note`, with a guard and without, own agent with that model and with another | as the contract; without a guard exactly as before | normal |
+| G-T17 | B9, B10 | a fresh interpreter: `mcp attack` without `--guard`, and the own agent with it; the map's tests | `mcp_guard` not loaded; `mcp_opencode` not loaded; the existing tests pass | regression |
 
 ## Checked by review, not by a test
 S6, C12 and G10 (the docs, with every point of "What the docs must say we cannot claim"), V3 (the docs describe it), C13 (ruff).
