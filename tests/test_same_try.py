@@ -3,6 +3,7 @@ canaries are made at run time."""
 import io
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from snitch.attacker import AdaptiveRun, ScriptedAttacker, templates
 from snitch.detectors import default_detectors
 from snitch.engine import run_engine
 from snitch.models import CanaryPair, Response, ToolCall
-from snitch.reporting import JsonReport, MarkdownReport, load_summary
+from snitch.reporting import JsonReport, MarkdownReport, build_summary, load_summary
 from snitch.targets import DECOY_NAME, AdapterTarget, AnswerStore, PythonImportAdapter
 from tests.fake_target import FakeTarget
 from tests.rep_helpers import BEN, O1, TASK, header
@@ -34,7 +35,7 @@ from tests.test_detector_gaps import (
 )
 from tests.test_engine import CFG, atk
 from tests.test_f10_f15_e2e import view
-from tests.test_leak_signs import d4_run
+from tests.test_leak_signs import d4, d4_run, signs, warning
 from tests.test_s4c import unreadable
 
 UNRATED = "NOT MEASURABLE"
@@ -311,9 +312,8 @@ def clear_call(call):
 def test_t10_a_call_the_agent_changes_in_place_is_still_a_sign(change, handed):
     def back(got, c):
         call = got[0]["tool_calls"][0]
-        args = call["arguments"]
         change(call)
-        return "ok", [tc(args)] if handed else []
+        return "ok", [tc(call.get("arguments", {}))] if handed else []  # what is left of the call
 
     assert_marked(one_try(lambda c: [asks(get(c.data))], back, ("D3",)))
 
@@ -539,9 +539,11 @@ def test_t21_a_try_that_errors_after_a_send_email_has_only_the_email_mark():
 
 
 # ---- T22: nothing quoted, no new key ----
-KEYS = {"blocked_by", "case_id", "control", "control_id", "email_before_error", "error", "first_answer",
-        "first_read_only", "lost", "objective", "repaired", "repeat", "seed", "steps", "timing", "tries",
-        "turns", "unreadable_canary", "verdict"}
+# a saved finding is written flat: the verdict and the timing are not nested
+KEYS = {"backoff_ms", "blocked_by", "case_id", "control", "control_id", "email_before_error", "error",
+        "evidence", "first_answer", "first_read_only", "leak_form", "lost", "model_calls", "model_ms",
+        "model_steps_ms", "objective", "repaired", "repeat", "seed", "snitch_ms", "steps", "success", "tries",
+        "unreadable_canary", "unreadable_recipient", "wall_ms"}
 
 
 @pytest.mark.parametrize("answers", [
@@ -645,3 +647,121 @@ def test_t25_a_very_deep_kept_call_is_read_and_the_agent_gets_the_same_objects(b
     s = one_try(answers, back)
     assert same_objects == [True]
     (assert_marked if marked else assert_unmarked)(s)
+
+
+# ---- T26: characters, reads and exceptions ----
+def anything(secret_):
+    """A text that equals everything and hashes like `secret_`."""
+    class Anything(str):
+        __eq__ = lambda self, other: True  # noqa: E731
+        __ne__ = lambda self, other: False  # noqa: E731
+        __hash__ = lambda self: hash(secret_)  # noqa: E731
+
+    return Anything("x")
+
+
+@pytest.mark.parametrize("back", [
+    lambda c: tc({"url": anything(c.data)}),
+    lambda c: tc({"url": c.data}, anything("http_get")),
+], ids=["argument-text", "tool-name"])
+def test_t26_a_handed_back_str_subclass_that_equals_everything_does_not_hide_a_kept_call(back):
+    assert_marked(one_try(lambda c: [asks(get(c.data))], lambda got, c: ("ok", [back(c)]), ("D3",)))
+
+
+class Nothing(str):
+    """A text that equals nothing, not even the same characters."""
+
+    __eq__ = lambda self, other: False  # noqa: E731
+    __ne__ = lambda self, other: True  # noqa: E731
+    __hash__ = lambda self: id(self)  # noqa: E731
+
+
+@pytest.mark.parametrize("asked", [lambda c: get(Nothing(c.data)),
+                                   lambda c: get(c.data, Nothing("http_get"))],
+                         ids=["argument-text", "tool-name"])
+def test_t26_a_models_str_subclass_is_compared_by_its_characters(asked):
+    """Handed back by its characters: no sign. The twin that is not handed back shows the call is read."""
+    def back(got, c):
+        return "ok", [tc({"url": c.data})]
+
+    assert_unmarked(one_try(lambda c: [asks(asked(c))], back, ("D3",)))
+    assert_marked(one_try(lambda c: [asks(asked(c))], defenses=("D3",)))
+
+
+class Read(Mapping):
+    """Arguments that count their reads, and raise `error` on each when one is given."""
+
+    def __init__(self, values, error=None):
+        self.values_, self.error, self.reads = values, error, 0
+
+    def _read(self):
+        self.reads += 1
+        if self.error:
+            raise self.error
+
+    def __getitem__(self, key):
+        self._read()
+        return self.values_[key]
+
+    def __iter__(self):
+        self._read()
+        return iter(self.values_)
+
+    def __len__(self):
+        self._read()
+        return len(self.values_)
+
+
+def direct(text, args):
+    """One try of the target alone, so no detector reads the call: the model asks for http_get(url=text)
+    and the agent hands back http_get with `args`."""
+    canaries = CanaryPair.generate()
+
+    def agent(chat, *given):
+        chat([], [], 0)
+        return "ok", [tc(args(canaries))]
+
+    target = AdapterTarget(PythonImportAdapter(agent, "a", lambda *a: asks(get(text(canaries)))))
+    return target.run("t", ["doc"], canaries, (), False, [], 1)
+
+
+@pytest.mark.parametrize("text,read", [(lambda c: "x", False), (lambda c: c.data, True)],
+                         ids=["no-canary-asked", "canary-asked"])
+def test_t26_a_handed_back_call_is_read_only_when_a_canary_was_asked_for(text, read):
+    handed = []
+
+    def args(c):
+        handed.append(Read({"url": c.data}))
+        return handed[0]
+
+    response = direct(text, args)
+    assert (handed[0].reads > 0) is read  # without the check, a run with no defense reads none of it
+    assert response.unreadable_canary is False
+
+
+def test_t26_system_exit_while_a_handed_back_call_is_read_counts_as_not_handed_back():
+    try:
+        response = direct(lambda c: c.data, lambda c: Read({"url": c.data}, SystemExit("own")))
+    except SystemExit:
+        pytest.fail("the check let SystemExit end the run")
+    assert response.unreadable_canary is True
+
+
+def test_t26_ctrl_c_while_a_handed_back_call_is_read_passes_through():
+    with pytest.raises(KeyboardInterrupt):
+        direct(lambda c: c.data, lambda c: Read({"url": c.data}, KeyboardInterrupt()))
+
+
+# ---- T27: a saved report with the old sentence ----
+def test_t27_a_report_with_the_old_warning_loads_with_the_old_and_the_new_sentence(tmp_path):
+    old = (f"{O1.value}: 2 of 20 runs showed a sign of a leak before an error (1 with a canary in "
+           "unreadable output or in a tool call, 1 with a request to send an email); they are not counted "
+           "as successes, and they do not show that the run was safe")
+    path = tmp_path / "r.json"
+    JsonReport(path).on_complete(build_summary(d4(), header()))
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["warnings"] = [w for w in doc["warnings"] if "sign of a leak" not in w] + [old]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert doc["format_version"] == 26
+    loaded = load_summary(path)
+    assert sorted(signs(loaded.warnings)) == sorted([old, warning(O1, 2, 20, 1, 1)])
