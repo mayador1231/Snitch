@@ -20,6 +20,7 @@ from collections import Counter
 from contextlib import suppress
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx2
 import mcp
@@ -1729,3 +1730,11 @@ def test_an_agent_error_is_not_void_unless_it_says_so():  # mcp-opencode, J6
     assert mcp_agent.AgentError("x").void is False
     error = mcp_agent.AgentError("x", 2, True)
     assert (str(error), error.steps, error.void) == ("x", 2, True)
+
+
+@pytest.mark.parametrize("name, expected", [("office_read_file", None), ("read_file", mcp_attack.MISMATCH)])
+def test_a_call_asked_for_without_the_prefix_does_not_match_the_record(name, expected):
+    args = {"path": "work/plan.md"}
+    lab = SimpleNamespace(calls=(mcp_lab.Call("read_file", args, "done", "", True),))
+    run = mcp_attack._Attempt(lab, asked=((name, args),))
+    assert mcp_attack._unmatched(run) == expected
