@@ -167,7 +167,9 @@ class FakeOllama:
         except Exception:
             handler.send(500, b'{"error": "scripted failure"}')
             return
-        calls = [(PREFIX + c["name"], c["arguments"]) for c in out["tool_calls"]]
+        # "=name": the model leaves out the prefix
+        calls = [(c["name"][1:] if c["name"].startswith("=") else PREFIX + c["name"], c["arguments"])
+                 for c in out["tool_calls"]]
         handler.events(stream(out["reply"], calls))
 
     def fetch(self, address, timeout, body=None):

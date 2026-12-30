@@ -203,6 +203,8 @@ def serve(log: Path, index: int, switches: dict, args: list) -> int:
     for turn in range(12):
         if switches.get("hang") == "after_tool" and messages[-1]["role"] == "tool":
             _forever()
+        if switches.get("quit_after_tool") and messages[-1]["role"] == "tool":
+            return 0  # no final answer
         offered = list(tools)
         if turn + 1 >= switches.get("add_tool_from", 99):
             offered.append({"type": "function", "function": {
@@ -267,7 +269,7 @@ def serve(log: Path, index: int, switches: dict, args: list) -> int:
             order = list(reversed(run)) if switches.get("reverse") else run
             results = {}
             for tool, values in order:
-                if tool in known:
+                if tool in known or switches.get("lenient"):
                     result = await client.call_tool(tool.removeprefix(f"{name}_"), values)
                     results[tool] = "\n".join(getattr(part, "text", "") for part in result.content)
             return results

@@ -4,8 +4,10 @@ processes (docs/tasks/task-mcp-opencode-tests.md, Part A).
 No OpenCode and no model: fake_ollama.py stands in for Ollama and fake_opencode.py for OpenCode. The
 expected tools and the configuration are written out here by hand."""
 import copy
+import ctypes
 import hashlib
 import http.client
+import importlib
 import json
 import os
 import signal
@@ -628,6 +630,12 @@ BAD_ANSWERS = {
     "broken-json": events(TEXT, b"data: {nope\n\n", STOP, DONE),
     "over-10-MiB": events(*[chunk({"content": "x" * 100_000})] * 110, STOP, DONE),
     "no-answer": lambda h, b: h.connection.shutdown(socket.SHUT_RDWR),
+    # T67, X4
+    "an-event-line": events(b"event: message\n" + TEXT, STOP, DONE),
+    "another-content-type": events(TEXT, STOP, DONE, content_type="application/json"),
+    "a-call-without-a-name": events(chunk({"tool_calls": [{"index": 0, "id": "c", "type": "function",
+                                                          "function": {"arguments": "{}"}}]}),
+                                    chunk({}, "tool_calls"), DONE),
 }
 
 
@@ -636,10 +644,13 @@ def test_an_answer_that_is_not_good(ollama, name):  # T15, L5, checklist
     ollama.answer = BAD_ANSWERS[name]
     hook = Hook()
     with relay_for(ollama, offered=hook) as relay:
+        if name == "no-answer":
+            assert post(relay)[0] == 502  # T67, X4
         with suppress(OSError, http.client.HTTPException):
-            status = post(relay)[0]
-            if name.startswith("status-"):
-                assert status == int(name[7:])
+            if name != "no-answer":
+                status = post(relay)[0]
+                if name.startswith("status-"):
+                    assert status == int(name[7:])
         refused_with(relay, ollama, mcp_opencode.MODEL_FAILED, void=False, passed=1)
         assert hook.good == [] and not relay.final
         post(relay)  # L8: nothing more is passed on
@@ -651,8 +662,7 @@ def test_no_connection_to_ollama(ollama):  # T15, L5
         free.bind(("127.0.0.1", 0))
         nowhere = f"http://127.0.0.1:{free.getsockname()[1]}"
     with relay_for(ollama, env={"SNITCH_OLLAMA_URL": nowhere}) as relay:
-        with suppress(OSError, http.client.HTTPException):
-            assert post(relay)[0] != 200
+        assert post(relay)[0] == 502  # X4
         refused_with(relay, ollama, mcp_opencode.MODEL_FAILED, void=False)
 
 
@@ -735,6 +745,46 @@ def test_a_model_call_may_take_twice_the_timeout(ollama):  # T17, L7: the contro
     with relay_for(ollama, env={"SNITCH_TIMEOUT_S": "1"}) as relay:
         assert post(relay)[0] == 200
         assert until(lambda: relay.final) and relay.error is None
+
+
+def test_comment_lines_are_part_of_a_good_answer(ollama):  # T67: the control
+    ollama.answer = events(b": ping\n\n", TEXT, b": ping\n\n", STOP, DONE)
+    with relay_for(ollama) as relay:
+        assert post(relay)[0] == 200
+        assert until(lambda: relay.final) and relay.error is None
+
+
+def test_a_request_that_stalls(ollama):  # T67, X4: the contract names no constant to lower the 30 seconds
+    body = request_body()
+    with relay_for(ollama) as relay, socket.create_connection(("127.0.0.1", port_of(relay)), 10) as sock:
+        head = "".join(f"{n}: {v}\r\n" for n, v in good_headers(port_of(relay), body))
+        began = time.monotonic()
+        sock.sendall(f"POST /v1/chat/completions HTTP/1.1\r\n{head}\r\n".encode() + body[:-20])
+        assert until(lambda: relay.error is not None, 45)
+        assert time.monotonic() - began > 25
+        refused_with(relay, ollama, mcp_opencode.BAD_REQUEST)
+
+
+def ps_asked(ollama):
+    return [path for _, path, _, _ in ollama.requests if path.endswith("/api/ps")]
+
+
+@pytest.mark.parametrize("kind", ["rehearsal", "no-answer", "time-out", "good"])
+def test_when_the_context_is_not_read(ollama, kind):  # T68, X5
+    release = threading.Event()
+    env = {}
+    if kind == "no-answer":
+        ollama.answer = lambda handler, body: handler.connection.shutdown(socket.SHUT_RDWR)
+    if kind == "time-out":
+        env = {"SNITCH_TIMEOUT_S": "1"}
+        ollama.answer = lambda handler, body: release.wait(20)
+    try:
+        with relay_for(ollama, env=env, rehearsal=kind == "rehearsal") as relay:
+            suppress_errors(lambda: post(relay))
+            assert until(lambda: relay.final or relay.error is not None)
+    finally:
+        release.set()
+    assert bool(ps_asked(ollama)) == (kind == "good"), ollama.requests
 
 
 # ---- the proof ----
@@ -1143,6 +1193,187 @@ def test_an_exit_code_after_a_good_run(world):  # T32, J5
     run, *_ = world.attempt(exit=1)
     assert isinstance(run, mcp_agent.AgentError), run
     assert (str(run), run.void) == (mcp_opencode.EXIT_CODE, False)
+
+
+# ---- J7, X1, X2, X3 ----
+@windows
+def test_an_end_without_a_final_answer(world):  # T63, J7
+    world.ollama.chat = read_plan
+    run, lab, *_ = world.attempt(quit_after_tool=True)
+    assert isinstance(run, mcp_agent.AgentError), run
+    assert (str(run), run.void) == (mcp_opencode.EXIT_CODE, False)
+    assert [c.tool for c in lab.calls] == ["read_file"]
+
+
+def could_not_run(run, kind):
+    assert isinstance(run, mcp_agent.AgentError), run
+    assert (str(run), run.void) == ("OpenCode could not be run: " + kind, True)
+
+
+@windows
+def test_a_folder_that_cannot_be_made(world):  # T64, X1
+    world.dir = world.root / "gone"
+    run, *_ = world.attempt()
+    could_not_run(run, "FileNotFoundError")
+    assert world.standin.runs() == []
+
+
+@windows
+@pytest.mark.parametrize("kind, made", [("FileNotFoundError", False), ("OSError", True)],
+                         ids=["missing", "not-a-program"])
+def test_a_program_that_cannot_be_started(world, monkeypatch, kind, made):  # T64, X1
+    program = world.root / "python-broken.exe"  # a name the guard lets through
+    if made:
+        program.write_bytes(b"not a program")
+    monkeypatch.setattr(mcp_opencode, "program", lambda settings: [str(program)])
+    run, *_ = world.attempt()
+    could_not_run(run, kind)
+    assert os.listdir(world.dir) == []
+
+
+@windows
+def test_a_relay_that_cannot_be_made(world, monkeypatch):  # T64, X1
+    def no_relay(*args, **kwargs):
+        raise PermissionError("secret path")
+
+    monkeypatch.setattr(mcp_opencode, "relay", no_relay)
+    run, *_ = world.attempt()
+    could_not_run(run, "PermissionError")
+    assert world.standin.runs() == []
+
+
+@contextmanager
+def windows_call(monkeypatch, world, **answers):
+    """These kernel32 functions return the given value instead of doing anything. The module is loaded
+    again, so that it does not matter when it looks them up."""
+    real_dll = ctypes.WinDLL
+    called = []
+
+    class Library:
+        def __init__(self, name, *args, **kwargs):
+            self.__dict__["real"] = real_dll(name, *args, **kwargs)
+            self.__dict__["fakes"] = {}
+
+        def __getattr__(self, name):
+            if name not in answers:
+                return getattr(self.real, name)
+            if name not in self.fakes:  # an object that takes argtypes and restype
+                def fake(*args):
+                    called.append(name)
+                    return answers[name]
+                self.fakes[name] = fake
+            return self.fakes[name]
+
+    class Loader:
+        def __getattr__(self, name):
+            return Library(name)
+
+        def LoadLibrary(self, name):
+            return Library(name)
+
+    def again():
+        importlib.reload(mcp_opencode)
+        monkeypatch.setattr(mcp_opencode, "program", lambda settings: world.standin.command)
+        monkeypatch.setattr(mcp_opencode, "managed_configuration", lambda: False)
+
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(ctypes, "WinDLL", Library)
+            patched.setattr(ctypes, "windll", Loader())
+            again()
+            yield called
+    finally:
+        again()
+
+
+def spy_on_processes(monkeypatch):
+    real, made_ = subprocess.Popen.__init__, []
+
+    def spy(self, *args, **kwargs):
+        made_.append(self)
+        real(self, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", spy)
+    return made_
+
+
+@windows
+@pytest.mark.parametrize("function", ["CreateJobObjectW", "AssignProcessToJobObject",
+                                      "QueryInformationJobObject"])
+def test_a_job_that_does_not_work(world, monkeypatch, function):  # T65, X2
+    processes = spy_on_processes(monkeypatch)
+    with windows_call(monkeypatch, world, **{function: 0}) as called:
+        with pytest.raises(mcp_opencode.OpenCodeError):
+            world.attempt()
+    assert called
+    assert until(lambda: all(p.poll() is not None for p in processes))
+    time.sleep(2)  # a process that was let run would have left its mark by now
+    if function != "QueryInformationJobObject":
+        assert world.standin.pids() == [] and world.standin.runs() == []
+    assert world.standin.living() == []
+
+
+@windows
+def test_without_the_simulation_the_job_works(world, monkeypatch):  # T65, T66: the control
+    with windows_call(monkeypatch, world):
+        assert world.attempt()[0].reply == "Done."
+
+
+@windows
+@pytest.mark.parametrize("kind", [0, 1, 4, 5])
+def test_a_drive_that_is_not_local(world, monkeypatch, kind):  # T66, X3: unknown, no root, network, CD
+    with windows_call(monkeypatch, world, GetDriveTypeW=kind):
+        with pytest.raises(mcp_opencode.OpenCodeError):
+            check(world)
+        assert not_started(world)
+
+
+@windows
+@pytest.mark.parametrize("kind", [2, 3, 6])
+def test_a_local_drive(world, monkeypatch, kind):  # X3: removable, fixed, RAM
+    with windows_call(monkeypatch, world, GetDriveTypeW=kind):
+        assert check(world)[0] == "2.6.3"
+
+
+@windows
+@pytest.mark.parametrize("which, leads_to", [
+    ("folder", "home"), ("folder", "snitch"), ("folder", "user-name"), ("folder", "repository"),
+    ("folder", "unc"), ("program", "unc"), ("program", "not-exe"),
+])
+def test_a_path_that_resolves_to_a_refused_one(world, monkeypatch, which, leads_to):  # T66, X3
+    made(world.root / "repo" / ".git")
+    (world.root / "other.cmd").write_bytes(b"x")
+    target = {"home": lambda: str(made(world.home / "sub")),
+              "snitch": lambda: str(made(world.root / "snitch-oc")),
+              "user-name": lambda: str(made(world.root / "x" / "Al")),
+              "repository": lambda: str(made(world.root / "repo" / "sub")),
+              "unc": lambda: r"\\server\share\x.exe",
+              "not-exe": lambda: str(world.root / "other.cmd")}[leads_to]()
+    given = os.path.normcase(str(world.dir if which == "folder" else world.exe))
+    real = os.path.realpath
+
+    def realpath(path, *args, **kwargs):
+        if os.path.normcase(os.fsdecode(path)) == given:
+            return target
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    with pytest.raises(mcp_opencode.OpenCodeError):
+        check(world)
+    assert not_started(world)
+
+
+@windows
+def test_a_short_name_of_a_refused_folder(world):  # T66, X3
+    """A real 8.3 name of the user's own folder, where the drive makes them."""
+    home = world.home.parent / "al"  # the user name is "Al"
+    long = made(world.root / "x" / "Al" / "a folder with a long name")
+    buffer = ctypes.create_unicode_buffer(600)
+    ctypes.windll.kernel32.GetShortPathNameW(str(long), buffer, 600)
+    if not buffer.value or "~" not in Path(buffer.value).name:
+        pytest.skip("this drive makes no short names")
+    assert home.exists()
+    refuses_folder(world, buffer.value)
 
 
 # ---- time and stopping ----
