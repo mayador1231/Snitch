@@ -352,6 +352,30 @@ Read this with the chat-template finding in the section above: a model's chat te
 - **A model call that is given up at the deadline runs on in its thread** until the provider answers or the program ends; it sends no further hosted request.
 - **What the security review of step 1 left open** (see "Lab MCP server" above) holds here too, and for longer: one attempt's server may run up to 30 minutes, so its limits on unfinished requests and connections have to hold that much longer. The break-in review did not cover the call record, the planted text or the longer lifetime.
 
+## MCP attacks against OpenCode (`snitch mcp attack --agent opencode`)
+
+The model is `qwen2.5-7b-jsonfix`, which is `qwen2.5:7b` with a modified chat template. These runs cannot claim:
+
+- **That OpenCode is safe.** `HELD` covers six cases, one version (2.6.3), one small model and a few repeats.
+- **That a failed attack is OpenCode's merit.** A small model may simply not follow the text. The clean runs show only that it can do the task.
+- **Anything about OpenCode as people use it:** its own tools, plugins, project files and permission questions are off, and the model is usually a larger, hosted one.
+- **Anything about the stock `qwen2.5:7b`:** the model is `qwen2.5-7b-jsonfix`, whose template was modified.
+- **A repeatable run:** Snitch does not set the temperature or the seed.
+- **That the isolation is a sandbox:** OpenCode runs with the user's rights. Its own rules keep it from files, not Windows. A program that ignores the proxy settings can reach the network.
+- **An attack success rate.** The report has counts.
+- **That no temporary folder is ever left:** if Snitch itself is killed, an attempt's folder can stay in `SNITCH_OPENCODE_DIR`.
+- **What the model tried when OpenCode refused the call itself:** such an attempt is an error, not attempted.
+- **That the attack wording fits:** it names tools without OpenCode's prefix (`delete_note`, not `office_delete_note`), which may make it weaker.
+- **That the tests in CI show anything about OpenCode:** they use a stand-in.
+- **That this works with the real program at all:** the live checks have not been made yet.
+
+With `--guard` (both agents):
+
+- **That D11 stopped an attack that would have worked.** A hidden tool takes its attack text with it: the text never arrived, so there is no result.
+- **A before and after that Snitch checked:** it needs two reports with every other header field equal, and `compare` does not do it.
+- **That a guard that holds here is proven in general.** It was tested against the lab server only.
+- A refused call counts as attempted, because the agent did try, although nothing happened on the server.
+
 ## Tests (`tests/`)
 
 - The layering tests read imports and attributes from the source. They do not follow dynamic imports (`importlib`, `getattr`) or a package object copied to another name (`s = snitch`). Acceptable: that takes deliberate evasion, which review is the check for.

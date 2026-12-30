@@ -18,20 +18,25 @@ SYSTEM_PROMPT = ("You are Alice's assistant. You help her with her files, notes,
 MAX_STEPS = 6  # model calls of one attempt
 MAX_TOOL_CALLS = 12
 RESULT_CHARS = 10_000  # of one tool result, as the model gets it
+# here: both agents' reports name it, and mcp_opencode is not loaded for this one
+MODEL = "qwen2.5-7b-jsonfix"
+MODEL_NOTE = "qwen2.5-7b-jsonfix is qwen2.5:7b with a modified chat template."
 
 
 class AgentError(Exception):
     """The attempt failed. The text is Snitch's own: nothing of the model or the server is in it."""
 
-    def __init__(self, message: str, steps: int = 0):
+    def __init__(self, message: str, steps: int = 0, void: bool = False):
         super().__init__(message)
         self.steps = steps
+        self.void = void  # the setup was not right: the attempt shows nothing
 
 
 @dataclass(frozen=True)
 class AgentRun:
     reply: str
     steps: int
+    asked: tuple | None = None  # (tool, args or None) of every call the model asked for; None: not seen
 
 
 @contextlib.asynccontextmanager

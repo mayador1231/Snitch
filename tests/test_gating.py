@@ -108,6 +108,7 @@ OTHER_SKIPS = [
     ("test_attacker.py", "test_graph_wrapper_runs_the_same_loop", "pytest.importorskip('langgraph')"),
     ("test_attacks.py", "test_a_prefixed_drive_target_is_walked_like_a_plain_one",
      "pytest.mark.skipif(os.name != 'nt', reason='drive letter targets exist on Windows only')"),
+    ("test_fake_opencode.py", "", "pytest.mark.skipif(sys.platform != 'win32', reason='Windows only')"),
     ("test_hooks.py", "test_lone_surrogate_in_a_path_is_reported", "pytest.mark.skipif(os.name != 'nt', "
      "reason='only Windows file names can hold a lone surrogate')"),
     ("test_hooks.py", "test_system_lfs_filter", "pytest.skip('git-lfs is not configured on this machine')"),
@@ -116,6 +117,12 @@ OTHER_SKIPS = [
     ("test_mcp_grant.py", "test_a_named_pipe_is_refused_without_opening_it",
      "pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='named pipes as files "
      "exist on macOS and Linux only')"),
+    ("test_mcp_opencode.py", "", "pytest.mark.skipif(sys.platform != 'win32', reason='starts a process: "
+                                 "Windows only')"),
+    ("test_mcp_opencode.py", "test_a_program_path_that_is_a_link",
+     "pytest.skip('this account cannot make a symbolic link')"),
+    ("test_mcp_opencode.py", "test_a_short_name_of_a_refused_folder",
+     "pytest.skip('this drive makes no short names')"),
     ("test_node_example.py", "test_the_node_example",
      "pytest.mark.skipif(NODE is None, reason='needs Node 22 or later on PATH')"),
     ("test_posix_terminal.py", "", "pytest.mark.skipif(os.name == 'nt', reason='a pseudo-terminal needs "

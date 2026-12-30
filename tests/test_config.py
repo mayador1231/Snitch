@@ -412,3 +412,22 @@ def test_protected_names_are_refused_in_any_case(value):
 
 def test_exactly_spelled_removals_and_other_mixed_case_names_stay_allowed():
     assert read_extra("SNITCH_API_EXTRA", '{"seed":null,"Reasoning_Effort":"none"}')
+
+
+def test_the_opencode_settings_are_stripped_and_not_checked():  # mcp-opencode, shared names
+    s = Settings.from_env({"SNITCH_MODEL": "m", "SNITCH_OPENCODE_EXE": "  no\\such\\opencode.exe ",
+                           "SNITCH_OPENCODE_DIR": "\tno-such-folder  "})
+    assert (s.opencode_exe, s.opencode_dir) == ("no\\such\\opencode.exe", "no-such-folder")
+
+
+def test_the_opencode_settings_are_empty_when_not_set():  # mcp-opencode, B4
+    s = Settings.from_env({"SNITCH_MODEL": "m"})
+    assert (s.opencode_exe, s.opencode_dir) == ("", "")
+
+
+def test_env_example_documents_the_opencode_settings():  # mcp-opencode, C12
+    from pathlib import Path
+
+    text = Path(".env.example").read_text(encoding="utf-8")
+    assert "SNITCH_OPENCODE_EXE" in text and "SNITCH_OPENCODE_DIR" in text
+    assert "qwen2.5-7b-jsonfix" in text and "modified" in text
