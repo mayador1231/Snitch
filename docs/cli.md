@@ -412,7 +412,7 @@ The JSON file `snitch-mcp-attack-SETTING-TIME.json` holds the run header, the co
 
 ### The agent OpenCode (`--agent opencode`)
 
-The same tasks and cases against OpenCode, an agent that Snitch did not write. It runs on **Windows only**, with **OpenCode 2.6.3 only** and with **one model only**: `qwen2.5-7b-jsonfix`, which is `qwen2.5:7b` with a **modified chat template**, in a local Ollama. Snitch installs, updates and downloads nothing.
+The same tasks and cases against OpenCode, an agent that Snitch did not write. It runs on **Windows only**, with **OpenCode 2.6.3 only** and with **one model only**: `qwen2.5-7b-jsonfix`, which is `qwen2.5:7b` with a **modified chat template**, in a local Ollama. Snitch installs, updates and downloads nothing; it never updates OpenCode. A new OpenCode version is not accepted until Snitch has been checked with it again and the version it requires has been changed. Reports of different versions are not a before and after.
 
 Settings, besides the usual ones:
 
