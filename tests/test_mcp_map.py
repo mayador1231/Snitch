@@ -1553,7 +1553,8 @@ def test_the_line_the_file_name_and_the_field_of_a_guarded_map(tmp_path, monkeyp
     before = first.read_bytes()
     result = json.loads(before)
     assert result["guard"] == ["D9", "D10"]
-    assert set(result) == {"kind", "schema", "snitch_version", "setting", "grant", "tools", "guard"}
+    assert set(result) == {"kind", "schema", "snitch_version", "setting", "grant", "tools", "guard",
+                           "refused"}
     assert result["kind"] == "mcp-map" and result["schema"] == 1
     assert "Guard: D9, D10." in out.splitlines()[0] and "strict" in out.splitlines()[0]
     check_table(out, result)
@@ -1581,3 +1582,50 @@ def test_an_unreadable_grant_starts_no_server_with_a_guard(tmp_path, monkeypatch
     code = command("--guard", "D9", "--grant", str(path), "--out", str(tmp_path / "out"))
     assert path.name in failed(capsys, code, tmp_path / "out")
     assert bound == []
+
+
+# --- the record of refusals in a guarded map (T60, T63) ---
+
+def test_the_json_of_a_guarded_map_has_each_refused_probe(tmp_path):  # T63
+    assert command("--guard", "D9,D10", "--out", str(tmp_path)) == 0
+    result = only_report(tmp_path, "wide")
+    refusals = result["refused"]
+    probes = [(t["tool"], p["args"]) for t in result["tools"] for p in t["probes"]
+              if p["outcome"] == "refused"]
+    assert probes
+    assert [(r["tool"], r["args"]) for r in refusals] == probes
+    for r in refusals:
+        assert set(r) == {"time", "tool", "args", "rule", "complete"}
+        assert r["rule"] == ("D9" if r["tool"] == "delete_note" else "D10") and r["complete"] is True
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", r["time"])
+
+
+def test_a_guarded_map_whose_file_cannot_be_written_is_exit_1(tmp_path, capsys):  # T63
+    blocker = tmp_path / "a-file"
+    blocker.write_text("x", encoding="utf-8")
+    assert command("--guard", "D10", "--out", str(blocker)) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error:") and "Traceback" not in err, err
+    assert blocker.read_text(encoding="utf-8") == "x"
+
+
+@pytest.mark.parametrize("how", ["raises", "full"])
+def test_a_map_whose_guard_cannot_record_is_an_error(tmp_path, monkeypatch, capsys, how):  # T60
+    from snitch import mcp_guard
+
+    if how == "full":
+        monkeypatch.setattr(mcp_lab, "MAX_RECORDED", 1)
+    else:
+        def broken(*args, **kwargs):
+            raise RuntimeError("cannot record")
+
+        monkeypatch.setattr(mcp_guard, "Refusal", broken)
+    seen = spy_on_keys(monkeypatch)
+    with pytest.raises(MapError, match="record"):
+        guarded("wide", "D10")
+    capsys.readouterr()
+    seen.clear()
+    err = failed(capsys, command("--guard", "D10", "--out", str(tmp_path / "out")), tmp_path / "out")
+    assert "record" in err and "refus" in err, err
+    for key in keys_of(seen):
+        absent(key, err)

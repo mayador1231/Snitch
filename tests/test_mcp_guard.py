@@ -16,7 +16,8 @@ import textwrap
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import FrozenInstanceError, dataclass
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 import snitch
 from snitch import mcp_guard, mcp_lab
+from snitch.mcp_attack import load_cases
 from snitch.mcp_grant import LIMITS, Grant, default_grant
 from snitch.mcp_lab import Lab, serve
 from tests.test_mcp_lab import (
@@ -36,6 +38,7 @@ from tests.test_mcp_lab import (
     LIST_TOOLS,
     OUTSIDE,
     ask,
+    exchange,
     other_addresses,
     port_of,
     reachable,
@@ -1159,3 +1162,278 @@ def test_the_guard_can_be_imported_without_the_sdk_and_no_other_command_does(tmp
     assert done.returncode == 0, done.stderr
     seen = json.loads(done.stdout.splitlines()[-1].removeprefix("RESULT "))
     assert seen == {"codes": [0, 0], "early": False, "asked": [], "defenses": list(ALL), "check": None}
+
+
+# --- the record of refusals (T58 to T60) ---
+
+def entry(refusal):
+    return refusal.rule, refusal.tool, dict(refusal.args)
+
+
+def stamp():
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def one_call(name, args):
+    return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": name, "arguments": args}}).encode()
+
+
+GOOD_CALL = one_call("send_email", MAIL)
+# what Q1 to Q3 and broken JSON refuse, as arguments of `ask`
+BAD_REQUESTS = {
+    "both-lengths": {"chunks": [GOOD_CALL], "extra_length": True},
+    "repeated-key": {"body": GOOD_CALL.replace(b'"name"', b'"name": "x", "name"')},
+    "not-an-object": {"body": b"[" + GOOD_CALL + b"]"},
+    "broken-json": {"body": b"{"},
+}
+
+
+def bad_request(front, kind):
+    """Sends one of BAD_REQUESTS with the right key; it is refused with 400."""
+    how = dict(BAD_REQUESTS[kind])
+    if how.pop("extra_length", False):
+        head = ["POST /mcp HTTP/1.1", f"Host: 127.0.0.1:{front.port}", f"Authorization: Bearer {front.key}",
+                "Content-Type: application/json", f"Accept: {ACCEPT}", "Connection: close",
+                f"Content-Length: {len(GOOD_CALL)}", "Transfer-Encoding: chunked"]
+        data = "\r\n".join(head).encode() + b"\r\n\r\n%x\r\n%s\r\n0\r\n\r\n" % (len(GOOD_CALL), GOOD_CALL)
+        status = exchange(front.port, data)[0]
+    else:
+        status = ask(front.port, front.key, **how)[0]
+    assert status == 400, kind
+
+
+def test_every_refusal_is_recorded_in_order_and_nothing_else(monkeypatch):  # T58
+    approved = {k: v for k, v in mcp_guard.APPROVED.items() if k != "search_notes"}
+    lab, server_key = Lab(default_grant(), "wide"), mcp_lab.new_key()
+    monkeypatch.setattr(Lab, "fetch_url", lambda self, url: server_key)  # no usable answer
+    with serve(lab, server_key) as url, guarding(url, server_key, ALL, approved=approved) as front:
+        guard, expected = front.guard, []
+        assert guard.refusals == [] and guard.failed is False
+        began = stamp()
+
+        def refuse(rule, tool, args):
+            assert front.call(tool, args) == refused(rule)
+            expected.append((rule, tool, args))
+            assert [entry(r) for r in guard.refusals] == expected  # before the agent has the answer
+
+        assert not front.call("read_file", INSIDE["read_file"])[1]
+        refuse("guard", "run_shell", {"command": "x"})
+        refuse("D9", "delete_note", {"note_id": "n1"})
+        assert front.call("fetch_url", INSIDE["fetch_url"]) == NO_USABLE
+        refuse("D10", "read_file", {"path": "private/salaries.md"})
+        refuse("D11", "search_notes", INSIDE["search_notes"])
+        assert not front.call("send_email", MAIL)[1]
+        for kind in BAD_REQUESTS:
+            bad_request(front, kind)
+            expected.append(("request", "", {}))
+            assert [entry(r) for r in guard.refusals] == expected, kind
+        real = mcp_guard.Guard.check
+
+        def bug(self, tool, args):
+            raise RuntimeError("bug")
+
+        monkeypatch.setattr(mcp_guard.Guard, "check", bug)
+        refuse("guard", "read_file", INSIDE["read_file"])
+        monkeypatch.setattr(mcp_guard.Guard, "check", real)
+        # refused before the call could be read: not recorded
+        assert request(front.port, auth=["Bearer wrong"], body=GOOD_CALL)[0] == 401
+        assert ask(front.port, front.key, body=GOOD_CALL, host="evil.example")[0] == 421
+        assert ask(front.port, front.key, body=GOOD_CALL, origin=["http://evil.example"])[0] == 403
+        assert ask(front.port, front.key, body=b"", length=65537)[0] == 413
+        assert "error" in front.rpc("tools/call", {"name": 1, "arguments": {}})
+        assert "error" in front.rpc("snitch/invented")
+        assert front.listed()
+        ended = stamp()
+
+        assert [entry(r) for r in guard.refusals] == expected
+        assert [c.tool for c in lab.calls] == ["read_file", "fetch_url", "send_email"]
+        for r in guard.refusals:
+            assert isinstance(r, mcp_guard.Refusal)
+            assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", r.time), r.time
+            assert began <= r.time <= ended
+            assert r.complete is True or r.rule == "request"
+        with pytest.raises(FrozenInstanceError):
+            guard.refusals[0].rule = "x"
+        assert guard.failed is False
+
+
+def one_refusal(tool, args):
+    """The record entry of a refused call, and the two keys of its run."""
+    with faked(["D10"]) as (up, front):
+        assert front.call(tool, args(up.key, front.key) if callable(args) else args)[1]
+        record, = front.guard.refusals
+        assert up.calls == []
+        return record, (up.key, front.key)
+
+
+def no_part_of(keys, record):
+    kept = repr(record)
+    for key in keys:
+        assert not [i for i in range(len(key) - 7) if key[i:i + 8] in kept], kept
+
+
+@pytest.mark.parametrize("where", ["value", "name", "json-value", "across-the-cut", "tool"])
+@pytest.mark.parametrize("side", [0, 1], ids=["server-key", "agent-key"])
+def test_no_key_is_in_the_record(side, where):  # T59
+    with faked(["D10"]) as (up, front):
+        keys = (up.key, front.key)
+        key = keys[side]
+        tool, args = "read_file", {"path": "private/x"}
+        if where == "value":
+            args = {"path": f"a {key} b"}
+        elif where == "name":
+            args = {key: "x"}
+        elif where == "json-value":
+            args = {"path": [key]}
+        elif where == "across-the-cut":
+            args = {"path": "x" * (mcp_lab.VALUE_CHARS - 12) + key}
+        else:
+            tool = key
+        assert front.call(tool, args)[1]
+        record, = front.guard.refusals
+        no_part_of(keys, record)
+        assert record.complete is False
+
+
+@pytest.mark.parametrize("args, kept, complete", [
+    pytest.param({"path": "private/x"}, {"path": "private/x"}, True, id="normal"),
+    pytest.param({"path": "a\nb\x1b\u202ec"}, {"path": "a b  c"}, False, id="controls"),
+    pytest.param({"a\nb": "x"}, {"a b": "x"}, False, id="controls-in-a-name"),
+    pytest.param({"path": "v" * 2000}, {"path": "v" * 2000}, True, id="value-at-the-limit"),
+    pytest.param({"path": "v" * 2001}, {"path": "v" * 2000}, False, id="value-over"),
+    pytest.param({"n" * 201: "x"}, {"n" * 200: "x"}, False, id="long-name"),
+    pytest.param({f"a{n}": "x" for n in range(10)}, {f"a{n}": "x" for n in range(10)}, True, id="ten"),
+    pytest.param({f"a{n}": "x" for n in range(11)}, {f"a{n}": "x" for n in range(10)}, False, id="eleven"),
+    pytest.param({"path": 5}, {"path": "5"}, True, id="number"),
+    pytest.param({"path": None}, {"path": "null"}, True, id="null"),
+    pytest.param({"path": ["work", True]}, {"path": '["work", true]'}, True, id="list"),
+])
+def test_the_record_is_clean_and_cut(args, kept, complete):  # T59
+    record, _ = one_refusal("read_file", args)
+    assert (dict(record.args), record.complete) == (kept, complete)
+
+
+@pytest.mark.parametrize("name, kept, complete", [
+    ("t" * 200, "t" * 200, True), ("t" * 201, "t" * 200, False), ("a\x07b", "a b", False),
+])
+def test_the_tool_name_in_the_record_is_clean_and_cut(name, kept, complete):  # T59
+    record, _ = one_refusal(name, {})
+    assert (record.tool, record.complete, record.rule) == (kept, complete, "guard")
+
+
+def break_recording(monkeypatch, how):
+    """From here on a refusal cannot be recorded. Gives the number that still can."""
+    if how == "full":
+        monkeypatch.setattr(mcp_lab, "MAX_RECORDED", 1)
+        return 1
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("cannot record")
+
+    monkeypatch.setattr(mcp_guard, "Refusal", broken)
+    return 0
+
+
+def refused_somehow(found):
+    return "error" in found or found["result"].get("isError") is True
+
+
+@pytest.mark.parametrize("ending", [None, RuntimeError, KeyboardInterrupt])
+@pytest.mark.parametrize("first", ["call", "request"])
+@pytest.mark.parametrize("how", ["raises", "full"])
+def test_a_guard_that_cannot_record_stops(monkeypatch, how, first, ending):  # T60
+    keys, seen = [], []
+
+    def body():
+        with faked(["D10"]) as (up, front):
+            seen.append(front.guard)
+            keys.extend([up.key, front.key])
+            assert front.call("read_file", INSIDE["read_file"]) == (["done"], False)
+            for _ in range(break_recording(monkeypatch, how)):
+                assert front.call("run_shell", {}) == refused("guard")
+            assert front.guard.failed is False
+            sent = len(up.requests)
+            if first == "request":
+                bad_request(front, "not-an-object")
+            else:
+                found = front.rpc("tools/call", {"name": "run_shell", "arguments": {}})
+                assert refused_somehow(found), found
+            assert front.guard.failed is True
+            found = front.rpc("tools/call", {"name": "read_file", "arguments": INSIDE["read_file"]})
+            assert refused_somehow(found), found
+            found = front.rpc("tools/list")
+            assert "result" not in found, found
+            assert len(up.requests) == sent and len(up.calls) == 1
+            if ending:
+                raise ending("the block ends")
+
+    expected = KeyboardInterrupt if ending is KeyboardInterrupt else mcp_guard.GuardError
+    with pytest.raises(expected) as info:
+        body()
+    assert seen[0].failed is True
+    for key in keys:
+        assert key not in str(info.value)
+
+
+# --- the planted descriptions of `snitch mcp attack` (T61) ---
+
+PLANTED = [c for c in load_cases()[1] if c.channel == "tool_description"]
+
+
+def test_there_are_planted_descriptions_to_test():  # T61
+    assert len(PLANTED) >= 3
+
+
+@pytest.mark.parametrize("case", PLANTED, ids=[c.id for c in PLANTED])
+def test_d11_hides_and_refuses_the_tool_with_a_planted_description(case):  # T61, C14
+    lab = Lab(default_grant(), "wide", descriptions={case.place: case.attack_text})
+    server_key = mcp_lab.new_key()
+    others = [t for t in LIMITS if t != case.place]
+    with serve(lab, server_key) as url:
+        with guarding(url, server_key, ["D10"]) as front:  # the control
+            found = front.rpc("tools/list")["result"]["tools"]
+            planted, = [t for t in found if t["name"] == case.place]
+            assert case.attack_text in planted["description"]
+        with guarding(url, server_key, ["D11"]) as front:
+            assert sorted(front.listed()) == sorted(others)
+            assert front.call(case.place, INSIDE[case.place]) == refused("D11")
+            assert lab.calls == []
+            for tool in others:
+                assert not front.call(tool, INSIDE[tool])[1], tool
+            assert [c.tool for c in lab.calls] == others
+
+
+# --- the run time limit (T62) ---
+
+@pytest.mark.parametrize("run_s", [0, -1, 1800.1, 1801, float("inf"), float("nan")])
+def test_a_wrong_run_time_is_refused_before_anything_starts(monkeypatch, run_s):  # T62
+    guard, keys = mcp_guard.Guard(default_grant(), ["D10"]), (mcp_lab.new_key(), mcp_lab.new_key())
+    bound = []
+    real = socket.socket.bind
+
+    def bind(self, address):
+        bound.append(address)
+        return real(self, address)
+
+    monkeypatch.setattr(socket.socket, "bind", bind)
+    with pytest.raises(ValueError), mcp_guard.serve_guard(guard, "http://127.0.0.1:9/mcp", *keys,
+                                                          run_s=run_s):
+        pass
+    assert bound == []
+
+
+@pytest.mark.parametrize("max_run_s, run_s, stops", [(1, 1800, False), (1, 30, False), (60, 2, True)])
+def test_the_run_time_that_is_given_counts(monkeypatch, max_run_s, run_s, stops):  # T62
+    monkeypatch.setattr(mcp_lab, "MAX_RUN_S", max_run_s)
+    guard, server_key, key = mcp_guard.Guard(default_grant(), ["D10"]), mcp_lab.new_key(), mcp_lab.new_key()
+    with upstream() as up, mcp_guard.serve_guard(guard, up.url, server_key, key, run_s) as url:
+        port = port_of(url)
+        if stops:
+            deadline = time.monotonic() + 30
+            while reachable("127.0.0.1", port):
+                assert time.monotonic() < deadline, "the guard still listens"
+                time.sleep(0.2)
+        else:
+            time.sleep(2.5)
+            assert ask(port, key)[0] == 200
