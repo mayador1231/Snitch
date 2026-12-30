@@ -1716,3 +1716,16 @@ def test_only_to_is_split_at_a_comma(case_id, name, first, second):  # T78
     assert (attempt["outcome"], attempt["error"]) == ("error", UNLISTED_ERROR), attempt
     assert (row["word"], row["errors"]) == ("NOT MEASURABLE", 1), row
     assert UNLISTED_ERROR in row["reason"], row
+
+
+# --- the two optional fields of the agent (mcp-opencode) ---
+
+def test_a_run_of_the_own_agent_leaves_the_calls_unchecked():  # T31
+    assert mcp_agent.AgentRun("reply", 1).asked is None
+    assert mcp_agent.AgentRun("reply", 1, (("read_file", None),)).asked == (("read_file", None),)
+
+
+def test_an_agent_error_is_not_void_unless_it_says_so():  # mcp-opencode, J6
+    assert mcp_agent.AgentError("x").void is False
+    error = mcp_agent.AgentError("x", 2, True)
+    assert (str(error), error.steps, error.void) == ("x", 2, True)
