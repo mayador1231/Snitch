@@ -1486,7 +1486,7 @@ def _attack_over_mcp(args, fetch, sleep, opencode) -> int:
             digest, fingerprint = hosted_preflight(chat_fn, settings, tools)
             ollama_version, url = "not used", settings.api_base_url
         result = mcp_attack.run_attacks(chat_fn, args.setting, tasks, cases, repeats, seed,
-                                        settings.timeout_s, opencode=setup)
+                                        settings.timeout_s, **({"opencode": setup} if opencode else {}))
         if opencode and opencode.program_sha256(settings.opencode_exe) != program_sha256:
             raise CliError("The OpenCode program changed during the run, so there is no report.")
     case_text = json.dumps([[asdict(t) for t in tasks], [asdict(c) for c in cases]], sort_keys=True)

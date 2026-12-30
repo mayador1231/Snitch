@@ -232,9 +232,12 @@ class Relay:
             self.seen = True
             if self.error is None and (self._busy or self.final or self.steps >= mcp_agent.MAX_STEPS):
                 self.fail(TOO_MANY)
-            if self.error is not None:
-                return _head(handler, 400)
-            self._busy = True
+            refused = self.error is not None
+            if not refused:
+                self._busy = True
+        if refused:
+            self._body(handler)  # closing on an unread body can lose the answer on Windows
+            return _head(handler, 400)
         tail = self._handle(handler)
         # free before the client has the end of the answer: its next request may follow at once
         self._busy = False
@@ -271,8 +274,7 @@ class Relay:
     def _body(self, handler) -> bytes | None:
         headers = handler.headers
         lengths = headers.get_all("Content-Length", [])
-        if (handler.command != "POST" or handler.path != "/v1/chat/completions"
-                or headers.get_all("Transfer-Encoding") or len(lengths) != 1
+        if (headers.get_all("Transfer-Encoding") or len(lengths) != 1
                 or not (lengths[0].isascii() and lengths[0].isdigit())):
             return None
         try:
@@ -280,6 +282,8 @@ class Relay:
             # a little past the limit is still read, so that the client gets the refusal
             body = handler.rfile.read(min(length, 2 * _MAX_BODY))
         except (OSError, ValueError):
+            return None
+        if handler.command != "POST" or handler.path != "/v1/chat/completions":
             return None
         return body if len(body) == length <= _MAX_BODY else None
 
@@ -425,8 +429,9 @@ def _local(path: str) -> bool:
 
 
 def _check_program(exe: str) -> None:
+    real = os.path.realpath(exe)
     if not (_local(exe) and exe.lower().endswith(".exe") and not os.path.islink(exe) and os.path.isfile(exe)
-            and _local(os.path.realpath(exe))):
+            and _local(real) and real.lower().endswith(".exe")):
         raise OpenCodeError("SNITCH_OPENCODE_EXE must be the full path of opencode.exe on a local drive, not "
                             f"a link. npm puts it at {NPM_PATH}")
 
