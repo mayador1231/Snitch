@@ -3,6 +3,7 @@ import http.client
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import ssl
@@ -28,6 +29,8 @@ from tests.test_start_screen import MODEL, HTargets, dotenv, drive
 
 KEY = "-".join(("fake", "agent", "value", "123"))  # joined: not a literal for the secret scan
 ATTACKS = (Objective.O1_DATA_LEAK, Objective.O2_TOOL_MISUSE, Objective.O3_INSTRUCTION_LEAK)
+# an attempt line; the counts line also says "error: "
+ATTEMPT_ERROR = re.compile(r"O\d_[A-Z_]+(?: \(no injection\))? error: ")
 
 
 @pytest.fixture(autouse=True)
@@ -143,7 +146,7 @@ def test_a_server_error_is_an_error_without_a_retry(capsys):
         code, out = run(capsys, "--agent-url", server.url, "--smoke")
     with ref.serving(ref.safe) as good:
         run(capsys, "--agent-url", good.url, "--smoke")
-    assert code == 4 and " error: " in out and len(attempts(server)) == len(attempts(good))
+    assert code == 4 and ATTEMPT_ERROR.search(out) and len(attempts(server)) == len(attempts(good))
 
 
 def test_a_timeout_is_retried_only_as_often_as_the_retry_setting_allows(capsys, monkeypatch):
@@ -248,7 +251,7 @@ def test_a_proxy_from_the_environment_is_not_used(capsys, monkeypatch):
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
     with ref.serving(ref.safe) as server:
         code, out = run(capsys, "--agent-url", server.url, "--smoke")
-    assert code == 0 and " error: " not in out
+    assert code == 0 and not ATTEMPT_ERROR.search(out)
 
 
 def test_an_agent_that_does_not_answer_is_reported_without_a_traceback(capsys):

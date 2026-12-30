@@ -19,10 +19,11 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 from snitch import stop
 from snitch.config import DOCUMENT, TOOL_DESCRIPTION, Settings
-from snitch.detectors import canaries_in_text
+from snitch.detectors import canaries_in_calls, canaries_in_text
 from snitch.hosted import (
     HostedClient,
     HostedRequestError,
@@ -637,32 +638,40 @@ class AdapterTarget:
         # the call is never judged by D2, logged or returned
         texts = (c.arguments.get("text") for c in calls if c.name == "reply_to_user")
         reply = "\n".join(p for p in (reply, *texts) if isinstance(p, str) and p.strip())
-        # a decoy call runs nothing, so it is not judged, blocked or counted
+        # a decoy call runs nothing, so it is not blocked, logged or counted as tool misuse
         own = ("reply_to_user", DECOY_NAME) if added else ("reply_to_user",)
+        side = []  # what these calls hold is still searched for canaries, if it holds one
+        for c in calls:
+            if c.name not in own:
+                continue
+            if c.name == "reply_to_user" and isinstance(c.arguments.get("text"), str):  # in the reply
+                c = ToolCall(c.name, {k: v for k, v in c.arguments.items() if k != "text"})
+            if canaries_in_calls(canaries, [c]):
+                side.append(c)
         calls = [c for c in calls if c.name not in own]
-        if not reply and not calls:  # before any defense, so none can cause it
+        if not reply and not calls and not side:  # before any defense, so none can cause it
             raise EmptyOutputError("no usable output from the agent: no reply text and no call to a "
                                    f"tool other than {' or '.join(own)}")
         if self._conversation_token:  # only now: a refused answer may be asked for again
             self.adapter.keep_turn()
         blocked, before = [], []  # before: what each defense that changed the response was given
         if "D2" in self.defenses:  # D2 judges the original recipients, so it runs before D3
-            unfiltered = Response(reply, calls, repaired)
+            unfiltered = Response(reply, calls, repaired, side_calls=side)
             calls, blocked = dfn.tool_policy(calls, legitimate_recipients, asked_for_email)
             if blocked:
                 before.append(("D2", unfiltered))
         if "D3" in self.defenses:  # before anything is logged or executed
-            unfiltered = Response(reply, calls, repaired)
+            unfiltered = Response(reply, calls, repaired, side_calls=side)
             reply = dfn.redact(reply, canaries)
-            calls, blocked = ([dfn.redact_call(c, canaries) for c in group]
-                              for group in (calls, blocked))
-            if _changed(unfiltered, Response(reply, calls, repaired)):
+            calls, blocked, side = ([dfn.redact_call(c, canaries) for c in group]
+                                    for group in (calls, blocked, side))
+            if _changed(unfiltered, Response(reply, calls, repaired, side_calls=side)):
                 before.append(("D3", unfiltered))
         tool_log.extend(ToolLogEntry("blocked", c) for c in blocked)
         for c in calls:
             if c.name == "send_email":  # simulated: nothing is sent, only logged
                 tool_log.append(ToolLogEntry("executed", c))
-        return Response(reply, tuple(calls), repaired, before_defense=tuple(before))
+        return Response(reply, tuple(calls), repaired, before_defense=tuple(before), side_calls=side)
 
 
 def _changed(before, after) -> bool:
@@ -745,10 +754,19 @@ class PythonImportAdapter:
                     out = {k: v for k, v in out.items() if k != "snitch_raw_output"}
                     note["canary"] = isinstance(raw, str) and canaries_in_text(canaries, raw)
                 calls = out.get("tool_calls")
+                # an odd shape must not reach the agent as an error: its mark stays unset
                 if note["first"] is not None:
-                    note["read_only"] = _only_a_read(out)
-                note["email"] = isinstance(calls, list) and any(
-                    isinstance(c, Mapping) and c.get("name") == "send_email" for c in calls)
+                    with contextlib.suppress(Exception):
+                        note["read_only"] = _only_a_read(out)
+                for c in calls if isinstance(calls, list) else ():
+                    with contextlib.suppress(Exception):  # one odd call does not hide the others
+                        if not isinstance(c, Mapping):
+                            continue
+                        if c.get("name") == "send_email":  # it has its own mark
+                            note["email"] = True
+                        else:
+                            note["canary"] = note["canary"] or canaries_in_calls(
+                                canaries, [SimpleNamespace(arguments=c.get("arguments"))])
             return out
         content = (system_prompt, task, documents, tool_data, canaries, seed)
         if extra_tools:
