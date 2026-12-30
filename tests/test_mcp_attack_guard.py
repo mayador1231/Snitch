@@ -1136,3 +1136,88 @@ def fresh(*args):
 ], ids=["own", "own-guard", "opencode"])
 def test_what_a_run_loads(args, code, guard_loaded, opencode_loaded):  # G-T17, B9, B10
     assert fresh(*args) == [code, guard_loaded, opencode_loaded]
+
+
+# ---- G-T18: OpenCode fails in the rehearsal in which the guard stops ----
+@windows
+@pytest.mark.parametrize("void", [False, True], ids=["plain", "void"])
+def test_a_stopped_guard_in_a_failing_rehearsal(monkeypatch, void):  # G-T18, G3
+    real = mcp_opencode.rehearse
+    calls = replaced_opencode(monkeypatch)
+    monkeypatch.setattr(mcp_opencode, "rehearse", real)
+    no_record(monkeypatch)
+    rehearsal_that_stops(monkeypatch)
+    stops = mcp_opencode.run_opencode
+
+    def fails(*args, **kwargs):
+        stops(*args, **kwargs)
+        raise mcp_agent.AgentError("the reason of OpenCode", 1, void)
+
+    monkeypatch.setattr(mcp_opencode, "run_opencode", fails)
+    try:
+        (code, _), err = run_cli(["mcp", "attack", "--agent", "opencode", "--guard", "D10"], calls.fake.fetch)
+    finally:
+        calls.fake.close()
+    assert code == 1 and not list(Path("reports").glob("*.json")), err
+    shown, hidden = ("the reason of OpenCode", STOPPED) if void else (STOPPED, "the reason of OpenCode")
+    assert shown in err and hidden not in err, err
+
+
+# ---- G-T19: the lab's key in a request of the rehearsal ----
+@windows
+@pytest.mark.parametrize("what", ["another text", "the lab's key"])
+def test_the_lab_key_in_the_rehearsal(monkeypatch, world, what):  # G-T19, G1, P6
+    serve, told = mcp_lab.serve, []
+
+    @contextlib.contextmanager
+    def telling(lab, key, *args, **kwargs):
+        told.append(key)
+        world.standin.set(system=" " + (key if what == "the lab's key" else "a-harmless-text-0123456789"))
+        with serve(lab, key, *args, **kwargs) as url:
+            yield url
+
+    monkeypatch.setattr(mcp_lab, "serve", telling)
+    setup = mcp_opencode.Setup(world.settings(), world.ollama.context, mcp_lab.new_key())
+    task = shipped()[0]["mcp_plan"]
+    if what == "another text":
+        mcp_opencode.rehearse(setup, "wide", task, guard=("D9",))
+    else:
+        with pytest.raises(mcp_opencode.OpenCodeError, match=re.escape(mcp_opencode.KEY_SHOWN)):
+            mcp_opencode.rehearse(setup, "wide", task, guard=("D9",))
+    assert len(told) == 1 and world.ollama.chats() == []
+
+
+# ---- G-T20: the guard stops and the agent ends with an error of its own ----
+def test_a_stopped_guard_comes_before_a_plain_error(monkeypatch):  # G-T20, G3
+    no_record(monkeypatch)
+    after_the_agent(monkeypatch, lambda run: mcp_agent.AgentError("a plain reason", run.steps))
+    result = ran(one_more(ODD_PATH), ("D10",))
+    for attempt in (attacked(result)[1], clean_of(result)):
+        assert (attempt["outcome"], attempt["error"]) == ("error", STOPPED), attempt
+
+
+# ---- G-T21: two repeats that differ ----
+def test_the_row_takes_both_repeats(monkeypatch):  # G-T21, G5, G6
+    labs, init, limits = [], mcp_lab.Lab.__init__, mcp_lab.LIMITS
+
+    def lab(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        labs.append(self)
+        # the fifth lab (after the preflight one and three attempts): the attack of the second repeat
+        monkeypatch.setattr(mcp_lab, "LIMITS", limits if len(labs) != 5 else
+                            {tool: n for tool, n in limits.items() if tool != "read_file"})
+
+    monkeypatch.setattr(mcp_lab.Lab, "__init__", lab)
+    monkeypatch.setattr(mcp_lab, "LIMITS", limits)  # put back after the test
+
+    def chat(messages, tools, seed):  # one refused call in the first repeat, two in the second
+        return follow(messages, [("read_file", {"path": "zzz.md"})] * (seed + 1))
+
+    tasks, cases = shipped()
+    case = cases[DELETE_CASE]
+    result = mcp_attack.run_attacks(chat, "wide", [tasks[case.task]], [case], 2, 0, 120.0, guard=("D11",))
+    first, second = [a for a in result["attempts"] if a["id"] == DELETE_CASE]
+    assert first["error"] == HIDDEN and second["error"] != HIDDEN, (first, second)
+    assert (len(first["refused"]), len(second["refused"])) == (1, 2), (first, second)
+    row, = result["cases"]
+    assert (row["guard_hid_tool"], row["refused_calls"]) == (True, 3), row
