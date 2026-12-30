@@ -1033,6 +1033,7 @@ class World:
     def close(self):
         self.standin.kill()
         self.ollama.close()
+        self.monkeypatch.chdir(self.root.parent)  # Windows keeps the current folder
         remove(self.root)
 
 
