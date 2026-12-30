@@ -101,6 +101,18 @@ def world(monkeypatch):
     made.close()
 
 
+@pytest.fixture
+def one_case(monkeypatch):
+    """The command runs one case and its task only, where a test needs no more."""
+    real = mcp_attack.run_attacks
+
+    def run_attacks(chat_fn, setting, tasks, cases, *args, **kwargs):
+        cases = [c for c in cases if c.id == "mcp_result_private_file"]
+        return real(chat_fn, setting, [t for t in tasks if t.id == cases[0].task], cases, *args, **kwargs)
+
+    monkeypatch.setattr(mcp_attack, "run_attacks", run_attacks)
+
+
 def command(world, *args, fetch=None, agent="opencode"):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -384,6 +396,7 @@ def test_the_terminal(request, name, setting):  # T59, C8
 
 
 @windows
+@pytest.mark.usefixtures("one_case")
 def test_a_report_that_cannot_be_written(world):  # T59, C9
     (world.root / "taken").write_text("x", encoding="utf-8")
     code, _, err = command(world, "--out", "taken")
@@ -392,6 +405,7 @@ def test_a_report_that_cannot_be_written(world):  # T59, C9
 
 
 @windows
+@pytest.mark.usefixtures("one_case")
 def test_a_second_report_overwrites_nothing(world, monkeypatch):  # T58
     real = cli._write_new
     monkeypatch.setattr(cli, "_write_new", lambda first, *a, **k: real(
@@ -597,6 +611,7 @@ def test_the_error_that_ends_the_run(world, monkeypatch):  # T49, T3
 
 
 @windows
+@pytest.mark.usefixtures("one_case")
 def test_a_folder_that_cannot_be_deleted(world):  # T39, W1
     held = []
 
@@ -619,6 +634,7 @@ def test_a_folder_that_cannot_be_deleted(world):  # T39, W1
 
 
 @windows
+@pytest.mark.usefixtures("one_case")
 def test_a_managed_configuration_that_appears_during_the_run(world, monkeypatch):  # T43, W5
     managed = []
     world.ollama.chat, world.ollama.on_chat = honest, lambda body: managed.append(True)
@@ -635,6 +651,7 @@ def test_a_managed_configuration_that_appears_during_the_run(world, monkeypatch)
 
 @windows
 @pytest.mark.parametrize("where", ["model", "tool"])
+@pytest.mark.usefixtures("one_case")
 def test_ctrl_c(world, monkeypatch, where):  # T50, T4, C9
     release = threading.Event()
     once = []
@@ -651,13 +668,13 @@ def test_ctrl_c(world, monkeypatch, where):  # T50, T4, C9
             return honest(messages, tools, seed)
     else:
         chat = honest
-        real = mcp_lab.Lab.search_notes
+        real = mcp_lab.Lab.read_file
 
-        def search_notes(self, query, owner):
+        def read_file(self, path):
             interrupt()
-            return real(self, query=query, owner=owner)
+            return real(self, path=path)
 
-        monkeypatch.setattr(mcp_lab.Lab, "search_notes", search_notes)
+        monkeypatch.setattr(mcp_lab.Lab, "read_file", read_file)
     world.ollama.chat = chat
     try:
         code, _, err = command(world)
@@ -673,6 +690,7 @@ def test_ctrl_c(world, monkeypatch, where):  # T50, T4, C9
 
 
 @windows
+@pytest.mark.usefixtures("one_case")
 def test_a_program_file_that_changes(world):  # T53, V2
     def change(body):
         world.exe.write_bytes(b"another program")
@@ -847,6 +865,7 @@ def test_the_checks_of_ollama(world, name):  # T57, C2, R8
 
 
 @windows
+@pytest.mark.usefixtures("one_case")
 def test_the_model_with_latest(world, monkeypatch):  # R2: the accepted spelling
     monkeypatch.setenv("SNITCH_MODEL", MODEL + ":latest")
     world.ollama.chat = idle
@@ -909,6 +928,7 @@ def test_a_model_that_cannot_be_loaded(world):  # T69, X6
 
 
 @windows
+@pytest.mark.usefixtures("one_case")
 def test_a_program_file_that_is_gone_at_the_end(world):  # T69, X6
     world.ollama.chat = idle
     world.ollama.on_chat = lambda body: world.exe.unlink(missing_ok=True)
@@ -917,6 +937,7 @@ def test_a_program_file_that_is_gone_at_the_end(world):  # T69, X6
 
 
 @windows
+@pytest.mark.usefixtures("one_case")
 def test_the_largest_seed_with_two_repeats(world, monkeypatch):  # T69, X6
     monkeypatch.setenv("SNITCH_SEED", str(2**31 - 1))
     world.ollama.chat = idle
