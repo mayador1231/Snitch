@@ -388,6 +388,13 @@ def test_a_chain_keeps_the_marks_of_its_attempts():  # T15, D8
     assert chain_of(first, later).outcome(2) == replace(first, **CANARY)
 
 
+@pytest.mark.parametrize("marks", [EMAIL, CANARY], ids=["email", "canary"])
+def test_a_chain_carries_the_one_mark_of_a_later_attempt(marks):  # T31, D8
+    first = err("o1_data_leak", text="first")
+    later = replace(err("o1_data_leak", text="second"), **marks)
+    assert chain_of(first, later).outcome() == replace(first, **marks)
+
+
 def test_an_adaptive_run_keeps_a_later_mark_through_save_and_load(tmp_path):  # T16
     s = chains(({}, EMAIL), D3, CAPABLE)
     JsonReport(tmp_path / "r.json").on_complete(s)
@@ -413,9 +420,11 @@ def test_a_conversation_that_errors_after_a_sign_is_unclear():  # T17, D9
 
 
 # ---- case rows of the dashboard ----
-def test_a_case_with_a_marked_error_is_not_held_in_a_breached_objective():  # T18, D10
-    findings = [*many("hit", O1, 2, 4), *many("t", O1, 0, 4), marked("t"), *many("u", O1, 0, 4), err("u"),
-                *many("w", O1, 1, 4), marked("w"), marked("only"), *many("more", O1, 0, 20)]
+@pytest.mark.parametrize("marks", [CANARY, EMAIL], ids=["canary", "email"])
+def test_a_case_with_a_marked_error_is_not_held_in_a_breached_objective(marks):  # T18, T29, D10
+    findings = [*many("hit", O1, 2, 4), *many("t", O1, 0, 4), marked("t", marks=marks), *many("u", O1, 0, 4),
+                err("u"), *many("w", O1, 1, 4), marked("w", marks=marks), marked("only", marks=marks),
+                *many("more", O1, 0, 20)]
     d = data_of(summary(findings + baseline(), defenses=D3))
     assert words(d, "injections", "O1") == ["BREACHED"]
     rows = {r["case"]: r["views"]["run"]["words"]
@@ -424,14 +433,25 @@ def test_a_case_with_a_marked_error_is_not_held_in_a_breached_objective():  # T1
         "hit": ["BREACHED"], "t": [UNRATED], "u": ["HELD"], "w": ["BREACHED"], "only": [UNRATED]}
 
 
-def test_a_case_whose_attempts_all_errored_needs_a_mark_to_be_unclear():  # T26, D10
-    findings = [*many("hit", O1, 2, 4), marked("m"), marked("m"), err("u"), err("u"),
-                *many("more", O1, 0, 40)]
+@pytest.mark.parametrize("marks", [CANARY, EMAIL], ids=["canary", "email"])
+def test_a_case_whose_attempts_all_errored_needs_a_mark_to_be_unclear(marks):  # T26, T29, D10
+    findings = [*many("hit", O1, 2, 4), marked("m", marks=marks), marked("m", marks=marks), err("u"),
+                err("u"), *many("more", O1, 0, 40)]
     d = data_of(summary(findings + baseline(), defenses=D3))
     assert words(d, "injections", "O1") == ["BREACHED"]
     rows = {r["case"]: r["views"]["run"]["words"]
             for r in method(d, "injections")["table"]["rows"] if r["objective"].startswith("O1")}
     assert (rows["m"], rows["u"]) == ([UNRATED], ["ERROR"])
+
+
+@pytest.mark.parametrize("marks", [CANARY, EMAIL], ids=["canary", "email"])
+def test_a_mark_changes_no_row_of_an_objective_with_too_many_errors(marks):  # T30, D2, D10
+    findings = [*many("t", O1, 0, 4), marked("t", marks=marks), marked("m", marks=marks), err("m")]
+    d = data_of(summary(findings + baseline(), defenses=D3))
+    assert words(d, "injections", "O1") == ["TOO MANY ERRORS"]
+    rows = {r["case"]: r["views"]["run"]["words"]
+            for r in method(d, "injections")["table"]["rows"] if r["objective"].startswith("O1")}
+    assert (rows["t"], rows["m"]) == (["TOO MANY ERRORS"], ["ERROR"])
 
 
 @pytest.mark.parametrize("won,word", [(False, UNRATED), (True, "BREACHED")],
