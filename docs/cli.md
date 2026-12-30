@@ -344,11 +344,12 @@ snitch view reports/REGULAR-BEFORE.json reports/REGULAR-AFTER.json reports/ATTAC
 It needs the MCP SDK. In Snitch's folder run `python -m pip install -e ".[mcp]"`, or for a uv tool install `uv tool install --editable . --with mcp==2.4.1 --python 3.12`.
 
 ```shell
-snitch mcp map [--setting wide|strict] [--grant FILE] [--out FOLDER]
+snitch mcp map [--setting wide|strict] [--grant FILE] [--guard IDS] [--out FOLDER]
 ```
 
 - `--setting wide` (default): the server checks only the key. `strict`: it also enforces the grant.
 - `--grant FILE`: your grant file (default: the shipped one, below).
+- `--guard IDS`: put the guard between the probes and the server (below).
 - `--out FOLDER`: where the JSON file goes (default `reports`, never overwritten).
 
 ### Grant file
@@ -380,6 +381,34 @@ The table has one row per tool: what is granted, how many of the probes inside a
 Exit codes: 0 the map was made, with or without gaps; 1 a grant error, no connection to the server or the time limit (no JSON file); 2 usage error; 4 no tool could be measured; 130 Ctrl+C.
 
 The JSON file `snitch-mcp-map-SETTING-TIME.json` (readable by you only on macOS and Linux) holds the setting, the grant and each probe with its arguments, side, outcome and the first 200 characters of the server's answer, with the run's key removed. Its limits: the result is about these probes against this fake lab only, not proof that a tool has no other way round the grant. `snitch compare` and `snitch view` do not read it.
+
+### Guard
+
+The guard is a local proxy between the agent and the lab server that enforces the grant even when the server does not. The probes get a key of the guard only; the server's key stays with the guard. `--guard` takes a comma-separated selection:
+
+- `D9`: only the tools the grant names are listed and called.
+- `D10`: a call of a granted tool must stay within the grant's limits. Unclear spellings are refused, not resolved: a path with `..`, `.` or `\`, a URL with a user name or a port. `subject` and `query` may hold no line break. `delete_note` is always refused. A tool that is not granted is not judged: that is D9.
+- `D11`: a tool is listed and called only while its definition is the approved one, checked again before each call.
+
+With any of them, a tool or argument the guard does not know is refused, and so is an answer that is not plain text or that holds the server's key.
+
+Compare a map without the guard with one with it:
+
+```shell
+snitch mcp map
+snitch mcp map --guard D9,D10
+```
+
+With the default grant and `wide`, the first shows a gap for all five tools and the second for none, with every granted call still working. With a guard, the first line names it, the file is `snitch-mcp-map-SETTING-guard-D9-D10-TIME.json` and the JSON has the extra field `guard`. The guard runs only as part of this command, in front of the lab.
+
+It does not stop:
+
+- **Misuse inside the grant:** a deceived agent can still send any text to a granted address, put data in the path of a URL on a granted host, and read and pass on everything in a granted folder.
+- Hostile text in the results of a granted tool: it is passed on to the agent unchanged.
+- What the server does with an allowed call: a redirect, a link inside a folder, a name it decodes or normalizes itself, or a different action than its description says. D11 sees a changed definition, not changed behaviour.
+- An agent that reaches the server without the guard, for which it would need the server's key.
+- A server key that is returned encoded, reversed or in pieces is not recognised.
+- D10 refuses every `delete_note` call, also one that the grant allows, because the call does not hold the note's owner. The guard was tested against the lab server only.
 
 ## HTTP agent target
 

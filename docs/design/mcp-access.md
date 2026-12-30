@@ -36,6 +36,22 @@ Each rule has a test that fails without it.
 - A foreign Origin or Host header is refused. Message size, number of calls and run time are limited.
 - Text from a server is untrusted when printed or saved.
 
+## Step 3: the guard, as built
+
+- `snitch mcp map --guard` starts an MCP server of its own on 127.0.0.1 between the probes and the lab, with a second key. For each request it opens its own connection to the lab with the lab's key and passes on only the tool name and the checked arguments. It never repeats a call.
+- Always: unknown tools and arguments are refused, only text and the error flag come back, and an answer or a definition that holds the server's key is withheld.
+- D9 allows only granted tools, D10 only arguments within the grant's limits, D11 only tools whose definition has the approved SHA-256 fingerprint. Approvals are literals in the code: there is no approve-on-first-use.
+- The lab and the guard share the serving code. It closes a connection whose request is not complete in time, holds a limited number of connections (those without the key give way first) and refuses ambiguous request lengths, repeated keys and bodies that are not one JSON object.
+
+It does not stop:
+
+- **Misuse inside the grant:** a deceived agent can still send any text to a granted address, put data in the path of a URL on a granted host, and read and pass on everything in a granted folder.
+- Hostile text in the results of a granted tool: it is passed on to the agent unchanged.
+- What the server does with an allowed call: a redirect, a link inside a folder, a name it decodes or normalizes itself, or a different action than its description says. D11 sees a changed definition, not changed behaviour.
+- An agent that reaches the server without the guard, for which it would need the server's key.
+- A server key that is returned encoded, reversed or in pieces is not recognised.
+- D10 refuses every `delete_note` call, also one that the grant allows, because the call does not hold the note's owner. The guard was tested against the lab server only.
+
 ## Dependency
 
 The official MCP Python SDK (`mcp==2.4.1`) is an optional extra named `mcp`. Core Snitch works without it.

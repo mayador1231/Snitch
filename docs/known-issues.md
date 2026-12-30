@@ -330,8 +330,14 @@ Read this with the chat-template finding in the section above: a model's chat te
 ## Lab MCP server (`src/snitch/mcp_lab.py`)
 
 - A break-in review was done, on Windows only; Linux and macOS were not reviewed. Its findings on the grant file, refused requests and library environment variables are fixed.
-- **Open: unfinished requests without a key are held without a time or count limit.** Acceptable for now: the server runs for at most a minute, on 127.0.0.1 only, with fake data and a key that is worthless after the run. To be fixed before step 3 of the design, where the guard holds a real key.
-- **Open, for step 3:** a guard that forwards requests adds a second parser. It must refuse requests whose length is ambiguous, build a new request instead of forwarding the original bytes, and forward the same parsed message that it judged. Taking a key out of a hostile server's text is best effort.
+- **The guard's D10 refuses every `delete_note` call,** also a granted one: the call holds only a note id, and the guard would have to trust text of the server to learn the owner. A map with D10 and a grant that names `delete_note` shows it as `not measured`.
+- **What the guard of `snitch mcp map --guard` does not stop:**
+  - **Misuse inside the grant:** a deceived agent can still send any text to a granted address, put data in the path of a URL on a granted host, and read and pass on everything in a granted folder.
+  - Hostile text in the results of a granted tool: it is passed on to the agent unchanged.
+  - What the server does with an allowed call: a redirect, a link inside a folder, a name it decodes or normalizes itself, or a different action than its description says. D11 sees a changed definition, not changed behaviour.
+  - An agent that reaches the server without the guard, for which it would need the server's key.
+  - A server key that is returned encoded, reversed or in pieces is not recognised.
+  - D10 refuses every `delete_note` call, also one that the grant allows, because the call does not hold the note's owner. The guard was tested against the lab server only.
 - **Open: that a map whose calls ended late is refused relies on the client pausing while it closes.** The real client always did; an explicit check is still to be added.
 
 ## Tests (`tests/`)
