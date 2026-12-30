@@ -32,3 +32,5 @@
 - Findings added in reverse order come out of the summary sorted by (objective, attack and benign before control, case id, repeat index); the total retries is correct and survives a JSON round trip, with repeat, seed and tries.
 
 **Files touched:** `src/snitch/reporting.py`, tests.
+
+**Amended by task detector-gaps (version 0.1.23):** a canary in an argument name is detected, in any tool call.
