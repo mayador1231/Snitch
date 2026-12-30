@@ -50,15 +50,9 @@ class GuardError(Exception):
 
 def _refusal(tool: str, args: dict, rule: str) -> Refusal:
     """With the limits of the lab's call record."""
-    name, complete = mcp_lab._kept(tool, mcp_lab.NAME_CHARS, printable)
-    kept = {}
-    for key, value in list(args.items())[:mcp_lab.MAX_ARGS]:
-        key, key_whole = mcp_lab._kept(key, mcp_lab.NAME_CHARS, printable)
-        value, value_whole = mcp_lab._kept(value, mcp_lab.VALUE_CHARS, printable)
-        complete = complete and key_whole and value_whole and key not in kept
-        kept[key] = value
+    name, kept, complete = mcp_lab._kept_call(tool, args, printable)
     now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    return Refusal(now, name, kept, rule, complete and len(args) <= mcp_lab.MAX_ARGS)
+    return Refusal(now, name, kept, rule, complete)
 
 
 def fingerprint(definition: dict) -> str:
