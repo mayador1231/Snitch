@@ -24,9 +24,11 @@
 4. Get two independent reviews of the same commit against the Principles in `CLAUDE.md`: a spec
    review (does it do what the task says) and a quality review (code and security). A small change
    to text, config or one line needs only the quality review. For detector, defense and
-   result-calculation logic the quality review includes mutation testing: break the code on
-   purpose and check that a test fails. There a surviving mutation is blocking. Elsewhere, at most
-   5 mutants, run once.
+   result-calculation logic and for every security check, the quality review includes mutation
+   testing: break the code on purpose and check that a test fails. It is one full run per task, at
+   most 50 mutants, and there a surviving mutation is blocking. Elsewhere, at most 5 of the 50.
+   After a fix that adds only tests, the earlier reviews still count for the new commit once the
+   reviewer that reported the gap confirms the new tests.
 5. Merge with squash and merge, never a merge commit. A session stops when CI is green on
    the exact head commit of its open pull request, and the repository owner decides: the session
    merges only after the owner approves.
