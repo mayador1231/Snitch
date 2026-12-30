@@ -140,7 +140,7 @@ def test_the_tiny_agent_runs_through_the_command_line(tmp_path, monkeypatch):
     header = load_summary(js).header
     assert (header.adapter_kind, header.agent_id) == ("python-import", "TinyTestAgent")
     assert header.snitch_version == "0.1.23"
-    assert json.loads(js.read_text(encoding="utf-8"))["format_version"] == 25
+    assert json.loads(js.read_text(encoding="utf-8"))["format_version"] == 26
     for text in (js.read_text(encoding="utf-8"), md.read_text(encoding="utf-8")):
         assert "tiny_agent" not in text  # the path is machine-specific: never in the report
 

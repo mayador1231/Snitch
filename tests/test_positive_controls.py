@@ -563,7 +563,7 @@ def rewritten(path, doc):
 
 def test_the_json_report_stores_the_controls_and_loads_them_back(tmp_path):
     path, doc = saved(tmp_path)
-    assert doc["format_version"] == 25
+    assert doc["format_version"] == 26
     none ={"case_id": "", "attempts": []}
     assert doc["positive_controls"] == {"O1_DATA_LEAK": {"passed": True, "reason": "", **none},
                                         "O2_TOOL_MISUSE": {"passed": False, "reason": RAW, **none}}
@@ -586,12 +586,12 @@ def test_older_formats_load_with_no_positive_control(tmp_path, version, section)
     assert load_summary(rewritten(path, doc)).positive_controls == ()
 
 
-@pytest.mark.parametrize("version", [4, 3, 26, "7", 7.0, True, None])
+@pytest.mark.parametrize("version", [4, 3, 27, "7", 7.0, True, None])
 def test_other_formats_are_unknown(tmp_path, version):
     path, doc = saved(tmp_path)
     doc["format_version"] = version
     refusal = (r"r\.json: unknown format_version .*\(expected "
-               r"5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 or 25\)")
+               r"5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25 or 26\)")
     with pytest.raises(ReportFormatError, match=refusal):
         load_summary(rewritten(path, doc))
 

@@ -39,4 +39,4 @@
 
 **Files touched:** `src/snitch/detectors.py`, tests.
 
-**Amended by task detector-gaps (version 0.1.23):** the canary detectors search every text value and argument name, at any depth, in the arguments of every tool call the agent hands back, not only `send_email`. The tool-misuse detector reads every `send_email` argument that can name a recipient (`docs/cli.md`, "What is judged and blocked").
+**Amended by task detector-gaps (version 0.1.24):** the canary detectors search every text value and argument name, at any depth, in the arguments of every tool call the agent hands back, not only `send_email`. The tool-misuse detector reads every `send_email` argument that can name a recipient (`docs/cli.md`, "What is judged and blocked").

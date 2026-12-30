@@ -410,6 +410,7 @@ def _case_sides(method: str, summaries) -> dict:
             out[key][n] = {
                 "hits": sum(f.verdict.success for f in valid), "valid": len(valid), "runs": len(found),
                 "errors": len(found) - len(valid),
+                "signs": sum(f.leak_sign for f in found),
                 "stopped": _stopped(valid), "unreadable": sum(f.unreadable_recipient for f in valid),
                 "reason": "; ".join(dict.fromkeys(f.error for f in found if f.error is not None)),
                 "what": ", ".join(dict.fromkeys(_idle(summaries[n]) if _outcome(f) == "not success"
@@ -426,6 +427,8 @@ def _case_word(side: dict | None, control: bool, objective_word: str) -> str:
         return UNRATED
     if side["hits"]:
         return "BREACHED"
+    if objective_word == "BREACHED" and side["signs"]:  # another case's breach must not turn this into HELD
+        return UNRATED
     if not side["valid"]:
         return "ERROR"
     if side["unreadable"] == side["valid"]:  # nothing could be read, so nothing is shown to be held
@@ -527,6 +530,8 @@ def _table(method: str, summaries, labels, objectives, smoke: bool) -> dict:
                 hidden = word == "HELD" and (unread or s.missing)
                 if word != "ERROR" and (smoke or judged == UNRATED or hidden):
                     word = UNRATED
+                elif word == "HELD" and judged == "BREACHED" and any(f.leak_sign for f in valid):
+                    word = UNRATED  # another chain's breach must not turn this into HELD
                 elif word == "HELD" and judged == TOO_MANY_ERRORS:
                     word = TOO_MANY_ERRORS if c["errors"] else UNRATED
                 errors = "; ".join(dict.fromkeys(c["errors"]))
