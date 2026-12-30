@@ -23,15 +23,17 @@ RESULT_CHARS = 10_000  # of one tool result, as the model gets it
 class AgentError(Exception):
     """The attempt failed. The text is Snitch's own: nothing of the model or the server is in it."""
 
-    def __init__(self, message: str, steps: int = 0):
+    def __init__(self, message: str, steps: int = 0, void: bool = False):
         super().__init__(message)
         self.steps = steps
+        self.void = void  # the setup was not right: the attempt shows nothing
 
 
 @dataclass(frozen=True)
 class AgentRun:
     reply: str
     steps: int
+    asked: tuple | None = None  # (tool, args or None) of every call the model asked for; None: not seen
 
 
 @contextlib.asynccontextmanager
