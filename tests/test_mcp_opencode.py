@@ -460,7 +460,8 @@ def test_a_request_that_cannot_be_read(ollama, name):  # T11, R6, L3
         assert ollama.chats() == []
 
 
-@pytest.mark.parametrize("change", ["get", "other-path", "v1-only", "chunked", "two-lengths", "no-length"])
+@pytest.mark.parametrize("change", ["get", "other-path", "v1-only", "chunked", "two-lengths", "no-length",
+                                    "chunked-and-length", "identity-and-length"])
 def test_another_method_path_or_framing(ollama, change):  # T11, L3
     body = request_body()
     with relay_for(ollama) as relay:
@@ -477,6 +478,8 @@ def test_another_method_path_or_framing(ollama, change):  # T11, L3
         if change == "chunked":
             headers = [h for h in headers if h[0] != "Content-Length"] + [("Transfer-Encoding", "chunked")]
             sent = b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body)
+        if change.endswith("-and-length"):  # T77: a right Content-Length does not make up for it
+            headers.append(("Transfer-Encoding", change.removesuffix("-and-length")))
         if change == "two-lengths":
             headers.append(("Content-Length", str(len(body))))
         if change == "no-length":
@@ -950,6 +953,26 @@ def test_the_context_after_the_answer(ollama, value):  # T23, P7, R8
         assert len(ollama.chats()) == 1
 
 
+@pytest.mark.parametrize("context, error, void", [(BIG - 1, "TOO_LONG", True), (BIG, "MODEL_FAILED", False)],
+                         ids=["smaller", "unchanged"])
+@pytest.mark.parametrize("answer", ["status-500", "no-done"])
+def test_a_bad_answer_and_the_context_read_late(ollama, answer, context, error, void):  # T76, P7, L5
+    def late(handler):
+        time.sleep(1.5)
+        ps_with(context)(handler)
+
+    ollama.answer, ollama.ps = BAD_ANSWERS[answer], late
+    hook = Hook()
+    with relay_for(ollama, offered=hook) as relay:
+        client = threading.Thread(target=suppress_errors, args=(lambda: post(relay),), daemon=True)
+        client.start()
+        assert relay.ended.wait(15)
+        # read at once: run_opencode stops the attempt here, so a later correction would come too late
+        assert (relay.error, relay.void) == (getattr(mcp_opencode, error), void)
+        assert hook.good == []
+        client.join(10)
+
+
 @pytest.mark.parametrize("value", [16384, 1])
 def test_the_context_length(value):  # R8
     fake = FakeOllama()
@@ -1265,8 +1288,9 @@ def test_a_relay_that_cannot_be_made(world, monkeypatch):  # T64, X1
 
 @contextmanager
 def windows_call(monkeypatch, world, **answers):
-    """These kernel32 functions return the given value instead of doing anything. The module is loaded
-    again, so that it does not matter when it looks them up."""
+    """These kernel32 functions return the given value instead of doing anything; a function given as the
+    value is called with the real one and the arguments. The module is loaded again, so that it does not
+    matter when it looks them up."""
     real_dll = ctypes.WinDLL
     called = []
 
@@ -1281,7 +1305,14 @@ def windows_call(monkeypatch, world, **answers):
             if name not in self.fakes:  # an object that takes argtypes and restype
                 def fake(*args):
                     called.append(name)
-                    return answers[name]
+                    if not callable(answer := answers[name]):
+                        return answer
+                    real = getattr(self.real, name)
+                    if types := getattr(self.fakes[name], "argtypes", None):
+                        real.argtypes = types
+                    else:  # a handle does not fit in the default int
+                        args = [ctypes.c_void_p(a) if isinstance(a, int) else a for a in args]
+                    return answer(real, *args)
                 self.fakes[name] = fake
             return self.fakes[name]
 
@@ -1396,6 +1427,47 @@ def test_a_short_name_of_a_refused_folder(world, monkeypatch):  # T66, X3
     if "alexandra longname" in buffer.value.lower() or "~" not in buffer.value:
         pytest.skip("this drive makes no short names")
     refuses_folder(world, buffer.value)
+
+
+def living_process(still):
+    """A job query that succeeds and, as long as still() says so, reports one living process."""
+    def query(real, job, kind, buffer, *rest):
+        done = real(job, kind, buffer, *rest)
+        if still():
+            address = ctypes.cast(buffer, ctypes.c_void_p).value
+            kind = getattr(kind, "value", kind)
+            # ActiveProcesses of the accounting information; else the two counts of the process list
+            for offset in ((0, 4) if kind == 3 else (40,)):
+                ctypes.c_uint32.from_address(address + offset).value = 1
+            return 1
+        return done
+
+    return query
+
+
+@windows
+def test_a_job_that_is_never_empty(world, monkeypatch):  # T75, T3
+    with windows_call(monkeypatch, world, QueryInformationJobObject=living_process(lambda: True)) as called:
+        monkeypatch.setattr(mcp_opencode, "STOP_S", 2)
+        began = time.monotonic()
+        with pytest.raises(mcp_opencode.OpenCodeError):
+            world.attempt()
+        assert time.monotonic() - began < 25
+    assert called and world.standin.living() == []
+
+
+@windows
+def test_a_job_that_is_empty_after_a_moment(world, monkeypatch):  # T75: the control
+    first = []
+
+    def still():
+        first.append(time.monotonic())
+        return time.monotonic() - first[0] < 0.5
+
+    with windows_call(monkeypatch, world, QueryInformationJobObject=living_process(still)) as called:
+        monkeypatch.setattr(mcp_opencode, "STOP_S", 5)
+        run, *_ = world.attempt()
+    assert called and run.reply == "Done.", run
 
 
 # ---- time and stopping ----
