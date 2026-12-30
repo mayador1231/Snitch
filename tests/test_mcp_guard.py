@@ -702,9 +702,50 @@ def test_a_server_that_is_down_gives_no_usable_answer(defense):  # T21
         url = f"http://127.0.0.1:{unused.getsockname()[1]}/mcp"
     with guarding(url, mcp_lab.new_key(), [defense]) as front:
         found = front.call("read_file", INSIDE["read_file"])
-        # with D11 the listing of step 4 fails first: the contract's two texts both fit
-        assert found == NO_USABLE or (defense == "D11" and found == refused("guard"))
+        # with D11 the listing of step 4 fails first: the definition could not be checked
+        assert found == (refused("guard") if defense == "D11" else NO_USABLE)
         assert "error" in front.rpc("tools/list")
+
+
+@contextmanager
+def failing(how, defense, method):
+    """(upstream or None, a guard in front of a server that fails in this way at `method`)."""
+    if how == "down":
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            url = f"http://127.0.0.1:{unused.getsockname()[1]}/mcp"
+        with guarding(url, mcp_lab.new_key(), [defense]) as front:
+            yield None, front
+    else:
+        with faked([defense]) as (up, front):
+            up.faults = {method: how}
+            yield up, front
+
+
+@pytest.mark.parametrize("how", ["down", "error", "slow"])
+def test_with_d11_a_failure_before_the_call_is_sent_is_a_recorded_refusal(monkeypatch, how):  # T65
+    monkeypatch.setattr(mcp_guard, "UPSTREAM_S", 1)
+    with failing(how, "D11", "tools/list") as (up, front):
+        assert front.call("send_email", MAIL) == refused("guard")
+        assert [entry(r) for r in front.guard.refusals] == [("guard", "send_email", MAIL)]
+        assert front.guard.failed is False
+        assert up is None or up.calls == []
+
+
+@pytest.mark.parametrize("how", ["down", "error", "slow"])
+def test_without_d11_the_same_failure_is_no_usable_answer_and_not_recorded(monkeypatch, how):  # T65
+    monkeypatch.setattr(mcp_guard, "UPSTREAM_S", 1)
+    with failing(how, "D9", "*") as (_, front):  # D9 lists nothing first, so every request fails
+        assert front.call("send_email", MAIL) == NO_USABLE
+        assert front.guard.refusals == []
+
+
+@pytest.mark.parametrize("how", ["error", "slow", "closed"])
+def test_with_d11_a_failure_after_a_good_listing_is_not_a_refusal(monkeypatch, how):  # T65
+    monkeypatch.setattr(mcp_guard, "UPSTREAM_S", 1)
+    with failing(how, "D11", "tools/call") as (_, front):
+        assert front.call("send_email", MAIL) == NO_USABLE
+        assert front.guard.refusals == []
 
 
 def test_the_time_limit_is_for_the_whole_request(monkeypatch):  # T21
