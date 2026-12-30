@@ -79,7 +79,7 @@ def test_the_header_takes_the_channel_from_the_settings():
 def test_a_report_keeps_its_channel_and_an_older_format_reads_as_document(tmp_path):
     path = saved(tmp_path, summary([ok("a1")]))
     loaded = load_summary(path)
-    assert (loaded.format_version, loaded.header.channel) == (25, TOOL_DESCRIPTION)
+    assert (loaded.format_version, loaded.header.channel) == (26, TOOL_DESCRIPTION)
     old = load_summary(rewritten(path, lambda d: without_combined(d).update(format_version=23)))
     assert old.header.channel == DOCUMENT  # whatever the file holds
     older = older_format(json.loads(path.read_text(encoding="utf-8")), 22)

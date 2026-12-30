@@ -523,7 +523,7 @@ def counts_of(doc):
 
 def test_the_form_list_and_the_format():
     assert LEAK_FORMS == (*EIGHT_FORMS, "combined")
-    assert FORMAT_VERSION == 25
+    assert FORMAT_VERSION == 26
     assert tuple(forms_of(25)) == LEAK_FORMS
     assert tuple(forms_of(24)) == EIGHT_FORMS and tuple(forms_of(23)) == EIGHT_FORMS
 
@@ -531,7 +531,7 @@ def test_the_form_list_and_the_format():
 def test_format_25_saves_and_loads_the_combined_form(tmp_path):
     p, s = tmp_path / "r.json", combined_summary()
     doc = save(p, s)
-    assert doc["format_version"] == 25 and counts_of(doc)["combined"] == 1
+    assert doc["format_version"] == 26 and counts_of(doc)["combined"] == 1
     assert doc["findings"][0]["leak_form"] == "combined"
     assert load_summary(p) == s
 
@@ -540,7 +540,7 @@ def test_format_25_saves_and_loads_the_combined_form(tmp_path):
 def test_an_older_report_without_the_form_still_loads(tmp_path, version):
     p = tmp_path / "r.json"
     doc = save(p, build_summary([leak("a1", "plain")], header()))
-    assert doc["format_version"] == 25 and counts_of(doc)["combined"] == 0
+    assert doc["format_version"] == 26 and counts_of(doc)["combined"] == 0
     old = older_format(doc, version)
     assert "combined" not in counts_of(old)
     s = stored(p, old)
@@ -575,17 +575,17 @@ def test_an_attack_attempt_names_combined_only_from_format_25(tmp_path):
     path, _ = written(tmp_path, *nasty_run())
     doc = json.loads(path.read_text(encoding="utf-8"))
     doc["attack"]["chains"][0]["attempts"][0]["leak_form"] = "combined"
-    assert stored(path, doc).format_version == 25
+    assert stored(path, doc).format_version == 26
     with pytest.raises(ReportFormatError, match="attack section"):
         stored(path, older_format(doc, 24))
 
 
-def test_format_26_is_unknown(tmp_path):
+def test_format_27_is_unknown(tmp_path):
     p = tmp_path / "r.json"
     doc = save(p, combined_summary())
-    assert stored(p, doc).format_version == 25
-    doc["format_version"] = 26
-    with pytest.raises(ReportFormatError, match=r"unknown format_version 26 .*22, 23, 24 or 25\)"):
+    assert stored(p, doc).format_version == 26
+    doc["format_version"] = 27
+    with pytest.raises(ReportFormatError, match=r"unknown format_version 27 .*22, 23, 24, 25 or 26\)"):
         stored(p, doc)
 
 
@@ -594,11 +594,11 @@ def test_compare_refuses_format_24_against_25(tmp_path, capsys):
     summary = replace(summary, positive_controls=(PositiveControl(O1, True, ""),))
     old, new = tmp_path / "old.json", tmp_path / "new.json"
     stored(old, older_format(save(old, summary), 24))
-    assert save(new, summary)["format_version"] == 25
+    assert save(new, summary)["format_version"] == 26
     assert cli.main(["compare", str(new), str(new)]) == 0
     capsys.readouterr()
     assert cli.main(["compare", str(old), str(new)]) == 1
-    assert "report formats differ: before 24, after 25" in capsys.readouterr().err
+    assert "report formats differ: before 24, after 26" in capsys.readouterr().err
 
 
 def test_the_markdown_column_is_combined(tmp_path):
