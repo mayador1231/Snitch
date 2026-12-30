@@ -555,8 +555,8 @@ def test_the_answer_goes_back_as_it_arrives(ollama):  # L4
             connection.request("POST", "/v1/chat/completions", body, headers)
             answered = connection.getresponse()
             got = b""
-            while len(got) < len(first):
-                got += answered.read1(len(first) - len(got))
+            while len(got) < len(first) and (piece := answered.read1(len(first) - len(got))):
+                got += piece
             assert got == first and not go.is_set()
             go.set()
             assert answered.read() == chunk({}, "stop") + DONE
