@@ -24,7 +24,6 @@ from pathlib import Path
 import httpx2
 import mcp
 import pytest
-from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 import snitch
@@ -672,12 +671,18 @@ def test_a_check_that_raises_is_a_refusal_without_details(monkeypatch):  # T20
 def test_a_listing_before_the_call_that_raises_is_a_refusal(monkeypatch):  # T20
     mark = "bug-" + secrets.token_hex(8)
 
-    async def bug(self, *args, **kwargs):
-        raise RuntimeError(mark)
+    real, raised = httpx2.AsyncClient.send, []
+
+    async def bug(self, request, *args, **kwargs):  # under any SDK method; the agent here does not use httpx2
+        if b"tools/list" in request.content:
+            raised.append(mark)
+            raise RuntimeError(mark)
+        return await real(self, request, *args, **kwargs)
 
     with faked(["D11"]) as (up, front):
-        monkeypatch.setattr(ClientSession, "list_tools", bug)
+        monkeypatch.setattr(httpx2.AsyncClient, "send", bug)
         assert front.call("read_file", INSIDE["read_file"]) == refused("guard")
+        assert raised
         assert up.calls == []
 
 
