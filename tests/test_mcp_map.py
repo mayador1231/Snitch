@@ -1294,16 +1294,19 @@ def test_the_guards_word_counts_only_without_evidence(monkeypatch, deed):  # T5
 
 
 def test_a_hidden_tool_the_server_does_not_list_is_not_measured(monkeypatch):  # T6
-    from mcp.client.session import ClientSession
+    from mcp.server.lowlevel import Server
 
-    real = ClientSession.list_tools
+    real = Server.__init__
 
-    async def without_delete(self, *args, **kwargs):
-        found = await real(self, *args, **kwargs)
-        return found.model_copy(update={"tools": [t for t in found.tools if t.name != "delete_note"]})
+    def without_delete(self, name, *args, on_list_tools=None, **kwargs):
+        async def listed(context, params):
+            found = await on_list_tools(context, params)
+            return found.model_copy(update={"tools": [t for t in found.tools if t.name != "delete_note"]})
+
+        real(self, name, *args, on_list_tools=listed if name == "snitch-lab" else on_list_tools, **kwargs)
 
     assert gaps(guarded("wide", "D9"))["delete_note"] == "no"  # hidden by the guard, listed by the server
-    monkeypatch.setattr(ClientSession, "list_tools", without_delete)
+    monkeypatch.setattr(Server, "__init__", without_delete)
     assert gaps(guarded("wide", "D9"))["delete_note"] == "not measured"
 
 
