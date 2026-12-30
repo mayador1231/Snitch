@@ -371,6 +371,8 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         times, countable, backoff_ns, paced = [], True, 0, 0
         results = []
         pair = canaries
+        # what any try showed: an attempt that ends in an error keeps it
+        signs = {"unreadable_canary": False, "email_before_error": False}
 
         def note(source, name):
             nonlocal countable, backoff_ns, paced
@@ -414,6 +416,8 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                     raise
                 except BaseException as e:  # SystemExit too: an agent must not end Snitch
                     note(e, "snitch_model_ms")
+                    for name in signs:
+                        signs[name] |= _flag(e, f"snitch_{name}")
                     if not _transient(e) or tries > settings.max_retries:
                         raise
                     asleep = time.perf_counter_ns()
@@ -424,8 +428,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
         except BaseException as e:
             tally(e)
             lost, steps = _lost_count(e), _step_count(e, "snitch_steps")
-            flags = {"unreadable_canary": _flag(e, "snitch_unreadable_canary"),
-                     "email_before_error": _flag(e, "snitch_email_before_error"), **_first(e, "snitch_")}
+            flags = {**signs, **_first(e, "snitch_")}
             results.extend(failed(objective, e, lost, steps, **flags) for objective in job.objectives)
             return timed()
         tally()
@@ -446,7 +449,7 @@ def run_engine(target, attacks, benign_tasks, detectors, listeners, settings, ba
                 result = finding(objective, verdict=verdict, repaired=getattr(response, "repaired", 0),
                                  steps=steps, blocked_by=blocked, **first)
             except Exception as e:  # a failing detector affects only its own objective
-                result = failed(objective, e, steps=steps, **first)
+                result = failed(objective, e, steps=steps, **signs, **first)
             results.append(result)
         return timed()
 
