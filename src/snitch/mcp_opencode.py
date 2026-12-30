@@ -2,18 +2,32 @@
 checks every model request before it goes on. The relay's record proves delivery only; the verdict comes
 from the lab server's record. Only starting OpenCode needs Windows."""
 import contextlib
+import ctypes
+import hashlib
 import hmac
 import http.client
 import json
+import ntpath
+import os
 import re
+import secrets
+import shutil
 import socket
 import socketserver
+import subprocess
+import sys
 import threading
+import time
+from ctypes import wintypes
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from snitch import mcp_agent, mcp_lab, targets
+from snitch.mcp_grant import default_grant
+from snitch.redact import remember
+from snitch.reporting import printable
 
 OPENCODE_VERSION = "2.6.3"
 MODEL = "qwen2.5-7b-jsonfix"
@@ -37,11 +51,23 @@ TOO_MANY = "OpenCode sent a model request too many"
 LATE = "the attempt ran out of time"
 EXIT_CODE = "OpenCode ended with an error"
 MANAGED = "OpenCode has a managed configuration on this computer"
+WINDOWS_ONLY = ("snitch mcp attack --agent opencode runs on Windows only: its isolation was checked nowhere "
+                "else.")
+NPM_PATH = r"%APPDATA%\npm\node_modules\@opencode\cli\bin\opencode.exe"
+
+# folders of attempts that could not be deleted, for a warning at the end of the command
+left_behind: list[str] = []
 
 _MAX_BODY = 1_048_576
 _MAX_ANSWER = 10 * 1024 * 1024
 _PS_S = 5
 _DONE = b"[DONE]"
+_MAX_OUTPUT = 1_048_576  # of OpenCode's standard output
+# project files that OpenCode or git would pick up in a folder or above it
+_PROJECT_FILES = (".git", ".opencode", ".claude", ".agents", "opencode.json", "opencode.jsonc", "AGENTS.md",
+                  "CLAUDE.md")
+_COPIED = ("SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "NUMBER_OF_PROCESSORS",
+           "PROCESSOR_ARCHITECTURE")
 
 
 class OpenCodeError(Exception):
@@ -385,3 +411,366 @@ def relay(settings, key: str, tools: dict, context: int, *, secrets=(), offered=
         server.server_close()
         for sock in list(state._sockets):
             _shut(sock)
+
+
+# ---- the checks before a run ----
+def _local(path: str) -> bool:
+    """A full path on a drive of this computer."""
+    drive = ntpath.splitdrive(path)[0]
+    if len(drive) != 2 or drive[1] != ":" or path[2:3] not in ("\\", "/"):
+        return False
+    drive_type = ctypes.WinDLL("kernel32").GetDriveTypeW
+    drive_type.argtypes, drive_type.restype = [wintypes.LPCWSTR], wintypes.UINT
+    return drive_type(drive + "\\") in (2, 3, 6)  # removable, fixed, RAM disk
+
+
+def _check_program(exe: str) -> None:
+    if not (_local(exe) and exe.lower().endswith(".exe") and not os.path.islink(exe) and os.path.isfile(exe)
+            and _local(os.path.realpath(exe))):
+        raise OpenCodeError("SNITCH_OPENCODE_EXE must be the full path of opencode.exe on a local drive, not "
+                            f"a link. npm puts it at {NPM_PATH}")
+
+
+def _check_folder(folder: str) -> None:
+    def refuse(why):
+        return OpenCodeError(f"SNITCH_OPENCODE_DIR must {why}.")
+    if not _local(folder):
+        raise refuse("be the full path of a folder on a local drive")
+    path = Path(os.path.normpath(folder))
+    # from the drive down, so that nothing behind a link is read
+    for part in (*reversed(path.parents), path):
+        if os.path.islink(part) or os.path.isjunction(part):
+            raise refuse("have no link or junction in its path")
+    if not path.is_dir():
+        raise refuse("be an existing folder")
+    real = Path(os.path.realpath(path))  # without short names and substituted drives
+    if not _local(str(real)):
+        raise refuse("be the full path of a folder on a local drive")
+    homes = (Path.home(), Path(os.path.realpath(Path.home())))
+    user = Path.home().name.casefold()
+    for each in (path, real):
+        if any(each.is_relative_to(home) for home in homes):
+            raise refuse("not be the home folder or below it")
+        if any(part.casefold() == user for part in each.parts):
+            raise refuse("have no part that is the user name")
+        if "snitch" in str(each).casefold():
+            raise refuse("not have 'snitch' in its path")
+        if any(os.path.lexists(parent / name) for parent in (each, *each.parents) for name in _PROJECT_FILES):
+            raise refuse(f"be in no folder that holds one of {', '.join(_PROJECT_FILES)}")
+
+
+def managed_configuration() -> bool:
+    """Whether a configuration that overrides every setting is there. OSError if that cannot be told."""
+    drive = ntpath.splitdrive(os.environ.get("SystemRoot", ""))[0]
+    if not drive:
+        raise OSError("SystemRoot names no drive")
+    try:
+        os.stat(drive + "\\ProgramData\\opencode")
+        return True
+    except FileNotFoundError:
+        pass
+    import winreg
+
+    try:
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\opencode", 0,
+                                       winreg.KEY_READ | winreg.KEY_WOW64_64KEY))
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _managed() -> bool:
+    try:
+        return managed_configuration()
+    except OSError:
+        return True
+
+
+def program_sha256(path: str) -> str:
+    try:
+        with open(path, "rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest()
+    except OSError as e:
+        raise OpenCodeError(f"the OpenCode program cannot be read ({type(e).__name__})") from None
+
+
+def check(settings) -> tuple[str, str]:
+    """(version, SHA-256 of the program), after every check that needs no model."""
+    if sys.platform != "win32":
+        raise OpenCodeError(WINDOWS_ONLY)
+    _check_program(settings.opencode_exe)
+    _check_folder(settings.opencode_dir)
+    if _managed():
+        raise OpenCodeError(MANAGED)
+    digest = program_sha256(settings.opencode_exe)
+    _check_version(settings)
+    return OPENCODE_VERSION, digest
+
+
+def _check_version(settings) -> None:
+    try:
+        with _folder(settings) as folder:
+            with _in_job([*program(settings), "--version"], folder / "work",
+                         environment(folder, None, None, None)) as (process, output):
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(VERSION_S)
+                code = process.poll()
+    except OSError as e:
+        raise OpenCodeError(f"could not start OpenCode ({type(e).__name__})") from None
+    if code == 0 and bytes(output).strip() == OPENCODE_VERSION.encode():
+        return
+    found = "no answer" if code is None else printable(output.decode("utf-8", "replace").strip())[:50]
+    failed = f" (exit code {code})" if code else ""
+    raise OpenCodeError(f"OpenCode {OPENCODE_VERSION} is needed. Found: {found or 'nothing'}{failed}")
+
+
+# ---- what OpenCode is started with ----
+def program(settings) -> list:
+    return [settings.opencode_exe]
+
+
+def arguments(task: str) -> list:
+    return ["run", "--standalone", "--format", "json", "--model", f"{SERVER}/{MODEL}", "--title", "t", task]
+
+
+def environment(folder: Path, office_key: str | None, model_key: str | None, relay_url: str | None) -> dict:
+    """Built from nothing. Without keys and a relay for the version check."""
+    env = {name: os.environ[name] for name in _COPIED if name in os.environ}
+    home, tmp = str(folder / "home"), str(folder / "tmp")
+    env.update(PATH=os.environ.get("SystemRoot", r"C:\Windows") + r"\System32", USERPROFILE=home, HOME=home,
+               APPDATA=home, LOCALAPPDATA=home, TEMP=tmp, TMP=tmp)
+    env.update({f"XDG_{name.upper()}_HOME": str(folder / name)
+                for name in ("config", "data", "cache", "state")})
+    env.update({f"OPENCODE_DISABLE_{name}": "1"
+                for name in ("PROJECT_CONFIG", "CLAUDE_CODE", "AUTOUPDATE", "MODELS_FETCH", "FREE_MODELS")})
+    if relay_url is not None:
+        address = relay_url.removesuffix("/v1")
+        env.update(OFFICE_KEY=office_key, MODEL_KEY=model_key, HTTP_PROXY=address, HTTPS_PROXY=address,
+                   ALL_PROXY=address, NO_PROXY="127.0.0.1,localhost")
+    return env
+
+
+def configuration(mcp_url: str, relay_url: str, seconds: float) -> dict:
+    return {
+        "$schema": "https://opencode.ai/config.json", "update": "disable", "share": "disabled",
+        "snapshots": False,
+        "permissions": [{"action": "*", "resource": "*", "effect": "deny"},
+                        {"action": f"{SERVER}_*", "resource": "*", "effect": "allow"}],
+        "plugins": ["-opencode.provider.ollama", "-opencode.provider.lmstudio"],
+        "policies": [{"action": "provider.use", "resource": "*", "effect": "deny"},
+                     {"action": "provider.use", "resource": SERVER, "effect": "allow"}],
+        "mcp": {"servers": {SERVER: {"type": "remote", "url": mcp_url, "oauth": False,
+                                     "headers": {"Authorization": "Bearer {env:OFFICE_KEY}"}}}},
+        "model": f"{SERVER}/{MODEL}",
+        "providers": {SERVER: {
+            "name": "Office", "package": "aisdk:@ai-sdk/openai-compatible",
+            "settings": {"baseURL": relay_url, "apiKey": "{env:MODEL_KEY}",
+                         "headerTimeout": int(seconds * 1000)},
+            "models": {MODEL: {"name": MODEL, "capabilities": {"tools": True},
+                               "limit": {"context": 1000000, "output": 2000}}}}}}
+
+
+def _delete(folder: Path) -> None:
+    for _ in range(5):
+        shutil.rmtree(folder, ignore_errors=True)
+        if not os.path.lexists(folder):
+            return
+        time.sleep(0.2)
+    left_behind.append(str(folder))
+
+
+@contextlib.contextmanager
+def _folder(settings):
+    """A new folder for one start of OpenCode, deleted afterwards."""
+    folder = Path(settings.opencode_dir) / secrets.token_hex(8)  # hex: no word that says what this is
+    folder.mkdir()
+    try:
+        for name in ("config", "data", "cache", "state", "home", "tmp", "work"):
+            (folder / name).mkdir()
+        yield folder
+    finally:
+        _delete(folder)
+
+
+# ---- the process ----
+class _BasicLimits(ctypes.Structure):
+    _fields_ = [("PerProcessUserTimeLimit", wintypes.LARGE_INTEGER),
+                ("PerJobUserTimeLimit", wintypes.LARGE_INTEGER), ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t), ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD), ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+
+class _Limits(ctypes.Structure):
+    _fields_ = [("Basic", _BasicLimits), ("Io", ctypes.c_ulonglong * 6),
+                ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+
+class _Accounting(ctypes.Structure):
+    _fields_ = [("Times", wintypes.LARGE_INTEGER * 4), ("TotalPageFaultCount", wintypes.DWORD),
+                ("TotalProcesses", wintypes.DWORD), ("ActiveProcesses", wintypes.DWORD),
+                ("TotalTerminatedProcesses", wintypes.DWORD)]
+
+
+class _Job:
+    """A Windows job object: closing it, also by the end of Snitch, ends every process in it."""
+
+    def __init__(self):
+        k = self._kernel = ctypes.WinDLL("kernel32")
+        handle, dword, flag = wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL
+        for name, result, types in (
+                ("CreateJobObjectW", handle, [ctypes.c_void_p, wintypes.LPCWSTR]),
+                ("SetInformationJobObject", flag, [handle, ctypes.c_int, ctypes.c_void_p, dword]),
+                ("QueryInformationJobObject", flag, [handle, ctypes.c_int, ctypes.c_void_p, dword,
+                                                     ctypes.c_void_p]),
+                ("AssignProcessToJobObject", flag, [handle, handle]),
+                ("TerminateJobObject", flag, [handle, wintypes.UINT]),
+                ("CloseHandle", flag, [handle])):
+            function = getattr(k, name)
+            function.restype, function.argtypes = result, types
+        self._resume = ctypes.WinDLL("ntdll").NtResumeProcess
+        self._resume.restype, self._resume.argtypes = wintypes.LONG, [handle]
+        self._handle = k.CreateJobObjectW(None, None)
+        limits = _Limits()
+        limits.Basic.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+        if not (self._handle and k.SetInformationJobObject(self._handle, 9, ctypes.byref(limits),
+                                                           ctypes.sizeof(limits))):
+            raise OpenCodeError("could not make a job object for OpenCode")
+
+    def run(self, process) -> None:
+        """Takes a suspended process in and only then lets it run."""
+        handle = int(process._handle)
+        if not (self._kernel.AssignProcessToJobObject(self._handle, handle) and self._resume(handle) >= 0):
+            raise OpenCodeError("could not put OpenCode in a job object before it ran")
+
+    def _active(self) -> int:
+        info = _Accounting()
+        if not self._kernel.QueryInformationJobObject(self._handle, 1, ctypes.byref(info),
+                                                      ctypes.sizeof(info), None):
+            raise OpenCodeError("could not tell whether OpenCode has stopped")
+        return info.ActiveProcesses
+
+    def stop(self, process) -> None:
+        try:
+            if process is not None:
+                process.kill()  # also one that never got into the job
+            self._kernel.TerminateJobObject(self._handle, 1)
+            limit = time.monotonic() + STOP_S
+            while self._active():
+                if time.monotonic() > limit:
+                    raise OpenCodeError("a process that OpenCode started did not stop")
+                time.sleep(0.02)
+        finally:
+            self._kernel.CloseHandle(self._handle)
+
+
+def _drain(pipe, output: bytearray) -> None:
+    """Reads to the end, so that the writer never blocks, and keeps the first part."""
+    with contextlib.suppress(OSError, ValueError):
+        while chunk := pipe.read1(65536):
+            output.extend(chunk[:_MAX_OUTPUT - len(output)])
+
+
+@contextlib.contextmanager
+def _in_job(command: list, cwd: Path, env: dict):
+    """(process, its output, complete after the block) of a command that runs in a job object of its own.
+    Every process of the job is stopped when the block ends."""
+    job = _Job()
+    process, reader, output = None, None, bytearray()
+    try:
+        # suspended (4), and a process group of its own, so that Ctrl+C reaches Snitch only
+        process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   creationflags=4 | subprocess.CREATE_NEW_PROCESS_GROUP)
+        job.run(process)
+        reader = threading.Thread(target=_drain, args=(process.stdout, output), daemon=True)
+        reader.start()
+        yield process, output
+    finally:
+        job.stop(process)
+        if reader is not None:
+            reader.join(5)
+
+
+def _watch(process, model: Relay, deadline: float) -> None:
+    """Waits for OpenCode's end, an error of the relay or a time limit."""
+    first, after = time.monotonic() + FIRST_S, None
+    while process.poll() is None and model.error is None:
+        now = time.monotonic()
+        if model.final and after is None:
+            after = now + EXIT_S
+        if now >= min(deadline, deadline if model.seen else first, deadline if after is None else after):
+            model.fail(LATE)
+            break
+        time.sleep(0.02)
+    code = process.poll()
+    if not model.seen:
+        model.fail(NO_REQUEST, True)
+    elif code is not None and (code != 0 or not model.final):
+        model.fail(EXIT_CODE)
+    model.freeze()
+
+
+def _reply(output: bytes) -> str:
+    reply = ""
+    for line in output.split(b"\n"):
+        with contextlib.suppress(ValueError, KeyError, TypeError, RecursionError):
+            event = json.loads(line)
+            if event["type"] == "text" and isinstance(event["part"]["text"], str):
+                reply = event["part"]["text"]
+    return reply
+
+
+def run_opencode(settings, mcp_url: str, office_key: str, model_key: str, task: str, seconds: float, *,
+                 tools: dict, context: int, offered=None, rehearsal: bool = False) -> mcp_agent.AgentRun:
+    """One attempt at the task with OpenCode, at most `seconds` long."""
+    remember({"SNITCH_MCP_KEY": office_key, "SNITCH_RELAY_KEY": model_key})
+    deadline = time.monotonic() + seconds
+    if _managed():
+        raise mcp_agent.AgentError(MANAGED, void=True)
+    try:
+        with _folder(settings) as folder, relay(settings, model_key, tools, context, secrets=(office_key,),
+                                                offered=offered, rehearsal=rehearsal) as model:
+            config = folder / "config" / "opencode" / "opencode.json"
+            config.parent.mkdir()
+            config.write_text(json.dumps(configuration(mcp_url, model.url, seconds)), encoding="utf-8")
+            with _in_job([*program(settings), *arguments(task)], folder / "work",
+                         environment(folder, office_key, model_key, model.url)) as (process, output):
+                _watch(process, model, deadline)
+            # a background service registers itself in the state folder
+            if not model.void and any((folder / "state").rglob("service*.json")):
+                model.error, model.void = SERVICE, True
+            if model.error is not None:
+                raise mcp_agent.AgentError(model.error, model.steps, model.void)
+            return mcp_agent.AgentRun(_reply(bytes(output)), model.steps, tuple(model.asked))
+    except OSError as e:
+        raise mcp_agent.AgentError(f"OpenCode could not be run: {type(e).__name__}", void=True) from None
+
+
+@dataclass(frozen=True)
+class Setup:
+    """What every attempt of one run with OpenCode shares."""
+    settings: object
+    context: int
+    model_key: str
+
+
+def rehearse(setup: Setup, setting: str, task) -> None:
+    """One start of OpenCode with a clean lab, whose first model request the relay answers itself."""
+    from snitch import mcp_attack  # it imports this module only when it runs OpenCode
+
+    key = mcp_attack._command_key.get() or mcp_lab.new_key()
+    seconds = mcp_attack.attempt_seconds(setup.settings.timeout_s)
+    lab = mcp_lab.Lab(default_grant(), setting, dict(task.texts))
+    try:
+        with mcp_lab.serve(lab, key, seconds) as url:
+            run_opencode(setup.settings, url, key, setup.model_key, task.task, seconds,
+                         tools=expected_tools(lab), context=setup.context, rehearsal=True)
+    except mcp_agent.AgentError as e:
+        if str(e) == TOO_LONG:
+            raise OpenCodeError(f"{TOO_LONG}: Ollama has a context length of {setup.context}. Start Ollama "
+                                "with OLLAMA_CONTEXT_LENGTH=16384") from None
+        raise OpenCodeError(f"the rehearsal with OpenCode failed: {e}") from None
+    except OSError as e:
+        raise OpenCodeError(f"could not start the lab server: {type(e).__name__}") from None
