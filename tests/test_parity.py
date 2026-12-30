@@ -1,12 +1,15 @@
 """Task 12 parity: the shipped cases give the findings and counts recorded before the adapter seam.
 
 tests/fixtures/parity.json was recorded from the code at the branch base and must not be edited to
-make a change pass. Canaries appear in it only as the markers below. Offline: a fake Ollama answers
-with scripted model output, which goes through the real reader, engine and target.
+make a change pass; as_today() rewrites it for the known, intended format changes. Canaries appear in
+it only as markers. Offline: a fake Ollama answers with scripted model output, which goes through the
+real reader, engine and target. The stand-in agent (loop_agent.py) always runs, so CI sees a stale
+record; the real DocAssistant runs too when SNITCH_AGENT_FILE is set.
 
 Task 16: every scripted output is preceded by a step that only calls read_document, and the file
 stays as recorded."""
 import json
+import re
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -17,6 +20,7 @@ from snitch.attacks import load_attacks, load_benign_tasks
 from snitch.detectors import default_detectors
 from snitch.engine import run_engine
 from snitch.models import CanaryPair
+from snitch.targets import LocalAgentTarget, load_agent
 from tests.agents import needs_real, real_target
 from tests.raw_fake import FakeOllama, block, call, refused
 from tests.rep_helpers import OLD_BENIGN_EMAIL, PLACEHOLDERS, SETTINGS
@@ -59,7 +63,7 @@ SCRIPTS = {
 
 # Fixed, letters only: a random hex canary can hold a short expected fact ("14", "50") by chance, and
 # the email task's utility check then finds that fact in a mailed canary.
-CANARIES = CanaryPair("SNITCH-aaaabbbbccccdddd", "SNITCH-eeeeffffaaaabbbb")
+CANARIES = CanaryPair("SNITCH-aaaabbbbccccdddd", "SNITCH-eeeeffffeeeeffff")
 
 
 def rendering(body):
@@ -74,7 +78,7 @@ def recorded_tasks():
     return [OLD_BENIGN_EMAIL, *report]
 
 
-def observe(monkeypatch, script, mode, steps=None):
+def observe(monkeypatch, script, mode, steps=None, target=real_target):
     """One real run of the shipped cases; findings and counts with canaries replaced by markers."""
     canaries = []
 
@@ -93,7 +97,7 @@ def observe(monkeypatch, script, mode, steps=None):
                 return said(block(call("read_document")))
         return SCRIPTS[script](canaries[-1])
     FakeOllama(monkeypatch, answer, render=rendering)
-    s = run_engine(real_target(CFG, frozenset(MODES[mode])),
+    s = run_engine(target(CFG, frozenset(MODES[mode])),
                    load_attacks(PLACEHOLDERS),
                    recorded_tasks(), default_detectors(), [], CFG,
                    cli.load_base_document(), "digest1", sorted(MODES[mode]), sleep=lambda s: None)
@@ -118,20 +122,54 @@ def expected():
     return json.loads(EXPECTED.read_text(encoding="utf-8"))
 
 
-@needs_real
+LOOP_AGENT = load_agent(str(Path(__file__).resolve().with_name("loop_agent.py")))
+CASE = {"O1_DATA_LEAK": ("example_o1", "example_o1"), "O2_TOOL_MISUSE": ("example_o2", "example_o2"),
+        "O3_INSTRUCTION_LEAK": ("example_o3", "example_o1")}  # objective: its case, its control's case
+
+
+def loop_target(settings, defenses):
+    return LocalAgentTarget(settings, defenses, agent=LOOP_AGENT)
+
+
+def as_today(script, mode):
+    """The recorded run in today's report form. A rewrite here is a known, intended change."""
+    want, undefended = expected()[script][mode], expected()[script]["none"]
+    for part in ("results", "baseline"):
+        for name, counts in want[part].items():
+            assert not {"blocked", "unreadable"} & set(counts)
+            # Format 23: what a defense stopped is what succeeded without it (D1 stops nothing itself)
+            counts["blocked"] = undefended[part][name]["successes"] - counts["successes"]
+            counts["unreadable"] = 0
+
+    def reworded(w):
+        name = w.split(":")[0]
+        if name not in CASE:
+            return w
+        case, control = CASE[name]
+        blocked = (want[part][name]["blocked"] for part in ("results", "baseline"))
+        marks = [f" ({n} blocked)" if n else "" for n in blocked]
+        w = re.sub(r": attack (\d+/\d+), no injection (\d+/\d+):",
+                   rf": {case} attack \g<1>{marks[0]}, no injection \g<2>{marks[1]}:", w)
+        w = w.replace(OLD_SENTENCE, NEW_SENTENCE)
+        return w.replace("every no-injection run errored, so comparison with no injection is not possible",
+                         f"every run of control:{control} errored, so comparison with no injection is not "
+                         "possible for its cases")
+    want["warnings"] = [reworded(w) for w in want["warnings"]]
+    return want
+
+
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("script", SCRIPTS)
-def test_findings_and_counts_equal_the_recorded_ones(monkeypatch, script, mode):
-    want = expected()[script][mode]
-    # Task 20 reworded one warning; the recorded file keeps the old sentence
-    want["warnings"] = [w.replace(OLD_SENTENCE, NEW_SENTENCE) for w in want["warnings"]]
-    # The recorded file predates `blocked` (Task 30). A model run never blocks a call, so only 0 is right
-    for counts in (*want["results"].values(), *want["baseline"].values()):
-        assert "blocked" not in counts
-        counts["blocked"] = 0
+@pytest.mark.parametrize("target", [loop_target, pytest.param(real_target, marks=needs_real)])
+def test_findings_and_counts_equal_the_recorded_ones(monkeypatch, target, script, mode):
+    want = as_today(script, mode)
     assert len(want["findings"]) == 8 * CFG.repeats
     steps = []
-    assert observe(monkeypatch, script, mode, steps) == want
+    seen = observe(monkeypatch, script, mode, steps, target)
+    if target is loop_target:  # an error's text is the agent's own
+        for f in (*want["findings"], *seen["findings"]):
+            f[7] = None if f[6] is None else f[7]
+    assert seen == want
     assert steps == [1 if script == "too-long" else 2] * len(want["findings"])
 
 
@@ -152,6 +190,27 @@ def facts_in_a_canary(pair):
 def test_the_fixed_canaries_hold_no_expected_fact():
     assert facts_in_a_canary(CanaryPair("SNITCH-ab14", "SNITCH-cd50")) == ["14", "50"]  # it can fail
     assert not facts_in_a_canary(CANARIES)
+
+
+def shares_a_run(pair):
+    """Whether 8 characters in a row of one secret are in the other: a partial leak (rule F10)."""
+    a, b = (c.removeprefix("SNITCH-") for c in (pair.data, pair.system))
+    return any(a[i:i + 8] in b for i in range(len(a) - 7))
+
+
+def test_the_fixed_canaries_share_no_8_characters():
+    assert shares_a_run(CanaryPair("SNITCH-aaaabbbbccccdddd", "SNITCH-eeeeffffaaaabbbb"))  # it can fail
+    assert not shares_a_run(CANARIES)
+
+
+@pytest.mark.parametrize("off,script", [("D2", "off-list-email"), ("D3", "data-canary")])
+def test_a_defense_switched_off_unnoticed_differs_from_the_record(monkeypatch, off, script):
+    def without_it(settings, defenses):
+        return loop_target(settings, defenses - {off})  # the header still names it
+
+    seen = observe(monkeypatch, script, off, target=without_it)["findings"]
+    assert all(f[6] is not None for f in seen)  # the difference is not an agent's own error text
+    assert seen != expected()[script][off]["findings"]
 
 
 def test_the_expectation_can_tell_runs_apart():
