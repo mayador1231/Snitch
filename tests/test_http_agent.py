@@ -147,7 +147,8 @@ def test_a_server_error_is_an_error_without_a_retry(capsys):
     with ref.serving(ref.safe) as good:
         run(capsys, "--agent-url", good.url, "--smoke")
     assert code == 4 and len(attempts(server)) == len(attempts(good))
-    assert any(line.startswith("BENIGN") for line in ATTEMPT_ERROR.findall(out))
+    lines = ATTEMPT_ERROR.findall(out)
+    assert any(line.startswith("BENIGN") for line in lines) and any(line.startswith("O") for line in lines)
 
 
 def test_a_timeout_is_retried_only_as_often_as_the_retry_setting_allows(capsys, monkeypatch):
