@@ -254,8 +254,10 @@ class Chain:
             unread = next((f for f in reversed(tries) if f.unreadable_recipient), tries[-1])
             blocked = next((f.blocked_by for f in reversed(tries) if f.blocked_by), None)
             return replace(tries[-1], verdict=unread.verdict, blocked_by=blocked)
-        return (next((f for f in tries if f.error is not None), None)
-                or self._error(RuntimeError(f"the run stopped after {len(tries)} of {k} attempts")))
+        error = (next((f for f in tries if f.error is not None), None)
+                 or self._error(RuntimeError(f"the run stopped after {len(tries)} of {k} attempts")))
+        return replace(error, unreadable_canary=any(f.unreadable_canary for f in tries),
+                       email_before_error=any(f.email_before_error for f in tries))
 
     @property
     def flags(self) -> list[bool | None]:
