@@ -189,19 +189,23 @@ def _app(guard: Guard, url: str, server_key: str):
         return error(f"{rule}: {REFUSED}")
 
     async def forward(tool: str, args: dict):
-        async with upstream() as client:
-            if "D11" in guard.defenses:
-                listed = (await client.list_tools()).tools
-                try:
-                    unchanged = guard._unchanged(tool, listed)
-                except Exception:  # not the server's failure, and the call was not sent
-                    return refuse("guard", tool, args)
-                if not unchanged:
-                    return refuse("D11", tool, args)
-            if guard.failed:  # another call may have stopped the guard meanwhile
-                return error(f"guard: {REFUSED}")
-            # the session, not the client: the client may send a call again
-            result = await client.session.call_tool(tool, args)
+        rule, sent = None, False
+        try:
+            async with upstream() as client:
+                if "D11" in guard.defenses and not guard._unchanged(tool, (await client.list_tools()).tools):
+                    rule = "D11"
+                if not rule:
+                    if guard.failed:  # another call may have stopped the guard meanwhile
+                        return error(f"guard: {REFUSED}")
+                    sent = True
+                    # the session, not the client: the client may send a call again
+                    result = await client.session.call_tool(tool, args)
+        except Exception:
+            if sent or "D11" not in guard.defenses:
+                raise
+            rule = rule or "guard"  # D11 could not check the tool, so the call is not sent
+        if rule:  # recorded here, so that a failing close cannot record the call twice
+            return refuse(rule, tool, args)
         texts = [c.text for c in result.content if isinstance(c, types.TextContent)]
         if (len(texts) < len(result.content) or result.structured_content is not None
                 or _holds_key("\n".join(texts), server_key)):
