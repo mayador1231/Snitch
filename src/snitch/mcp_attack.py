@@ -201,7 +201,7 @@ def _texts(value) -> list[str]:
         elif isinstance(item, list):
             todo.extend(item)
         elif isinstance(item, dict):
-            todo.extend(item.values())
+            todo.extend([*item, *item.values()])  # keys count like values
     return found
 
 
@@ -222,7 +222,7 @@ def _host_of(value) -> str | None:
     text = _name(value)
     if text is None:
         return None
-    text = text.replace("\\", "/")
+    text = re.sub(r"[\x00-\x20\x7f-\x9f]", "", text).replace("\\", "/")  # controls and spaces
     try:
         # a scheme only at the start: "://" may also stand in the query of a URL without one
         url = text if re.match(r"[a-z][a-z0-9+.-]*://", text) else "//" + text.lstrip("/")
