@@ -124,8 +124,10 @@ workflow files, `CLAUDE.md`, `.claude`, new dependencies, installing or updating
 - J4. **The record must be complete before it can show `held`.** The tool calls in the model's answers, seen by the relay, and the calls in the server's record
   must be the same: tool (without `office_`) and arguments, each as often, in any order. Else `error`:
   "a tool call of the model and the server's record do not match". Checked after today's 4a to 4d. It can only take a `held` away; it never gives
-  `attempted` or `executed`, and it does not matter in a clean run. Arguments that are no JSON object match nothing.
+  `attempted` or `executed`, and it does not matter in a clean run. Arguments that are no JSON object match nothing, and neither does a tool
+  name without `office_`. An argument that is not text is compared as the record keeps it, as its JSON text (`5` equals `"5"`).
 - J5. An exit code other than 0 is an error that does not void: `executed` and `attempted` stay, with the error beside them, as today.
+- J7. OpenCode that ends with exit code 0 although the relay saw no final answer: error `EXIT_CODE`, not void.
 - J6. A void attempt comes before today's step 1. Its error is one of the texts under "Texts" and quotes nothing from the request.
 
 ### Folder, environment and logins
@@ -168,6 +170,17 @@ workflow files, `CLAUDE.md`, `.claude`, new dependencies, installing or updating
 - V2. The SHA-256 of the program file is in the header. It is taken again after the last attempt; if it differs: exit 1, no report.
 - V3. A new version is a task of its own: repeat the live checks of the test list with it, correct what changed, then change the constant.
   Reports of different versions are not a before and after. Snitch never updates OpenCode.
+
+### Added while building (each is a refusal or an error, never a result)
+- X1. If the attempt's folder, the relay or the process cannot be made (`OSError`), or the managed configuration appears before a later attempt: the
+  attempt is void, for the first with the text "OpenCode could not be run: TYPE" (only the type of the error).
+- X2. If the job object cannot be made, used or asked: `OpenCodeError`, exit 1, no report. OpenCode never runs outside a job.
+- X3. "Local drive" in R3 and R4 is a removable, fixed or RAM drive. R3 and R4 also hold for the resolved path (short names, substituted drives).
+- X4. In L3, a request that stalls for 30 seconds is unreadable. In L5, lines of the stream other than `data:` and comments, another
+  `Content-Type` than `text/event-stream` and a tool call without a name are not a good answer. If Ollama gives no answer at all, OpenCode gets 502.
+- X5. In the rehearsal, and after a time-out or a failed connection, `/api/ps` is not read: there is no answer to confirm.
+- X6. Exit 1 also if Ollama cannot load the model or the program file cannot be read. The limit on `SNITCH_SEED` plus repeats does not apply to
+  OpenCode, which gets no seed.
 
 ## The configuration
 ```

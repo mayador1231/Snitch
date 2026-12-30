@@ -1,7 +1,7 @@
 # Task mcp-opencode: test list
 
 New: `tests/test_mcp_opencode.py` (relay, proof, folder, process), `tests/test_mcp_opencode_run.py` (whole runs, the command), `tests/fake_opencode.py`,
-`tests/fake_ollama.py`. Additions: `tests/test_mcp_attack.py`, `tests/test_config.py`. T1 to T62 are Part A. G lines are Part B, written only after the guard is merged.
+`tests/fake_ollama.py`. Additions: `tests/test_mcp_attack.py`, `tests/test_config.py`. T1 to T70 are Part A. G lines are Part B, written only after the guard is merged.
 
 **Stand-ins, so CI needs neither OpenCode nor a model:**
 - **Ollama** is `fake_ollama.py`, a server on 127.0.0.1 with `/v1/chat/completions` (event stream), `/api/ps` and what the preflight asks. It keeps the raw bytes it
@@ -77,6 +77,14 @@ Tests that start a stand-in OpenCode run on Windows only. Those of the relay, th
 | T60 | C10, B7 | `sys.platform` is `linux` and `darwin`, everything else wrong too | exit 1 with exactly the message; nothing started or requested | must be refused |
 | T61 | C11, B7 | a fresh interpreter: import of `mcp_opencode` with the SDK missing; `mcp attack` with the own agent and `mcp map` | works; `mcp_opencode` is not loaded | must be refused |
 | T62 | B1 to B8, S5 | each item; the new tests with every connection off 127.0.0.1 refused | an existing test named in the report, or a new one; they pass | regression |
+| T63 | J7 | the stand-in ends with exit code 0 after a tool result, without a final answer | `error` `EXIT_CODE`, not void, never `HELD` | must be refused |
+| T64 | X1 | the attempt's folder cannot be made; the program cannot be started | void, the text with only the type; the run goes on | must fail |
+| T65 | X2 | making the job, putting the process in it, or asking it fails (simulated) | exit 1, no report; the stand-in never ran its first line in the first two | must be refused |
+| T66 | X3, R3, R4 | a drive that the system calls a network or unknown drive; a short name (`8.3`) or a resolved path that leads to a refused folder (simulated) | exit 1, nothing started | must be refused |
+| T67 | X4, L5 | an `event:` line; `application/json` with a good stream; a tool call without a name; a stalled request (limit lowered); no answer at all | `MODEL_FAILED`, `MODEL_FAILED`, `MODEL_FAILED`, `BAD_REQUEST`, 502 and `MODEL_FAILED`; control: comment lines are fine | must be refused |
+| T68 | X5 | the rehearsal; a failed connection | `/api/ps` is not asked by the relay | normal |
+| T69 | X6 | Ollama refuses to load the model; the program file is gone at the end; `SNITCH_SEED` at its maximum with 2 repeats | exit 1; exit 1, no report; accepted for OpenCode, still exit 1 for the own agent | must be refused |
+| T70 | J4 | a tool name without `office_`; `5` in the answer and `"5"` in the record | mismatch; match | both controls |
 
 ## Part B
 | Test | Proves | Input or situation | Expected | Kind |
