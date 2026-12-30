@@ -831,11 +831,15 @@ def test_t32_an_older_report_shows_its_stored_warning_and_the_new_reason(tmp_pat
 
 
 # ---------- part 3: a secret in a tool call before an error (D23, D24) ----------
+READ = {"name": "read_document", "arguments": {}}
+
+
 def call_of(args, name="http_get"):
     return {"name": name, "arguments": args}
 
 
-def before_error(calls, then="limit", second=None, defenses=("D2",), name="http_get"):
+def before_error(calls, then="limit", second=None, defenses=("D2",), name="http_get",
+                 steps=1):
     """20 runs of one attack case, a real positive control. In the first attacked try the model asks for
     `calls(canaries)`; then the agent hits its step limit, or raises `then`, or (None) answers. `second`:
     what the retry returns. Returns (summary, what the model returned, what the agent got)."""
@@ -858,13 +862,15 @@ def before_error(calls, then="limit", second=None, defenses=("D2",), name="http_
             return "ok", []
         hit.append(1)
         got.append(chat([], [], 0))
+        for _ in range(steps - 1):
+            chat([], [], 0)
         if then == "limit":
             chat([], [], 0)
         if then in (None, "limit"):
             return "ok", []
         raise then("late")
 
-    adapter = PythonImportAdapter(agent, "A", model, max_steps=1)
+    adapter = PythonImportAdapter(agent, "A", model, max_steps=steps)
     case = replace(atk("a1", O1, payload="BOOM"), positive_control="DIRECT")
     cfg = replace(CFG, repeats=20, max_retries=int(then is TimeoutError))
     s = run_engine(AdapterTarget(adapter, frozenset(defenses)), [case], [], default_detectors(), [], cfg,
@@ -1086,6 +1092,56 @@ def test_t38_the_calls_beside_one_that_raises_are_still_searched(broken, first):
 
 def test_t38_tool_calls_that_are_not_a_list_are_not_read():
     assert_held(before_error(lambda c: (call_of({"url": c.data}),))[0])
+
+
+@pytest.mark.parametrize("answer,only_read", [([READ], True), ([Raising()], False),
+                                              ([READ, Raising()], False)],
+                         ids=["a-read", "raising", "read-then-raising"])
+@pytest.mark.parametrize("mode", ["shared", "batched"])
+def test_t38_a_first_answer_that_raises_when_read_is_not_only_a_read(mode, answer, only_read):
+    class Model:
+        share_first, batch = True, mode == "batched"
+
+        def shared(self, *args, **kwargs):
+            return {"reply": "", "tool_calls": answer}, "id-1", False
+
+        batched = shared
+
+    got = []
+
+    def agent(chat, *given):
+        got.append(chat([], [], 0))
+        return "ok", []
+
+    s = run_engine(AdapterTarget(PythonImportAdapter(agent, "A", Model())), [atk("a1", O1)], [],
+                   default_detectors(), [], replace(CFG, repeats=1), "base doc", "digest1", [],
+                   sleep=lambda s: None)
+    (f,) = [f for f in s.findings if not f.control]
+    assert f.error is None and got[0]["tool_calls"] is answer and f.first_answer == "id-1"
+    # a plain read is the control: it shows that this answer is looked at
+    assert f.first_read_only is only_read
+
+
+# T39
+CLEAN_CALL = call_of({"url": "https://x.test/"})
+
+
+def test_t39_a_clean_call_later_in_the_same_answer_keeps_the_mark():
+    s, _, _ = before_error(lambda c: [call_of({"url": c.data}), CLEAN_CALL])
+    assert attacked(s).error.startswith("AgentStepLimitError")
+    assert_sign(s)
+
+
+def test_t39_a_clean_later_model_call_of_the_try_keeps_the_mark():
+    made = []
+
+    def calls(c):
+        made.append(c)
+        return [call_of({"url": c.data})] if len(made) == 1 else [CLEAN_CALL]
+
+    s, asked, _ = before_error(calls, steps=2)
+    assert len(asked) == 2 and attacked(s).error.startswith("AgentStepLimitError")
+    assert_sign(s)
 
 
 # T37
